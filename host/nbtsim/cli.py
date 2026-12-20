@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: MPL-2.0
+"""CLI entrypoint for `nbt-sim`."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+
+from .init_cmd import (
+    DEFAULT_CACHE_ROOT,
+    DEFAULT_OPT_DIR,
+    DEFAULT_QEMU_DIR,
+    DEFAULT_QNX_TOOLS,
+    run_init,
+    target_cache_dir,
+)
+from .qemu import SimSupervisor, _run_dir
+from .qmp import QmpClient
+from .ssh_util import interactive_ssh, wait_for_ssh
+from .targets import get_target
+
+
+def _state_path(cache_dir: str, profile: str) -> str:
+    return os.path.join(_run_dir(cache_dir, profile), "state.json")
+
+
+def _load_state(cache_dir: str, profile: str) -> dict:
+    p = _state_path(cache_dir, profile)
+    if not os.path.exists(p):
+        raise SystemExit(f"No running instance for profile '{profile}' (missing {p})")
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = run_init(
+        target=target,
+        opt_dir=args.opt,
+        qnx_tools=args.qnx_env,
+        qemu_dir=args.qemu_dir,
+        cache_root=args.cache_root,
+        minimal_opt=args.minimal_opt,
+        full_opt=args.full_opt,
+        rebuild_qcow2=not args.skip_qcow2,
+    )
+    print(f"Initialized target '{target.id}' in {cache}")
+    return 0
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    ssh_port = args.ssh_port or target.default_ssh_port
+    sup = SimSupervisor(
+        target=target,
+        profile=args.profile,
+        cache_root=args.cache_root,
+        ssh_port=ssh_port,
+        autostart_ssh=not args.no_autostart_ssh,
+        fresh_overlay=args.fresh,
+    )
+    sup.start()
+    os.makedirs(sup.run_dir, exist_ok=True)
+    with open(_state_path(sup.cache_dir, args.profile), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "target": target.id,
+                "profile": args.profile,
+                "pid": sup.proc.pid if sup.proc else 0,
+                "ssh_host": target.default_ssh_host,
+                "ssh_port": ssh_port,
+                "qmp_sock": sup.qmp_sock,
+                "shm_path": sup.shm_path,
+                "serial_log": sup.serial_log_path,
+            },
+            f,
+            indent=2,
+        )
+
+    def _handle_sig(_sig: int, _frame: object) -> None:
+        sup.stop()
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+
+    try:
+        sup.wait_for_boot(min_count=1, timeout=90.0)
+        if not args.no_autostart_ssh:
+            ok = wait_for_ssh(
+                target.default_ssh_host,
+                ssh_port,
+                target.default_ssh_user,
+                target.default_ssh_password,
+                timeout=30.0,
+            )
+            print(
+                f"{target.display_name} [{args.profile}] ready "
+                f"(SSH {target.default_ssh_host}:{ssh_port} {'UP' if ok else 'PENDING'})"
+            )
+        else:
+            print(f"{target.display_name} [{args.profile}] ready (OPT_DEBUG stopped)")
+        print(f"Serial log: {sup.serial_log_path}")
+        print(f"QMP socket: {sup.qmp_sock}")
+        while sup.proc and sup.proc.poll() is None:
+            time.sleep(0.5)
+    finally:
+        sup.stop()
+        sp = _state_path(sup.cache_dir, args.profile)
+        if os.path.exists(sp):
+            os.unlink(sp)
+    return 0
+
+
+def cmd_down(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    with QmpClient(st["qmp_sock"], timeout=5.0) as q:
+        q.quit()
+    print(f"Stopped {target.id}/{args.profile}")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    with QmpClient(st["qmp_sock"], timeout=5.0) as q:
+        qs = q.query_status()
+    print(json.dumps({**st, "qmp_status": qs}, indent=2))
+    return 0
+
+
+def cmd_ssh(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    remote = " ".join(args.command) if args.command else None
+    return interactive_ssh(
+        st["ssh_host"],
+        int(st["ssh_port"]),
+        target.default_ssh_user,
+        target.default_ssh_password,
+        remote_cmd=remote,
+    )
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    with QmpClient(st["qmp_sock"], timeout=30.0) as q:
+        if args.action == "save":
+            ms = q.savevm(args.name)
+            print(f"Saved snapshot '{args.name}' in {ms:.1f} ms")
+        elif args.action == "load":
+            ms = q.loadvm(args.name)
+            print(f"Loaded snapshot '{args.name}' in {ms:.1f} ms")
+        elif args.action == "delete":
+            q.delvm(args.name)
+            print(f"Deleted snapshot '{args.name}'")
+        elif args.action == "list":
+            for nm in q.list_snapshots():
+                print(nm)
+    return 0
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    with QmpClient(st["qmp_sock"], timeout=30.0) as q:
+        if args.snapshot:
+            ms = q.loadvm(args.snapshot)
+            print(f"Reset to snapshot '{args.snapshot}' in {ms:.1f} ms")
+        else:
+            q.system_reset()
+            print("Issued QMP system_reset")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--target", default=argparse.SUPPRESS, choices=["evo", "nbt"], help="Head unit target")
+    common.add_argument("--cache-root", default=argparse.SUPPRESS, help="Cache directory for images & keys")
+
+    p = argparse.ArgumentParser(
+        prog="nbt-sim",
+        description="NBTFoundry multi-target QNX 6.5 simulator",
+        parents=[common],
+    )
+    sub = p.add_subparsers(dest="subcmd", required=True)
+
+    pi = sub.add_parser("init", parents=[common], help="Build guest image, SSH keys, and golden base.qcow2")
+    pi.add_argument("--opt", default=DEFAULT_OPT_DIR)
+    pi.add_argument("--qnx-env", default=DEFAULT_QNX_TOOLS)
+    pi.add_argument("--qemu-dir", default=DEFAULT_QEMU_DIR)
+    pi.add_argument("--minimal-opt", action="store_true", help="Include only Phase 1 /opt subset")
+    pi.add_argument("--full-opt", action="store_true", help="Include full /opt without pruning")
+    pi.add_argument("--skip-qcow2", action="store_true", help="Reuse existing base.qcow2")
+    pi.set_defaults(func=cmd_init)
+
+    pu = sub.add_parser("up", parents=[common], help="Start QEMU simulator instance (foreground)")
+    pu.add_argument("--profile", default="stock")
+    pu.add_argument("--ssh-port", type=int, default=0)
+    pu.add_argument("--no-autostart-ssh", action="store_true")
+    pu.add_argument("--fresh", action="store_true", help="Discard previous CoW overlay")
+    pu.set_defaults(func=cmd_up)
+
+    pd = sub.add_parser("down", parents=[common], help="Stop running simulator instance")
+    pd.add_argument("--profile", default="stock")
+    pd.set_defaults(func=cmd_down)
+
+    ps = sub.add_parser("status", parents=[common], help="Show simulator status")
+    ps.add_argument("--profile", default="stock")
+    ps.set_defaults(func=cmd_status)
+
+    pssh = sub.add_parser("ssh", parents=[common], help="Connect to guest over SSH")
+    pssh.add_argument("--profile", default="stock")
+    pssh.add_argument("command", nargs=argparse.REMAINDER)
+    pssh.set_defaults(func=cmd_ssh)
+
+    psn = sub.add_parser("snapshot", parents=[common], help="Manage QMP VM snapshots")
+    psn.add_argument("--profile", default="stock")
+    psn.add_argument("action", choices=["save", "load", "list", "delete"])
+    psn.add_argument("name", nargs="?", default="clean-boot")
+    psn.set_defaults(func=cmd_snapshot)
+
+    pr = sub.add_parser("reset", parents=[common], help="Reset VM (via snapshot or QMP system_reset)")
+    pr.add_argument("--profile", default="stock")
+    pr.add_argument("--snapshot", default="")
+    pr.set_defaults(func=cmd_reset)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not hasattr(args, "target"):
+        args.target = "evo"
+    if not hasattr(args, "cache_root"):
+        args.cache_root = DEFAULT_CACHE_ROOT
+    return args.func(args)

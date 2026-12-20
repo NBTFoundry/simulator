@@ -1,0 +1,40 @@
+# Build outputs & generated runtime artifacts (never commit)
+build/
+.cache/
+__pycache__/
+*.py[cod]
+*.o
+*.a
+*.so
+*.so.*
+*.elf
+*.bin
+*.img
+*.raw
+*.qcow2
+*.uimg
+*.log
+*.sock
+*.pid
+
+# Local firmware / QNX / keys (strict clean-room policy)
+/opt/
+/etc/
+/sys/
+startup-virt*
+libstartup.a
+devc-serdebug
+u-boot.bin
+procnto*
+ssh_host_*
+shadow
+*.pem
+*.p12
+*.p7b
+*.nbtr
+*.nbt
+*.key
+
+# Editor / OS
+.DS_Store
+*.swp

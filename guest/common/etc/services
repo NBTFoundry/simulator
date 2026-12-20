@@ -1,0 +1,5 @@
+ssh     22/tcp
+telnet  23/tcp
+ftp     21/tcp
+domain  53/udp
+domain  53/tcp

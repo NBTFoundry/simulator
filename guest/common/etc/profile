@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin:/proc/boot:.
+LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/proc/boot
+SYSNAME=nto
+TERM=qansi
+HOME=/tmp
+TMPDIR=/tmp
+SHELL=/bin/ksh
+HOSTNAME=$(uname -n)
+CACHE_NOP=1
+export PATH LD_LIBRARY_PATH SYSNAME TERM HOME TMPDIR SHELL HOSTNAME CACHE_NOP

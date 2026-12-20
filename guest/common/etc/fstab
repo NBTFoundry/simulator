@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+/dev/sda0t179  /fs/sda0  qnx6  ro
+/dev/sda0t178  /fs/sda1  qnx6  rw

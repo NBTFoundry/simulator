@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: MPL-2.0
+# QNX 6.5 SP1 ARMv7 boot image template for QEMU "virt,highmem=off".
+# Substitutions filled by host/nbtsim/init_cmd.py:
+#   @WORK@          staging directory containing startup-virt, libstartup.a, devc-serdebug, guest bins, etc/
+#   @HOSTNAME@      guest hostname (e.g. hu-omap)
+#   @AUTOSTART_SSH@ 1 to run OPT_DEBUG/sshd at boot, 0 to leave SSH closed until OPT_DEBUG RUN
+#   @BOOT_MODE@     normal (default) or provision (formats/populates qnx6 base disk)
+[linker="(40;1;)qcc -bootstrap -nostdlib -Wl,--no-keep-memory -Vgcc_ntoarmv7%(m!=3,%(m!=6,%(e==0, -EL%)%(e==1, -EB%)%)%)%(h!=0, -Wl,-Ttext -Wl,0x%t%)%(d!=0, -Wl,-Tdata -Wl,0x%d%) -o%o %i %[M -L%^i -Wl,-uinit_%n -lmod_%n%] @WORK@/libstartup.a -L${QNX_TARGET}/armle-v7/lib -L${QNX_TARGET}/armle-v7/usr/lib -llzo -lucl -ldrvr"]
+[linker="(40;2;)cp %i %o"]
+[image=0x40200000]
+[virtual=armle-v7,raw] .bootstrap = {
+    startup-virt -v -S
+    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp
+}
+[+script] .script = {
+    procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2
+    devc-serdebug -e -F -S
+    waitfor /dev/ser1 4
+    reopen /dev/ser1
+    slogger -s 1024k &
+    waitfor /dev/slog 4
+    pipe &
+    waitfor /dev/pipe 4
+    random -t -p &
+    waitfor /dev/urandom 4
+    CACHE_NOP=1 NBT_HOSTNAME=@HOSTNAME@ NBT_AUTOSTART_SSH=@AUTOSTART_SSH@ NBT_MODE=@BOOT_MODE@ /proc/boot/ksh /proc/boot/boot.sh
+}
+
+# Core loader & standard directories
+[type=link] /usr/lib/ldqnx.so.2=/proc/boot/libc.so.3
+[type=link] /bin/sh=/proc/boot/ksh
+[type=link] /bin/ksh=/proc/boot/ksh
+[type=link] /bin/hostname=/proc/boot/hostname
+[type=link] /bin/uname=/proc/boot/uname
+[type=link] /bin/mount=/proc/boot/mount
+[type=link] /bin/umount=/proc/boot/umount
+[type=link] /bin/on=/proc/boot/on
+[type=link] /bin/waitfor=/proc/boot/on
+[type=link] /bin/pidin=/proc/boot/pidin
+[type=link] /bin/sloginfo=/proc/boot/sloginfo
+[type=link] /bin/slay=/proc/boot/slay
+[type=link] /bin/mkdir=/proc/boot/mkdir
+[type=link] /bin/cat=/proc/boot/cat
+[type=link] /bin/chmod=/proc/boot/chmod
+[type=link] /bin/rm=/proc/boot/rm
+[type=link] /bin/cp=/proc/boot/cp
+[type=link] /bin/mv=/proc/boot/mv
+[type=link] /bin/ls=/proc/boot/ls
+[type=link] /bin/ln=/proc/boot/ln
+[type=link] /bin/sync=/proc/boot/sync
+[type=link] /bin/kill=/proc/boot/kill
+[type=link] /bin/echo=/proc/boot/echo
+[type=link] /bin/ps=/proc/boot/ps
+[type=link] /bin/login=/proc/boot/login
+[type=link] /bin/touch=/proc/boot/touch
+[type=link] /usr/bin/touch=/proc/boot/touch
+[type=link] /usr/bin/tar=/proc/boot/tar
+[type=link] /bin/sleep=/proc/boot/sleep
+[type=link] /usr/bin/sleep=/proc/boot/sleep
+[type=link] /usr/bin/getconf=/proc/boot/getconf
+[type=link] /usr/bin/setconf=/proc/boot/getconf
+[type=link] /bin/setconf=/proc/boot/getconf
+[type=link] /bin/devc-pty=/proc/boot/devc-pty
+[type=link] /bin/inetd=/proc/boot/inetd
+[type=link] /bin/sshd=/proc/boot/sshd
+[type=link] /bin/telnetd=/proc/boot/telnetd
+[type=link] /bin/qconn=/proc/boot/qconn
+[type=link] /bin/OnOffDSICommander=/proc/boot/OnOffDSICommander
+[type=link] /bin/starter-ctl=/proc/boot/starter-ctl
+[type=link] /bin/ivshmem-probe=/proc/boot/ivshmem-probe
+[type=link] /bin/starter-sim=/proc/boot/starter-sim
+[type=link] /bin/pci-virt=/proc/boot/pci-virt
+[type=link] /sbin/io-pkt-v6-hc=/proc/boot/io-pkt-v6-hc
+[type=link] /sbin/ifconfig=/proc/boot/ifconfig
+[type=link] /sbin/route=/proc/boot/route
+[type=link] /sbin/io-usb=/proc/boot/io-usb
+[type=link] /sbin/devb-umass=/proc/boot/devb-umass
+[type=link] /sbin/mount=/proc/boot/mount
+[type=link] /sbin/mkqnx6fs=/proc/boot/mkqnx6fs
+[type=link] /sbin/slogger=/proc/boot/slogger
+[type=link] /sbin/pipe=/proc/boot/pipe
+[type=link] /bin/pipe=/proc/boot/pipe
+[type=link] /usr/sbin/random=/proc/boot/random
+[type=link] /bin/random=/proc/boot/random
+[type=link] /usr/sbin/sshd=/proc/boot/sshd
+[type=link] /usr/sbin/inetd=/proc/boot/inetd
+[type=link] /usr/libexec/sftp-server=/proc/boot/sftp-server
+[type=link] /lib/libc.so.3=/proc/boot/libc.so.3
+[type=link] /lib/libm.so.2=/proc/boot/libm.so.2
+[type=link] /lib/libsocket.so.3=/proc/boot/libsocket.so.3
+[type=link] /lib/libz.so.2=/proc/boot/libz.so.2
+[type=link] /lib/libstdc++.so.6=/proc/boot/libstdc++.so.6
+[type=link] /lib/libcpp-ne.so.4=/proc/boot/libcpp-ne.so.4
+[type=link] /lib/libcam.so.2=/proc/boot/libcam.so.2
+[type=link] /lib/libusbdi.so.2=/proc/boot/libusbdi.so.2
+[type=link] /usr/lib/libcrypto.so.1=/proc/boot/libcrypto.so.1
+[type=link] /usr/lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
+[type=link] /lib/libcrypto.so.1=/proc/boot/libcrypto.so.1
+[type=link] /lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
+[type=link] /lib/dll/devnp-e1000.so=/proc/boot/devnp-e1000.so
+[type=link] /lib/dll/lsm-qnet.so=/proc/boot/lsm-qnet.so
+[type=link] /lib/dll/devu-ehci.so=/proc/boot/devu-ehci.so
+[type=link] /lib/dll/io-blk.so=/proc/boot/io-blk.so
+[type=link] /lib/dll/cam-disk.so=/proc/boot/cam-disk.so
+[type=link] /lib/dll/fs-qnx6.so=/proc/boot/fs-qnx6.so
+[type=link] /lib/dll/fs-dos.so=/proc/boot/fs-dos.so
+
+# Persistent storage mount points (real qnx6 partitions mounted by boot.sh)
+[type=link] /opt=/fs/sda0/opt
+[type=link] /var=/fs/sda1/var
+[type=link] /tmp=/fs/sda1/tmp
+[type=link] /mnt/share=/fs/sda1/share
+
+# data=copy is mandatory under startup-virt so binaries survive repeat execution.
+[perms=+r,+x data=copy]
+procnto-smp
+devc-serdebug
+libc.so.3
+libm.so.2
+libsocket.so.3
+libz.so.2
+libstdc++.so.6=libstdc++.so.6.0.13
+libcpp-ne.so.4
+libcam.so.2
+libusbdi.so.2
+libcrypto.so.1
+libcrypto.so.2
+devnp-e1000.so
+lsm-qnet.so
+devu-ehci.so
+io-blk.so
+cam-disk.so
+fs-qnx6.so
+fs-dos.so
+ksh
+hostname
+uname
+mount
+umount
+on
+pidin
+sloginfo
+slay
+mkdir
+cat
+chmod
+rm
+cp
+mv
+ls
+ln
+sync
+kill
+echo
+ps
+login
+touch
+sleep
+getconf
+slogger
+pipe
+random
+devc-pty
+inetd
+sshd
+telnetd
+qconn
+sftp-server
+io-pkt-v6-hc
+ifconfig
+route
+io-usb
+devb-umass
+mkqnx6fs
+tar
+pci-virt=@WORK@/pci-virt
+OnOffDSICommander=@WORK@/OnOffDSICommander
+starter-ctl=@WORK@/starter-ctl
+ivshmem-probe=@WORK@/ivshmem-probe
+starter-sim=@WORK@/starter-sim
+
+[perms=0755 +raw]
+/proc/boot/boot.sh=@WORK@/boot.sh
+
+# Clean-room /etc configuration & freshly generated SSH host keys
+[perms=0644 +raw]
+/etc/passwd=@WORK@/etc/passwd
+/etc/group=@WORK@/etc/group
+/etc/inetd.conf=@WORK@/etc/inetd.conf
+/etc/profile=@WORK@/etc/profile
+/etc/protocols=@WORK@/etc/protocols
+/etc/services=@WORK@/etc/services
+/etc/servicebroker.cfg=@WORK@/etc/servicebroker.cfg
+/etc/fstab=@WORK@/etc/fstab
+/etc/ssh/sshd_config=@WORK@/etc/ssh/sshd_config
+/etc/ssh/ssh_host_rsa_key.pub=@WORK@/etc/ssh/ssh_host_rsa_key.pub
+/etc/ssh/ssh_host_dsa_key.pub=@WORK@/etc/ssh/ssh_host_dsa_key.pub
+
+[perms=0600 +raw]
+/etc/shadow=@WORK@/etc/shadow
+/etc/ssh/ssh_host_rsa_key=@WORK@/etc/ssh/ssh_host_rsa_key
+/etc/ssh/ssh_host_dsa_key=@WORK@/etc/ssh/ssh_host_dsa_key

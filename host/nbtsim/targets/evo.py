@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MPL-2.0
+"""BMW NBT EVO (HU_NBT2, qnx6.5-armv7le) target specification."""
+from __future__ import annotations
+
+from .base import TargetSpec
+
+EVO_TARGET = TargetSpec(
+    id="evo",
+    display_name="BMW NBT EVO (HU_NBT2 / ID6)",
+    platform="qnx6.5-armv7le",
+    qnx_cpu="armle-v7",
+    qnx_variant="gcc_ntoarmv7le",
+    cross_prefix="arm-unknown-nto-qnx6.5.0eabi-",
+    hostname="hu-omap",
+    qemu_bin="qemu-system-arm",
+    qemu_machine="virt,highmem=off",
+    qemu_cpu="cortex-a15",
+    ram_mb=1536,
+    smp=1,
+    uses_uboot=True,
+    hmi_root="/opt/hmi/ID5/data/ro",
+    hmi_partition="/net/hu-omap/fs/sda0",
+    ro_opt_partition=True,
+    capture_shim=True,
+    default_ssh_host="127.0.0.1",
+    default_ssh_port=2222,
+    default_ssh_user="root",
+    default_ssh_password="ts&SK412",
+    car_ip="169.254.199.119",
+    internal_ip="160.48.199.119",
+    sda0_mbr_type=179,  # 0xb3
+    sda1_mbr_type=178,  # 0xb2
+    sda1_size_mb=256,
+    ivshmem_size_mb=32,
+    pci_addrs={
+        "usb_ehci": "0x4",   # INTD -> GIC INTID 38 (slots 0x1-0x2 reserved for virtio defaults)
+        "e1000": "0x5",      # INTA -> GIC INTID 36
+        "ivshmem": "0x6",    # no INTx used
+    },
+    default_skip_opt_prefixes=(
+        "nav/",
+        "speech/",
+        "iba/",
+        "hmi/ID5/data/ro/rr/",
+        "hmi/ID5/data/ro/bmwm/",
+        "hmi/ID5/speech/",
+    ),
+)

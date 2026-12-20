@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: MPL-2.0
+"""`nbt-sim init`: build guest binaries, IFS, U-Boot pflash env, SSH keys, and base.qcow2."""
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import shutil
+import subprocess
+import tempfile
+from typing import Iterable, Optional
+
+from .qcow2 import build_base_qcow2
+from .targets.base import TargetSpec
+from .uboot import write_pflash_env
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim")
+DEFAULT_QNX_TOOLS = os.path.expanduser("~/src/tools/qnx-6.5sp1-tools")
+DEFAULT_QEMU_DIR = os.path.expanduser(
+    "~/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu"
+)
+DEFAULT_OPT_DIR = os.path.expanduser("~/src/reverse/opt")
+
+
+def target_cache_dir(target: TargetSpec, cache_root: str = DEFAULT_CACHE_ROOT) -> str:
+    return os.path.join(os.path.abspath(cache_root), target.id)
+
+
+def _des_crypt(password: str, salt: str = "nb") -> str:
+    lib_name = ctypes.util.find_library("crypt") or "libcrypt.so.1"
+    lib = ctypes.CDLL(lib_name)
+    lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.crypt.restype = ctypes.c_char_p
+    res = lib.crypt(password.encode("utf-8"), salt[:2].encode("ascii"))
+    if not res:
+        raise RuntimeError("libcrypt crypt() returned NULL")
+    return res.decode("ascii")
+
+
+def _generate_shadow_file(path: str, root_password: str) -> None:
+    # Clean-room DES shadow entry (QNX 6.5 standard crypt() format).
+    # Never copy /etc/shadow from a real car dump.
+    hashed = _des_crypt(root_password, "nb")
+    lines = [
+        f"root:{hashed}:0:0:0",
+        "shell:*:0:0:0",
+        "sys:*:0:0:0",
+        "mm:*:0:0:0",
+        "nav:*:0:0:0",
+        "scp:*:0:0:0",
+        "hmi:*:0:0:0",
+        "pd:*:0:0:0",
+        "browser:*:0:0:0",
+        "conn:*:0:0:0",
+    ]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(path, 0o600)
+
+
+def _generate_ssh_host_keys(ssh_dir: str) -> None:
+    os.makedirs(ssh_dir, mode=0o755, exist_ok=True)
+    rsa_key = os.path.join(ssh_dir, "ssh_host_rsa_key")
+    dsa_key = os.path.join(ssh_dir, "ssh_host_dsa_key")
+    if not os.path.exists(rsa_key):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", "", "-f", rsa_key],
+            check=True,
+        )
+        os.chmod(rsa_key, 0o600)
+    if not os.path.exists(dsa_key):
+        # Generate legacy ssh-dss if supported by OpenSSH; otherwise copy RSA key as fallback
+        res = subprocess.run(
+            ["ssh-keygen", "-q", "-t", "dsa", "-m", "PEM", "-N", "", "-f", dsa_key],
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            # OpenSSH 10+ dropped DSA keygen; omit or use RSA-only in sshd_config.
+            if os.path.exists(dsa_key):
+                os.unlink(dsa_key)
+        else:
+            os.chmod(dsa_key, 0o600)
+
+
+def _stage_etc(target: TargetSpec, etc_dir: str, keys_dir: str) -> None:
+    shutil.copytree(os.path.join(REPO_ROOT, "guest", "common", "etc"), etc_dir, dirs_exist_ok=True)
+    _generate_shadow_file(os.path.join(etc_dir, "shadow"), target.default_ssh_password)
+    ssh_dst = os.path.join(etc_dir, "ssh")
+    os.makedirs(ssh_dst, exist_ok=True)
+    for fname in ("ssh_host_rsa_key", "ssh_host_rsa_key.pub", "ssh_host_dsa_key", "ssh_host_dsa_key.pub"):
+        src = os.path.join(keys_dir, fname)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(ssh_dst, fname))
+    # If OpenSSH dropped DSA generation, comment out the DSA HostKey line cleanly.
+    if not os.path.exists(os.path.join(ssh_dst, "ssh_host_dsa_key")):
+        cfg_path = os.path.join(ssh_dst, "sshd_config")
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            txt = f.read()
+        txt = txt.replace("HostKey /etc/ssh/ssh_host_dsa_key\n", "")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(txt)
+
+
+def build_ifs(
+    target: TargetSpec,
+    qnx_tools: str,
+    qemu_dir: str,
+    out_ifs: str,
+    keys_dir: str,
+    autostart_ssh: bool = True,
+    boot_mode: str = "normal",
+) -> None:
+    """Build guest binaries (via Makefile) and QNX mkifs image."""
+    if target.id != "evo":
+        raise NotImplementedError(f"IFS builder for target '{target.id}' is not implemented yet")
+
+    subprocess.run(
+        [
+            "make",
+            "-C",
+            REPO_ROOT,
+            f"TARGET={target.id}",
+            f"QNX65_TOOLS={qnx_tools}",
+            f"QNX65_QEMU_DIR={qemu_dir}",
+            f"NBT_SIM_RAM_BYTES={hex(target.ram_mb * 1024 * 1024)}",
+            "all",
+        ],
+        check=True,
+    )
+
+    build_dir = os.path.join(REPO_ROOT, "build", target.id)
+    with tempfile.TemporaryDirectory(prefix="nbt-sim-ifs-") as work:
+        for name in ("startup-virt", "pci-virt", "OnOffDSICommander", "starter-ctl", "ivshmem-probe", "starter-sim"):
+            shutil.copy2(os.path.join(build_dir, name), os.path.join(work, name))
+        shutil.copy2(os.path.join(qemu_dir, "libstartup.a"), os.path.join(work, "libstartup.a"))
+        shutil.copy2(os.path.join(qemu_dir, "devc-serdebug"), os.path.join(work, "devc-serdebug"))
+        shutil.copy2(os.path.join(REPO_ROOT, "guest", "common", "boot.sh.in"), os.path.join(work, "boot.sh"))
+        os.chmod(os.path.join(work, "boot.sh"), 0o755)
+
+        _stage_etc(target, os.path.join(work, "etc"), keys_dir)
+
+        tmpl_path = os.path.join(REPO_ROOT, "guest", target.id, "image.build.in")
+        with open(tmpl_path, "r", encoding="utf-8") as f:
+            tmpl = f.read()
+
+        # Drop DSA key lines from image.build if OpenSSH didn't generate DSA keys.
+        if not os.path.exists(os.path.join(work, "etc", "ssh", "ssh_host_dsa_key")):
+            tmpl = "\n".join(
+                ln for ln in tmpl.splitlines() if "ssh_host_dsa_key" not in ln
+            ) + "\n"
+
+        rendered = (
+            tmpl.replace("@WORK@", work)
+            .replace("@HOSTNAME@", target.hostname)
+            .replace("@AUTOSTART_SSH@", "1" if autostart_ssh else "0")
+            .replace("@BOOT_MODE@", boot_mode)
+        )
+        build_file = os.path.join(work, "image.build")
+        with open(build_file, "w", encoding="utf-8") as f:
+            f.write(rendered)
+
+        ifs_tmp = os.path.join(work, "ifs.bin")
+        cmd = (
+            f'. "{qnx_tools}/env.sh" && cd "{work}" && '
+            f'T="$QNX_TARGET/{target.qnx_cpu}" && '
+            f'MKIFS_PATH="$PWD:$T/boot/sys:$T/bin:$T/sbin:$T/usr/bin:$T/usr/sbin:$T/usr/libexec:$T/lib:$T/usr/lib:$T/lib/dll" '
+            f'mkifs image.build ifs.bin'
+        )
+        res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"mkifs failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
+        os.makedirs(os.path.dirname(os.path.abspath(out_ifs)), exist_ok=True)
+        shutil.copy2(ifs_tmp, out_ifs)
+
+
+def run_init(
+    target: TargetSpec,
+    opt_dir: str = DEFAULT_OPT_DIR,
+    qnx_tools: str = DEFAULT_QNX_TOOLS,
+    qemu_dir: str = DEFAULT_QEMU_DIR,
+    cache_root: str = DEFAULT_CACHE_ROOT,
+    minimal_opt: bool = False,
+    full_opt: bool = False,
+    skip_prefixes: Optional[Iterable[str]] = None,
+    rebuild_qcow2: bool = True,
+) -> str:
+    cache = target_cache_dir(target, cache_root)
+    os.makedirs(cache, exist_ok=True)
+    keys_dir = os.path.join(cache, "ssh_keys")
+    _generate_ssh_host_keys(keys_dir)
+
+    ifs_dir = os.path.join(cache, "fat")
+    os.makedirs(ifs_dir, exist_ok=True)
+    build_ifs(target, qnx_tools, qemu_dir, os.path.join(ifs_dir, "ifs.bin"), keys_dir, autostart_ssh=True, boot_mode="normal")
+    build_ifs(target, qnx_tools, qemu_dir, os.path.join(cache, "ifs-no-ssh.bin"), keys_dir, autostart_ssh=False, boot_mode="normal")
+    prov_ifs = os.path.join(cache, "ifs-provision.bin")
+    build_ifs(target, qnx_tools, qemu_dir, prov_ifs, keys_dir, autostart_ssh=False, boot_mode="provision")
+
+    uboot_env = os.path.join(cache, "uboot-env.bin")
+    if target.uses_uboot:
+        write_pflash_env(uboot_env)
+
+    base_qcow2 = os.path.join(cache, "base.qcow2")
+    if rebuild_qcow2 or not os.path.exists(base_qcow2):
+        skips = () if full_opt else (skip_prefixes if skip_prefixes is not None else target.default_skip_opt_prefixes)
+        build_base_qcow2(
+            target=target,
+            qemu_dir=qemu_dir,
+            uboot_env=uboot_env,
+            provision_ifs=prov_ifs,
+            opt_src_dir=opt_dir,
+            out_qcow2=base_qcow2,
+            skip_prefixes=skips,
+            minimal_opt=minimal_opt,
+        )
+
+    # Save runtime config metadata for `nbt-sim up`
+    with open(os.path.join(cache, "qemu_dir.txt"), "w", encoding="utf-8") as f:
+        f.write(os.path.abspath(qemu_dir) + "\n")
+    return cache

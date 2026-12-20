@@ -1,0 +1,5 @@
+root:x:0:root
+shell:x:1:shell
+app:x:2:sys,mm,nav,scp,hmi,pd
+browser:x:8:browser
+conn:x:9:conn

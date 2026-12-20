@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: MPL-2.0
+"""QEMU process supervisor with QMP control, serial log watcher, and appreset handling."""
+from __future__ import annotations
+
+import os
+import select
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from typing import Optional
+
+from .init_cmd import DEFAULT_CACHE_ROOT, DEFAULT_QEMU_DIR, target_cache_dir
+from .qcow2 import create_cow_overlay
+from .qmp import QmpClient, QmpError
+from .targets.base import TargetSpec
+
+APPRESET_SENTINEL = b"@@NBT-SIM-APPRESET@@"
+BOOT_READY_SENTINEL = b"@@NBT-SIM-BOOT-READY@@"
+
+
+def _run_dir(cache_dir: str, profile: str) -> str:
+    return os.path.join(cache_dir, "runs", profile)
+
+
+def build_qemu_cmd(
+    target: TargetSpec,
+    cache_dir: str,
+    run_dir: str,
+    qemu_dir: str,
+    ssh_port: int,
+    overlay_qcow2: str,
+    autostart_ssh: bool = True,
+) -> list[str]:
+    fat_dir = os.path.join(run_dir, "fat")
+    os.makedirs(fat_dir, exist_ok=True)
+    ifs_src = os.path.join(cache_dir, "fat", "ifs.bin") if autostart_ssh else os.path.join(cache_dir, "ifs-no-ssh.bin")
+    shutil.copy2(ifs_src, os.path.join(fat_dir, "ifs.bin"))
+
+    shm_path = os.path.join(run_dir, "ivshmem.bin")
+    if not os.path.exists(shm_path):
+        with open(shm_path, "wb") as f:
+            f.truncate(target.ivshmem_size_mb * 1024 * 1024)
+
+    qmp_sock = os.path.join(run_dir, "qmp.sock")
+    cmd = [
+        target.qemu_bin,
+        "-M",
+        target.qemu_machine,
+        "-m",
+        str(target.ram_mb),
+        "-cpu",
+        target.qemu_cpu,
+        "-smp",
+        str(target.smp),
+    ]
+    if target.uses_uboot:
+        cmd += [
+            "-bios",
+            os.path.join(qemu_dir, "u-boot.bin"),
+            "-drive",
+            f"if=pflash,format=raw,unit=1,file={os.path.join(cache_dir, 'uboot-env.bin')},readonly=on",
+            "-drive",
+            f"file=fat:{fat_dir},format=raw,media=disk,readonly=on",
+        ]
+
+    cmd += [
+        "-device",
+        f"e1000,netdev=net0,addr={target.pci_addrs['e1000']}",
+        "-netdev",
+        f"user,id=net0,hostfwd=tcp:{target.default_ssh_host}:{ssh_port}-:22",
+        "-object",
+        f"memory-backend-file,id=shmmem,mem-path={shm_path},size={target.ivshmem_size_mb}M,share=on",
+        "-device",
+        f"ivshmem-plain,memdev=shmmem,master=on,addr={target.pci_addrs['ivshmem']}",
+        "-device",
+        f"usb-ehci,id=ehci,addr={target.pci_addrs['usb_ehci']}",
+        "-drive",
+        f"file={overlay_qcow2},format=qcow2,if=none,id=sda0",
+        "-device",
+        "usb-storage,bus=ehci.0,drive=sda0",
+        "-display",
+        "none",
+        "-serial",
+        "stdio",
+        "-qmp",
+        f"unix:{qmp_sock},server=on,wait=off",
+    ]
+    cmd += target.extra_qemu_args
+    return cmd
+
+
+class SimSupervisor:
+    """In-process QEMU supervisor used by tests and `nbt-sim up`."""
+
+    def __init__(
+        self,
+        target: TargetSpec,
+        profile: str = "stock",
+        cache_root: str = DEFAULT_CACHE_ROOT,
+        ssh_port: Optional[int] = None,
+        autostart_ssh: bool = True,
+        fresh_overlay: bool = False,
+    ) -> None:
+        self.target = target
+        self.profile = profile
+        self.cache_dir = target_cache_dir(target, cache_root)
+        self.run_dir = _run_dir(self.cache_dir, profile)
+        self.ssh_port = ssh_port or target.default_ssh_port
+        self.autostart_ssh = autostart_ssh
+        self.fresh_overlay = fresh_overlay
+        self.qmp_sock = os.path.join(self.run_dir, "qmp.sock")
+        self.shm_path = os.path.join(self.run_dir, "ivshmem.bin")
+        self.serial_log_path = os.path.join(self.run_dir, "serial.log")
+        self.overlay_path = os.path.join(self.run_dir, "overlay.qcow2")
+        self.proc: Optional[subprocess.Popen[bytes]] = None
+        self._reader: Optional[threading.Thread] = None
+        self._stop_evt = threading.Event()
+        self._boot_evt = threading.Event()
+        self._boot_count = 0
+        self._lock = threading.Lock()
+        self._log_fp = None
+
+    def start(self) -> None:
+        os.makedirs(self.run_dir, exist_ok=True)
+        base_qcow2 = os.path.join(self.cache_dir, "base.qcow2")
+        if not os.path.exists(base_qcow2):
+            raise FileNotFoundError(f"Missing {base_qcow2}; run `nbt-sim init` first")
+        if self.fresh_overlay or not os.path.exists(self.overlay_path):
+            create_cow_overlay(base_qcow2, self.overlay_path)
+
+        qemu_dir_file = os.path.join(self.cache_dir, "qemu_dir.txt")
+        if os.path.exists(qemu_dir_file):
+            qemu_dir = open(qemu_dir_file, "r", encoding="utf-8").read().strip()
+        else:
+            qemu_dir = DEFAULT_QEMU_DIR
+
+        if os.path.exists(self.qmp_sock):
+            os.unlink(self.qmp_sock)
+
+        cmd = build_qemu_cmd(
+            target=self.target,
+            cache_dir=self.cache_dir,
+            run_dir=self.run_dir,
+            qemu_dir=qemu_dir,
+            ssh_port=self.ssh_port,
+            overlay_qcow2=self.overlay_path,
+            autostart_ssh=self.autostart_ssh,
+        )
+        self._stop_evt.clear()
+        self._boot_evt.clear()
+        self._log_fp = open(self.serial_log_path, "wb")
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        self._reader = threading.Thread(target=self._serial_loop, daemon=True)
+        self._reader.start()
+        self._wait_qmp(timeout=15.0)
+
+    def _wait_qmp(self, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if os.path.exists(self.qmp_sock):
+                try:
+                    with QmpClient(self.qmp_sock, timeout=2.0) as q:
+                        q.query_status()
+                    return
+                except (OSError, QmpError):
+                    pass
+            if self.proc and self.proc.poll() is not None:
+                raise RuntimeError(f"QEMU exited early with code {self.proc.returncode}")
+            time.sleep(0.1)
+        raise TimeoutError(f"QMP socket did not come up: {self.qmp_sock}")
+
+    def _serial_loop(self) -> None:
+        assert self.proc is not None and self.proc.stdout is not None
+        fd = self.proc.stdout.fileno()
+        tail = b""
+        while not self._stop_evt.is_set():
+            rlist, _, _ = select.select([fd], [], [], 0.25)
+            if not rlist:
+                if self.proc.poll() is not None:
+                    break
+                continue
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            if self._log_fp is not None:
+                self._log_fp.write(chunk)
+                self._log_fp.flush()
+            tail = (tail + chunk)[-2048:]
+            if BOOT_READY_SENTINEL in tail:
+                with self._lock:
+                    self._boot_count += 1
+                    self._boot_evt.set()
+                tail = tail.split(BOOT_READY_SENTINEL)[-1]
+            if APPRESET_SENTINEL in tail:
+                tail = tail.split(APPRESET_SENTINEL)[-1]
+                self._trigger_qmp_reset()
+
+    def _trigger_qmp_reset(self) -> None:
+        try:
+            with QmpClient(self.qmp_sock, timeout=10.0) as q:
+                q.system_reset()
+        except Exception as exc:
+            if self._log_fp is not None:
+                self._log_fp.write(f"\n[nbt-sim] QMP reset error: {exc}\n".encode("utf-8"))
+                self._log_fp.flush()
+
+    def boot_count(self) -> int:
+        with self._lock:
+            return self._boot_count
+
+    def wait_for_boot(self, min_count: int = 1, timeout: float = 90.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.boot_count() >= min_count:
+                return
+            if self.proc and self.proc.poll() is not None:
+                raise RuntimeError(f"QEMU exited during boot (rc={self.proc.returncode})")
+            time.sleep(0.2)
+        raise TimeoutError(f"Guest did not reach boot ready sentinel (count < {min_count}) within {timeout}s")
+
+    def send_serial(self, line: str) -> None:
+        assert self.proc is not None and self.proc.stdin is not None
+        self.proc.stdin.write((line + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+
+    def read_serial_log(self) -> str:
+        if not os.path.exists(self.serial_log_path):
+            return ""
+        with open(self.serial_log_path, "rb") as f:
+            return f.read().decode("utf-8", errors="replace")
+
+    def qmp(self, timeout: float = 30.0) -> QmpClient:
+        return QmpClient(self.qmp_sock, timeout=timeout)
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                with QmpClient(self.qmp_sock, timeout=3.0) as q:
+                    q.quit()
+            except Exception:
+                pass
+            try:
+                self.proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                self.proc.send_signal(signal.SIGTERM)
+                try:
+                    self.proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=2.0)
+        if self._reader is not None:
+            self._reader.join(timeout=2.0)
+        if self._log_fp is not None:
+            self._log_fp.close()
+            self._log_fp = None
+        if os.path.exists(self.qmp_sock):
+            try:
+                os.unlink(self.qmp_sock)
+            except OSError:
+                pass

@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Target specification shared across NBT EVO and Original NBT simulators."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    """Describes one head-unit simulator target."""
+
+    id: str                          # "evo" or "nbt"
+    display_name: str                # "BMW NBT EVO (HU_NBT2)"
+    platform: str                    # "qnx6.5-armv7le" or "qnx6.5-x86"
+    qnx_cpu: str                     # "armle-v7" or "x86"
+    qnx_variant: str                 # "gcc_ntoarmv7le" or "gcc_ntox86"
+    cross_prefix: str                # "arm-unknown-nto-qnx6.5.0eabi-"
+    hostname: str                    # "hu-omap"
+    qemu_bin: str                    # "qemu-system-arm" or "qemu-system-i386"
+    qemu_machine: str                # "virt,highmem=off" or "pc"
+    qemu_cpu: str                    # "cortex-a15" or "n270,-ss"
+    ram_mb: int                      # 1536 (evo) or 1024 (nbt)
+    smp: int                         # 1 (evo initial) or 2 (nbt)
+    uses_uboot: bool                 # True for ARMv7 virt, False for x86 multiboot
+    hmi_root: str                    # "/opt/hmi/ID5/data/ro" or "/var/opt/hmi/data/rw"
+    hmi_partition: Optional[str]     # "/net/hu-omap/fs/sda0" or None
+    ro_opt_partition: bool           # True for EVO (/fs/sda0 RO at boot)
+    capture_shim: bool               # True for EVO
+    default_ssh_host: str            # "127.0.0.1"
+    default_ssh_port: int            # 2222
+    default_ssh_user: str            # "root"
+    default_ssh_password: str        # published head-unit default
+    car_ip: str                      # "169.254.199.119"
+    internal_ip: str                 # "160.48.199.119"
+    sda0_mbr_type: int               # 179 (0xb3)
+    sda1_mbr_type: int               # 178 (0xb2)
+    sda1_size_mb: int                # 256
+    ivshmem_size_mb: int             # 32
+    pci_addrs: Dict[str, str] = field(default_factory=dict)
+    default_skip_opt_prefixes: Tuple[str, ...] = ()
+    extra_qemu_args: List[str] = field(default_factory=list)
+
+    @property
+    def plugins_dir(self) -> str:
+        return f"{self.hmi_root}/Plugins"

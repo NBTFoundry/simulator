@@ -1,0 +1,181 @@
+#!/bin/ksh
+# SPDX-License-Identifier: MPL-2.0
+# Clean-room QNX 6.5 boot script for NBT EVO simulator (no printf/rmdir).
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin:/proc/boot:.
+export LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/proc/boot
+export CACHE_NOP=1
+export HOME=/tmp
+export TMPDIR=/tmp
+export SYSNAME=nto
+export TERM=qansi
+
+HOST="${NBT_HOSTNAME:-hu-omap}"
+AUTO_SSH="${NBT_AUTOSTART_SSH:-1}"
+MODE="${NBT_MODE:-normal}"
+
+hostname "$HOST"
+if ! uname -s >/dev/null 2>&1; then
+    if test -x /bin/setconf; then
+        setconf MACHINE "${NBT_MACHINE:-armle}"
+    fi
+fi
+echo "[boot] hostname=$HOST mode=$MODE"
+
+# 1. Start clean-room /dev/pci server over QEMU virt ECAM (0x3f000000)
+pci-virt &
+waitfor /dev/pci 5
+if test ! -e /dev/pci; then
+    echo "[boot] ERROR: /dev/pci failed to start"
+fi
+
+# Provision mode: format & populate the MBR qnx6 partitions natively on QNX.
+if test "$MODE" = "provision"; then
+    umask 022
+    EHCI_ARGS=""
+    if test -r /dev/shmem/ehci.args; then
+        EHCI_ARGS=$(cat /dev/shmem/ehci.args)
+    fi
+    if test -z "$EHCI_ARGS"; then
+        echo "[prov] ERROR: missing /dev/shmem/ehci.args"
+        echo "@@NBT-SIM-PROVISION-FAIL@@"
+        exit 1
+    fi
+    echo "[prov] starting io-usb -dehci $EHCI_ARGS"
+    io-usb -dehci "$EHCI_ARGS"
+    waitfor /dev/io-usb/io-usb 5
+    echo "[prov] starting devb-umass"
+    devb-umass disk name=sda cam pnp blk cache=4m,auto=partition qnx6 sync=optional &
+
+    i=0
+    while test "$i" -lt 20; do
+        if test -e /dev/sda0t179 -o -e /dev/sda1t179; then
+            if test -e /dev/sda0 -a -e /dev/sda1; then
+                break
+            fi
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    ls -la /dev/sda*
+
+    if test -e /dev/sda0t179 -a -e /dev/sda0t178; then
+        P0=/dev/sda0t179
+        P1=/dev/sda0t178
+        TARDEV=/dev/sda1
+    elif test -e /dev/sda1t179 -a -e /dev/sda1t178; then
+        P0=/dev/sda1t179
+        P1=/dev/sda1t178
+        TARDEV=/dev/sda0
+    else
+        echo "[prov] ERROR: could not locate partitioned qnx6 disk and tar staging disk"
+        ls -la /dev/sda*
+        echo "@@NBT-SIM-PROVISION-FAIL@@"
+        exit 1
+    fi
+
+    echo "[prov] target P0=$P0 P1=$P1 TARDEV=$TARDEV"
+    mkqnx6fs -q "$P0" || { echo "[prov] mkqnx6fs P0 failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    mkqnx6fs -q "$P1" || { echo "[prov] mkqnx6fs P1 failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    sync
+    mount -t qnx6 "$P0" /fs/sda0 || { echo "[prov] mount P0 failed"; sloginfo; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    mount -t qnx6 "$P1" /fs/sda1 || { echo "[prov] mount P1 failed"; sloginfo; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+
+    echo "[prov] extracting opt.tar from $TARDEV into /fs/sda0..."
+    /usr/bin/tar -xpf "$TARDEV" -C /fs/sda0 || { echo "[prov] tar extract failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+
+    mkdir -p /fs/sda1/var/opt/hmi/data/rw/Plugins /fs/sda1/var/opt/sys /fs/sda1/tmp /fs/sda1/share
+    chmod 755 /fs/sda1/var /fs/sda1/var/opt /fs/sda1/var/opt/hmi /fs/sda1/var/opt/hmi/data /fs/sda1/var/opt/hmi/data/rw /fs/sda1/var/opt/hmi/data/rw/Plugins /fs/sda1/var/opt/sys /fs/sda1/share
+    chmod 1777 /fs/sda1/tmp
+    # Verify expected layout exists
+    ls -ld /fs/sda0/opt /fs/sda0/opt/hmi/ID5/data/ro /fs/sda0/opt/hmi/ID5/data/ro/Plugins /fs/sda1/var/opt
+    sync
+    cd /
+    umount /fs/sda0 || { echo "[prov] umount /fs/sda0 failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    umount /fs/sda1 || { echo "[prov] umount /fs/sda1 failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    sync
+    echo "@@NBT-SIM-PROVISION-OK@@"
+    exit 0
+fi
+
+# 2. Start stock QNX io-pkt-v6-hc with stock devnp-e1000.so + lsm-qnet.so
+io-pkt-v6-hc -d e1000
+waitfor /dev/socket 5
+i=0
+while test "$i" -lt 10; do
+    if ifconfig en0 >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+ifconfig lo0 127.0.0.1 up
+ifconfig en0 10.0.2.15 netmask 255.255.255.0 up
+ifconfig en0 alias 169.254.199.119 netmask 255.255.0.0
+ifconfig en0 alias 160.48.199.119 netmask 255.255.255.0
+route add default 10.0.2.2
+if ifconfig wm0 >/dev/null 2>&1; then
+    QNET_BIND="bind=wm0"
+else
+    QNET_BIND="bind=en0"
+fi
+mount -T io-pkt -o "${QNET_BIND},host=${HOST}.nbtevo" lsm-qnet.so
+waitfor /net/$HOST 5
+echo "[boot] network up: en0 + /net/$HOST"
+
+# 3. Start stock USB EHCI + devb-umass and mount real qnx6 partitions
+EHCI_ARGS=""
+if test -r /dev/shmem/ehci.args; then
+    EHCI_ARGS=$(cat /dev/shmem/ehci.args)
+fi
+if test -n "$EHCI_ARGS"; then
+    echo "[boot] starting io-usb -dehci $EHCI_ARGS"
+    io-usb -dehci "$EHCI_ARGS"
+    waitfor /dev/io-usb/io-usb 5
+    devb-umass disk name=sda cam pnp blk cache=4m,auto=partition qnx6 sync=optional &
+    waitfor /dev/sda0t179 10
+    waitfor /dev/sda0t178 10
+else
+    echo "[boot] ERROR: missing /dev/shmem/ehci.args"
+fi
+
+if test -e /dev/sda0t179; then
+    mount -r -t qnx6 /dev/sda0t179 /fs/sda0
+    echo "[boot] mounted /fs/sda0 (RO qnx6)"
+else
+    echo "[boot] ERROR: /dev/sda0t179 missing"
+fi
+
+if test -e /dev/sda0t178; then
+    mount -t qnx6 /dev/sda0t178 /fs/sda1
+    echo "[boot] mounted /fs/sda1 (RW qnx6)"
+    if test -d /fs/sda1/tmp; then
+        rm -rf /fs/sda1/tmp/*
+    fi
+else
+    echo "[boot] ERROR: /dev/sda0t178 missing"
+fi
+
+# 4. Start real servicebroker (verified clean) + clean-room /dev/starter.
+# Unmodified BMW starter stays blocked on Interface 36 (OMAP5 NET / WAIT_VARIANT),
+# so starter-sim serves /dev/starter/start and OPT_DEBUG until Phase 2/3 adds variant stubs.
+if test -x /opt/sys/bin/servicebroker -a -r /etc/servicebroker.cfg; then
+    /opt/sys/bin/servicebroker -i1000 -t -f/etc/servicebroker.cfg >/tmp/servicebroker.log 2>&1 &
+    echo "[boot] started real servicebroker"
+fi
+starter-sim &
+waitfor /dev/starter/start 5
+echo "[boot] starter-sim ready (/dev/starter/start)"
+
+# 5. Optionally enable OPT_DEBUG (devc-pty, inetd/sshd, qconn) via devctl 0x800c050f
+if test "$AUTO_SSH" = "1"; then
+    starter-ctl run 0 0
+    waitfor /dev/ptyp0 5
+    echo "[boot] OPT_DEBUG enabled (sshd on :22)"
+else
+    echo "[boot] OPT_DEBUG left STOPPED (NBT_AUTOSTART_SSH=0)"
+fi
+
+echo "@@NBT-SIM-BOOT-READY@@"
+# Interactive root console on serial (stays responsive for OPT_DEBUG testing)
+/bin/ksh
