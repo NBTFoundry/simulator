@@ -38,6 +38,31 @@ class TargetSpec:
     sda1_size_mb: int                # 256
     ivshmem_size_mb: int             # 32
     pci_addrs: Dict[str, str] = field(default_factory=dict)
+    use_kvm: bool = False            # x86 guests: KVM when /dev/kvm is usable, else TCG
+    hmi_ro: str = "/opt/hmi/ID5/data/ro"   # iDrive's read-only folder (its Plugins: the installer's probe)
+    panel: Tuple[int, int] = (1440, 540)   # the car screen, pixels
+    # /opt on the disk: folders and links that must exist, what --minimal-opt keeps,
+    # and the build written to opt/sys/etc/nbt_version.txt when the dump has none.
+    opt_layout_dirs: Tuple[str, ...] = ("hmi/ID5/data/ro/Plugins", "sys/etc")
+    opt_layout_links: Tuple[Tuple[str, str], ...] = (
+        ("hmi/bin", "ID5/bin"),
+        ("hmi/data", "ID5/data"),
+        ("hmi/lib", "ID5/lib"),
+    )
+    opt_minimal_prefixes: Tuple[str, ...] = (
+        "sys/",
+        "hmi/otf/",
+        "hmi/ID5/lib/",
+        "hmi/ID5/data/ro/Plugins/",
+        "hmi/ID5/data/ro/PluginsCoded/",
+        "conn/bin/",
+    )
+    opt_required: bool = True        # False: without --opt, a skeleton /opt is made
+    firmware_version: str = ""       # e.g. "NBT_M15392A"
+    # Staged into the image besides the shared guest programs: built by the
+    # Makefile (build/<target>/), and taken from the QEMU BSP folder.
+    target_bins: Tuple[str, ...] = ()
+    bsp_files: Tuple[str, ...] = ()
     default_skip_opt_prefixes: Tuple[str, ...] = ()
     extra_qemu_args: List[str] = field(default_factory=list)
 

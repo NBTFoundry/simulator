@@ -25,24 +25,28 @@ HOST_BUILD_DIR    ?= build/host
 NBT_SIM_RAM_BYTES ?= 0x60000000
 BUILD_DIR         ?= build/$(TARGET)
 
+# Every target: the unit's services, the display server, and the QNX Screen,
+# EGL and GLES 2 libraries (Evo's screen; the original NBT's SGX path, which
+# nbt-runner links).
 COMMON_BINS := \
 	$(BUILD_DIR)/OnOffDSICommander \
 	$(BUILD_DIR)/starter-ctl \
 	$(BUILD_DIR)/ivshmem-probe \
 	$(BUILD_DIR)/starter-sim \
 	$(BUILD_DIR)/sim-screen \
-	$(BUILD_DIR)/sim-lmc \
 	$(BUILD_DIR)/libscreen.so.1 \
 	$(BUILD_DIR)/libGLESv2.so.1 \
-	$(BUILD_DIR)/libEGL.so.1 \
-	$(BUILD_DIR)/gl-smoke
+	$(BUILD_DIR)/libEGL.so.1
 
 HOST_BIN := $(HOST_BUILD_DIR)/nbt-sim-gpu
 
 ifeq ($(TARGET),evo)
-  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt
+  # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
+  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke
 else
-  TARGET_BINS :=
+  # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
+  KD_DIR      := $(BUILD_DIR)/kd
+  TARGET_BINS := $(BUILD_DIR)/sim-wal $(KD_DIR)/libKD.so $(KD_DIR)/libEGL.so $(KD_DIR)/libGLESv2_CM.so
 endif
 
 .PHONY: all host clean test
@@ -98,6 +102,25 @@ $(BUILD_DIR)/gl-smoke: guest/common/gl_smoke.c $(GL_INC_DIR)/.stamp $(BUILD_DIR)
 
 $(HOST_BIN): host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h common/sim_gpu_proto.h | $(HOST_BUILD_DIR)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -D_GNU_SOURCE -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/runner -I$(GL_GEN_DIR) $$(pkg-config --cflags egl glesv2 sdl2 zlib) -o "$@" host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_decode.c $$(pkg-config --libs egl glesv2 sdl2 zlib) -lpthread -lm
+
+ifeq ($(TARGET),nbt)
+QCC_NBT = bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -Iguest/nbt
+
+$(KD_DIR): | $(BUILD_DIR)
+	mkdir -p $@
+
+$(BUILD_DIR)/sim-wal: guest/nbt/sim_wal.c common/sim_gpu_proto.h | $(BUILD_DIR)
+	$(QCC_NBT) -o "$@" "$<"'
+
+$(KD_DIR)/libKD.so: guest/nbt/libkd.c guest/nbt/sim_kd.h common/sim_gpu_proto.h | $(KD_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libKD.so -o "$@" "$<"'
+
+$(KD_DIR)/libEGL.so: guest/nbt/libegl_kd.c guest/nbt/sim_kd.h common/sim_gpu_proto.h $(KD_DIR)/libKD.so | $(KD_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libEGL.so -L$(KD_DIR) -o "$@" "$<" -lKD'
+
+$(KD_DIR)/libGLESv2_CM.so: guest/nbt/libgles_cm.c $(KD_DIR)/libEGL.so | $(KD_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libGLESv2_CM.so -L$(KD_DIR) -o "$@" "$<" -lEGL'
+endif
 
 ifeq ($(TARGET),evo)
 $(BUILD_DIR)/pci-virt: guest/evo/pci_virt.c | $(BUILD_DIR)

@@ -10,12 +10,19 @@
  * - Shadows /opt/sys/bin/LayerManagerControl -> /proc/boot/sim-lmc via
  *   pathmgr_symlink unless NBT_REAL_LAYERMGR=1.
  * - Degrades gracefully without hanging when host_ready != SIM_GPU_HOST_MAGIC.
+ * - NBT_SIM_COMPOSITOR=wal (the original NBT): no LayerManager. Windows are
+ *   WAL windows (id, z, visible; a lower z in front, invisible until shown),
+ *   the firmware's own are in the table, /dev/WAL exists, changes are written
+ *   to the system log as WalServer's notices, and /opt/sys/bin/WalControl is
+ *   shadowed by /proc/boot/sim-wal.
+ * - The panel's size: the host compositor's, else NBT_SIM_PANEL=WxH.
  */
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <hw/pci.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +33,8 @@
 #include <sys/neutrino.h>
 #include <sys/pathmgr.h>
 #include <sys/resmgr.h>
+#include <sys/slog.h>
+#include <sys/slogcodes.h>
 #include <unistd.h>
 
 #include "sim_gpu_proto.h"
@@ -47,6 +56,20 @@ static int g_bar2_is_local = 0;
 static volatile SimGpuHeader *g_hdr = NULL;
 static uint32_t g_slot_owner[SIM_GPU_CPU_SLOTS]; /* surface_id or 0 */
 static uint32_t g_next_native = 2u;
+static uint32_t g_panel_w = SIM_GPU_PANEL_W;
+static uint32_t g_panel_h = SIM_GPU_PANEL_H;
+
+/* WAL mode: the compositor's window table. */
+typedef struct WalWindow {
+    uint32_t id; /* 0: free */
+    int32_t z;
+    uint32_t visible;
+    uint32_t firmware; /* one of the unit's own: never removed with a client's surface */
+    uint32_t serial;   /* creation order, for equal z */
+} WalWindow;
+static int g_wal = 0;
+static WalWindow g_wal_win[SIM_GPU_WAL_MAX];
+static uint32_t g_wal_serial = 0;
 
 static inline void mem_barrier(void)
 {
@@ -215,8 +238,8 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
 
 static void fill_standby_surface(void)
 {
-    const uint32_t w = SIM_GPU_PANEL_W;
-    const uint32_t h = SIM_GPU_PANEL_H;
+    const uint32_t w = g_panel_w;
+    const uint32_t h = g_panel_h;
     const uint32_t stride = w * 4u;
     uint32_t slot = alloc_cpu_slot(256u);
     if (slot == SIM_GPU_NO_SLOT) {
@@ -265,6 +288,178 @@ static void fill_standby_surface(void)
     g_hdr->layer.order[0] = 256u;
 }
 
+/* --- WAL mode --- */
+
+static void wal_notice(const char *fmt, ...)
+{
+    char text[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    (void)slogf(_SLOG_SETCODE(_SLOGC_TEST, 0), _SLOG_INFO, "%s", text);
+}
+
+static const char *wal_name(uint32_t id)
+{
+    switch (id) {
+    case 0x100u: return "HMI";
+    case 0x201u: return "MAPVIEWER";
+    case 0x400u: return "EARLYVIDEO";
+    case 0x41cu: return "VIDEO";
+    case 0x41du: return "VIDEO_REAR";
+    default: return "CLIENT";
+    }
+}
+
+static WalWindow *wal_find(uint32_t id)
+{
+    for (uint32_t i = 0; id && i < SIM_GPU_WAL_MAX; ++i) {
+        if (g_wal_win[i].id == id) {
+            return &g_wal_win[i];
+        }
+    }
+    return NULL;
+}
+
+static WalWindow *wal_add(uint32_t id, int32_t z, uint32_t visible, uint32_t firmware)
+{
+    WalWindow *w = wal_find(id);
+    for (uint32_t i = 0; !w && i < SIM_GPU_WAL_MAX; ++i) {
+        if (g_wal_win[i].id == 0) {
+            w = &g_wal_win[i];
+            w->id = id;
+            w->serial = ++g_wal_serial;
+            w->firmware = firmware;
+            w->z = z;
+            w->visible = visible;
+        }
+    }
+    return w;
+}
+
+/* The layer's order and each surface's visibility from the table: a lower z in
+ * front, the newer window in front of an older one with the same z. */
+static void wal_sync(void)
+{
+    WalWindow *sorted[SIM_GPU_WAL_MAX];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < SIM_GPU_WAL_MAX; ++i) {
+        WalWindow *w = &g_wal_win[i];
+        int idx = w->id ? find_surface_idx(w->id) : -1;
+        if (idx < 0 || g_hdr->surfaces[idx].native_id == 0) {
+            continue;
+        }
+        g_hdr->surfaces[idx].visible = w->visible;
+        uint32_t at = n++;
+        while (at > 0 && (sorted[at - 1]->z > w->z ||
+                          (sorted[at - 1]->z == w->z && sorted[at - 1]->serial < w->serial))) {
+            sorted[at] = sorted[at - 1];
+            --at;
+        }
+        sorted[at] = w;
+    }
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        g_hdr->layer.order[i] = i < n ? sorted[i]->id : 0;
+    }
+    g_hdr->layer.order_count = n > SIM_GPU_MAX_SURFACES ? SIM_GPU_MAX_SURFACES : n;
+    mem_barrier();
+    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+}
+
+static void wal_init(void)
+{
+    /* The firmware's windows that the manager looks at (its docs/original-nbt.md,
+     * "Display"). Their z on a unit is not known: these leave room between the
+     * videos and iDrive; `sim-wal sim window` changes them for a test. */
+    (void)wal_add(0x400u, 1, 0, 1);
+    (void)wal_add(0x41du, 2, 0, 1);
+    (void)wal_add(0x41cu, 3, 0, 1);
+    (void)wal_add(SIM_GPU_WAL_HMI, 5, 1, 1);
+    wal_sync();
+}
+
+static int wal_set_z(uint32_t id, int32_t z)
+{
+    WalWindow *w = wal_find(id);
+    if (!w) {
+        return ENOENT;
+    }
+    if (w->z != z) {
+        wal_notice("[wal::WalServerInterface::processEventChanged:%d] zorder changed %u: %d => %d",
+                   __LINE__, id, (int)w->z, (int)z);
+        w->z = z;
+        wal_sync();
+    }
+    return EOK;
+}
+
+static int wal_set_visible(uint32_t id, uint32_t visible)
+{
+    WalWindow *w = wal_find(id);
+    if (!w) {
+        return ENOENT;
+    }
+    visible = visible ? 1u : 0u;
+    if (w->visible != visible) {
+        wal_notice("[wal::WalServerInterface::processEventChanged:%d] visibility changed %u=%s: %u => %u",
+                   __LINE__, id, wal_name(id), w->visible, visible);
+        w->visible = visible;
+        wal_sync();
+    }
+    return EOK;
+}
+
+static int wal_create(uint32_t id, int32_t z, uint32_t visible, uint32_t firmware)
+{
+    if (wal_find(id)) {
+        return EOK;
+    }
+    if (!wal_add(id, z, visible ? 1u : 0u, firmware)) {
+        return ENOMEM;
+    }
+    wal_notice("[wal::WalServerInterface::processEventChanged:%d] NEW WINDOW DATA: %u@(0,0) %ux%u",
+               __LINE__, id, g_panel_w, g_panel_h);
+    wal_sync();
+    return EOK;
+}
+
+static void wal_destroy(uint32_t id)
+{
+    WalWindow *w = wal_find(id);
+    if (w) {
+        memset(w, 0, sizeof(*w));
+        wal_notice("[wal::WalServer] Window %u == 0x%x destroyed.", id, id);
+        wal_sync();
+    }
+}
+
+static int handle_wal_set(const SimDevWalSet *req)
+{
+    if (!g_wal) {
+        return ENOTSUP;
+    }
+    switch (req->what) {
+    case SIM_WAL_SET_Z:
+        return wal_set_z(req->id, req->value);
+    case SIM_WAL_SET_VISIBLE:
+        return wal_set_visible(req->id, req->value ? 1u : 0u);
+    case SIM_WAL_CREATE:
+        return req->id ? wal_create(req->id, req->value, req->value2 ? 1u : 0u, 1) : EINVAL;
+    case SIM_WAL_DESTROY:
+        if (find_surface_idx(req->id) >= 0 && req->id != SIM_GPU_WAL_HMI) {
+            return EBUSY; /* a client's: it goes with its surface */
+        }
+        wal_destroy(req->id);
+        return EOK;
+    case SIM_WAL_WAKE:
+        wal_notice("[wal::WalServerInterface::processEventChanged:%d] wake up", __LINE__);
+        return EOK;
+    default:
+        return EINVAL;
+    }
+}
+
 static int init_backing_memory(void)
 {
     if (ThreadCtl(_NTO_TCTL_IO, 0) != -1) {
@@ -277,7 +472,7 @@ static int init_backing_memory(void)
                 info.BusNumber = (uint8_t)bus;
                 info.DevFunc = (uint8_t)devfunc;
                 g_pci_dev = pci_attach_device(
-                    NULL, PCI_SEARCH_BUSDEV | PCI_INIT_ALL | PCI_MASTER_ENABLE, 0, &info);
+                    NULL, PCI_SHARE | PCI_SEARCH_BUSDEV | PCI_INIT_ALL | PCI_MASTER_ENABLE, 0, &info);
                 if (g_pci_dev) {
                     uint64_t bar2 = info.CpuBaseAddress[2] & ~0xfULL;
                     uint32_t sz2 = info.BaseAddressSize[2];
@@ -318,8 +513,22 @@ static int init_backing_memory(void)
     g_hdr->magic = SIM_GPU_MAGIC;
     g_hdr->version = SIM_GPU_VERSION;
     g_hdr->host_ready = saved_ready;
-    g_hdr->panel_w = SIM_GPU_PANEL_W;
-    g_hdr->panel_h = SIM_GPU_PANEL_H;
+    /* The host compositor's panel when it is there (it wrote it before the guest
+     * started), else NBT_SIM_PANEL=WxH, else NBT Evo's. */
+    uint32_t host_w = g_hdr->panel_w, host_h = g_hdr->panel_h;
+    const char *panel = getenv("NBT_SIM_PANEL");
+    unsigned env_w = 0, env_h = 0;
+    if (!g_bar2_is_local && saved_ready == SIM_GPU_HOST_MAGIC && host_w >= 320u && host_h >= 200u &&
+        (size_t)host_w * host_h * 4u <= SIM_GPU_CPU_SLOT_SIZE) {
+        g_panel_w = host_w;
+        g_panel_h = host_h;
+    } else if (panel && sscanf(panel, "%ux%u", &env_w, &env_h) == 2 && env_w >= 320u && env_h >= 200u &&
+               (size_t)env_w * env_h * 4u <= SIM_GPU_CPU_SLOT_SIZE) {
+        g_panel_w = env_w;
+        g_panel_h = env_h;
+    }
+    g_hdr->panel_w = g_panel_w;
+    g_hdr->panel_h = g_panel_h;
     g_hdr->guest_ready = 1u;
     g_hdr->mailbox.req_seq = saved_ack;
     g_hdr->mailbox.ack_seq = saved_ack;
@@ -327,7 +536,11 @@ static int init_backing_memory(void)
 
     fill_standby_surface();
     mem_barrier();
-    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    if (g_wal) {
+        wal_init();
+    } else {
+        (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    }
     return 0;
 }
 
@@ -429,11 +642,22 @@ static int handle_win_bind(SimDevWinBind *req)
         }
     }
 
+    if (g_wal) {
+        /* A WAL window comes with its client's: invisible, its own z (the low 16
+         * bits of its id) until WalControl says otherwise. */
+        (void)wal_create(req->surface_id, (int32_t)(req->surface_id & 0xffffu), 0, 0);
+        wal_sync();
+    }
     req->native_id = s->native_id;
     fprintf(stderr, "sim-screen: bind surf=%u native=%u kind=%u %ux%u fmt=%u slot=%u\n",
             s->surface_id, s->native_id, s->kind, s->buf_w, s->buf_h, s->format, s->cpu_slot);
     return EOK;
 }
+
+/* The open of /dev/sim-screen each surface was bound through: a client that ends
+ * without destroying its windows (killed, _exit) loses them when that open closes,
+ * as with the real display servers. */
+static const void *g_owner_ocb[SIM_GPU_MAX_SURFACES];
 
 static int handle_win_destroy(const SimDevWinId *req)
 {
@@ -458,7 +682,11 @@ static int handle_win_destroy(const SimDevWinId *req)
     layer_remove_surface(sid);
     memset((void *)s, 0, sizeof(*s));
     s->cpu_slot = SIM_GPU_NO_SLOT;
+    g_owner_ocb[idx] = NULL;
     mem_barrier();
+    if (g_wal) {
+        wal_destroy(sid);
+    }
     (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
     fprintf(stderr, "sim-screen: destroy surf=%u native=%u\n", sid, req->native_id);
     return EOK;
@@ -619,6 +847,27 @@ static int handle_dump_surface(SimDevDump *req)
     return EOK;
 }
 
+static int sim_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *raw_ocb)
+{
+    pthread_mutex_lock(&g_lock);
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_owner_ocb[i] == (const void *)raw_ocb) {
+            const SimDevWinId id = {g_hdr->surfaces[i].native_id, g_hdr->surfaces[i].surface_id};
+            const uint32_t pid = g_hdr->surfaces[i].owner_pid;
+            g_owner_ocb[i] = NULL;
+            if (id.native_id) {
+                char name[64];
+                fprintf(stderr, "sim-screen: surf=%u left behind by its client\n", id.surface_id);
+                (void)handle_win_destroy(&id);
+                snprintf(name, sizeof(name), SIM_GPU_KD_SHM_FMT, (unsigned)pid, (unsigned)id.surface_id);
+                (void)shm_unlink(name); /* a KD window's pixels, when it had some */
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return iofunc_close_ocb_default(ctp, reserved, (iofunc_ocb_t *)raw_ocb);
+}
+
 static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw_ocb)
 {
     iofunc_ocb_t *ocb = (iofunc_ocb_t *)raw_ocb;
@@ -647,6 +896,12 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
     case DCMD_SIM_WIN_BIND: {
         SimDevWinBind *req = (SimDevWinBind *)data;
         err = handle_win_bind(req);
+        if (err == EOK) {
+            int idx = req->surface_id ? find_surface_idx(req->surface_id) : -1;
+            if (idx >= 0) {
+                g_owner_ocb[idx] = ocb;
+            }
+        }
         out_nbytes = sizeof(*req);
         break;
     }
@@ -658,10 +913,34 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
         err = handle_win_post((const SimDevPost *)data);
         break;
     }
+    case DCMD_SIM_WAL_LIST: {
+        SimDevWalList *out = (SimDevWalList *)data;
+        memset(out, 0, sizeof(*out));
+        for (uint32_t i = 0; g_wal && i < SIM_GPU_WAL_MAX; ++i) {
+            const WalWindow *w = &g_wal_win[i];
+            if (w->id) {
+                SimDevWalWindow *o = &out->win[out->count++];
+                int idx = find_surface_idx(w->id);
+                o->id = w->id;
+                o->z = w->z;
+                o->visible = w->visible;
+                o->bound = idx >= 0 && g_hdr->surfaces[idx].native_id != 0 ? 1u : 0u;
+            }
+        }
+        out_nbytes = sizeof(*out);
+        err = g_wal ? EOK : ENOTSUP;
+        break;
+    }
+    case DCMD_SIM_WAL_SET: {
+        err = handle_wal_set((const SimDevWalSet *)data);
+        break;
+    }
     case DCMD_SIM_WIN_VISIBLE: {
         const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
         int idx = find_surface_idx(req->surface_id);
-        if (idx >= 0) {
+        if (g_wal) {
+            err = wal_set_visible(req->surface_id, req->visible);
+        } else if (idx >= 0) {
             g_hdr->surfaces[idx].visible = req->visible ? 1u : 0u;
             mem_barrier();
             (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
@@ -743,7 +1022,9 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
     case DCMD_SIM_SET_SURF_VIS: {
         const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
         int idx = find_surface_idx(req->surface_id);
-        if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+        if (g_wal) {
+            (void)wal_set_visible(req->surface_id, req->visible);
+        } else if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
             g_hdr->surfaces[idx].visible = req->visible ? 1u : 0u;
             mem_barrier();
             (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
@@ -796,6 +1077,16 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
     return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + out_nbytes);
 }
 
+static void install_wal_shadow(void)
+{
+    if (pathmgr_symlink("/proc/boot/sim-wal", "/fs/sda0/opt/sys/bin/WalControl") == -1 ||
+        pathmgr_symlink("/proc/boot/sim-wal", "/opt/sys/bin/WalControl") == -1) {
+        fprintf(stderr, "sim-screen: pathmgr_symlink WalControl failed: %s\n", strerror(errno));
+    } else {
+        fprintf(stderr, "sim-screen: shadowed /opt/sys/bin/WalControl -> /proc/boot/sim-wal\n");
+    }
+}
+
 static void install_lmc_shadow(void)
 {
     const char *env = getenv("NBT_REAL_LAYERMGR");
@@ -815,11 +1106,17 @@ static void install_lmc_shadow(void)
 
 int main(void)
 {
+    const char *compositor = getenv("NBT_SIM_COMPOSITOR");
+    g_wal = compositor && strcmp(compositor, "wal") == 0;
     if (init_backing_memory() != 0) {
         fprintf(stderr, "sim-screen: failed to initialize backing memory\n");
         return 1;
     }
-    install_lmc_shadow();
+    if (g_wal) {
+        install_wal_shadow();
+    } else {
+        install_lmc_shadow();
+    }
 
     dispatch_t *dpp = dispatch_create();
     if (!dpp) {
@@ -836,6 +1133,7 @@ int main(void)
     iofunc_attr_t attr;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs, _RESMGR_IO_NFUNCS, &ifuncs);
     ifuncs.devctl = sim_devctl;
+    ifuncs.close_ocb = sim_close_ocb;
     iofunc_attr_init(&attr, S_IFNAM | 0666, 0, 0);
 
     if (resmgr_attach(dpp, &rattr, SIM_GPU_DEV_PATH, _FTYPE_ANY, 0,
@@ -843,8 +1141,13 @@ int main(void)
         perror("sim-screen: resmgr_attach");
         return 1;
     }
-    fprintf(stderr, "sim-screen: ready (%s, panel=%ux%u, host_ready=%u)\n",
-            SIM_GPU_DEV_PATH, g_hdr->panel_w, g_hdr->panel_h,
+    if (g_wal && resmgr_attach(dpp, &rattr, SIM_GPU_WAL_PATH, _FTYPE_ANY, 0,
+                               &cfuncs, &ifuncs, &attr) == -1) {
+        perror("sim-screen: resmgr_attach " SIM_GPU_WAL_PATH);
+        return 1;
+    }
+    fprintf(stderr, "sim-screen: ready (%s%s, panel=%ux%u, host_ready=%u)\n",
+            SIM_GPU_DEV_PATH, g_wal ? ", WAL" : "", g_hdr->panel_w, g_hdr->panel_h,
             (!g_bar2_is_local && g_hdr->host_ready == SIM_GPU_HOST_MAGIC) ? 1u : 0u);
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);

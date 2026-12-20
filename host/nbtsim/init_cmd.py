@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from typing import Iterable, Optional
 
+from . import multiboot
 from .qcow2 import build_base_qcow2
 from .targets.base import TargetSpec
 from .uboot import write_pflash_env
@@ -112,9 +113,6 @@ def build_ifs(
     boot_mode: str = "normal",
 ) -> None:
     """Build guest binaries (via Makefile) and QNX mkifs image."""
-    if target.id != "evo":
-        raise NotImplementedError(f"IFS builder for target '{target.id}' is not implemented yet")
-
     subprocess.run(
         [
             "make",
@@ -131,31 +129,34 @@ def build_ifs(
 
     build_dir = os.path.join(REPO_ROOT, "build", target.id)
     with tempfile.TemporaryDirectory(prefix="nbt-sim-ifs-") as work:
-        for name in (
-            "startup-virt",
-            "pci-virt",
+        for name in target.target_bins + (
             "OnOffDSICommander",
             "starter-ctl",
             "ivshmem-probe",
             "starter-sim",
             "sim-screen",
-            "sim-lmc",
-            "gl-smoke",
             "libscreen.so.1",
             "libEGL.so.1",
             "libGLESv2.so.1",
         ):
+            os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
             shutil.copy2(os.path.join(build_dir, name), os.path.join(work, name))
-        shutil.copy2(os.path.join(qemu_dir, "libstartup.a"), os.path.join(work, "libstartup.a"))
-        shutil.copy2(os.path.join(qemu_dir, "devc-serdebug"), os.path.join(work, "devc-serdebug"))
+        for name in target.bsp_files:
+            shutil.copy2(os.path.join(qemu_dir, name), os.path.join(work, name))
         shutil.copy2(os.path.join(REPO_ROOT, "guest", "common", "boot.sh.in"), os.path.join(work, "boot.sh"))
         os.chmod(os.path.join(work, "boot.sh"), 0o755)
 
         _stage_etc(target, os.path.join(work, "etc"), keys_dir)
 
-        tmpl_path = os.path.join(REPO_ROOT, "guest", target.id, "image.build.in")
-        with open(tmpl_path, "r", encoding="utf-8") as f:
-            tmpl = f.read()
+        # The target's head (bootstrap and script), the shared body, the target's tail.
+        tmpl = ""
+        for part in (
+            os.path.join("guest", target.id, "image.head.in"),
+            os.path.join("guest", "common", "image.body.in"),
+            os.path.join("guest", target.id, "image.tail.in"),
+        ):
+            with open(os.path.join(REPO_ROOT, part), "r", encoding="utf-8") as f:
+                tmpl += f.read()
 
         # Drop DSA key lines from image.build if OpenSSH didn't generate DSA keys.
         if not os.path.exists(os.path.join(work, "etc", "ssh", "ssh_host_dsa_key")):
@@ -185,11 +186,13 @@ def build_ifs(
             raise RuntimeError(f"mkifs failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
         os.makedirs(os.path.dirname(os.path.abspath(out_ifs)), exist_ok=True)
         shutil.copy2(ifs_tmp, out_ifs)
+        if not target.uses_uboot:
+            multiboot.wrap_file(out_ifs)
 
 
 def run_init(
     target: TargetSpec,
-    opt_dir: str = DEFAULT_OPT_DIR,
+    opt_dir: Optional[str] = None,
     qnx_tools: str = DEFAULT_QNX_TOOLS,
     qemu_dir: str = DEFAULT_QEMU_DIR,
     cache_root: str = DEFAULT_CACHE_ROOT,
@@ -200,6 +203,8 @@ def run_init(
 ) -> str:
     cache = target_cache_dir(target, cache_root)
     os.makedirs(cache, exist_ok=True)
+    if opt_dir is None and target.opt_required:
+        opt_dir = DEFAULT_OPT_DIR
     keys_dir = os.path.join(cache, "ssh_keys")
     _generate_ssh_host_keys(keys_dir)
 

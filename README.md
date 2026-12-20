@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # NBTFoundry Simulator
 
-Clean-room multi-target BMW **NBT EVO (`qnx6.5-armv7le`)** and future **Original NBT (`qnx6.5-x86`)** QNX 6.5 simulator for pre-release testing of NBT Manager, plugins, iDrive modifications, and the Installer.
+Clean-room multi-target BMW **NBT EVO (`qnx6.5-armv7le`)** and **Original NBT (`qnx6.5-x86`)** QNX 6.5 simulator for pre-release testing of NBT Manager, plugins, iDrive modifications, and the Installer.
 
 Licensed under **MPL-2.0**. This repository contains **zero** BMW binaries, PSdZData, QNX SDP binaries, or generated disk images/keys. `nbt-sim init` ingests your local firmware dump and QNX 6.5 SP1 toolchain into `~/.cache/nbt-sim/<target>/` outside this repository.
 
@@ -10,15 +10,17 @@ Licensed under **MPL-2.0**. This repository contains **zero** BMW binaries, PSdZ
 All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH utilities, and shared QNX 6.5 guest tools (`guest/common/`) are parameterized by `--target evo | nbt` (default: `evo`):
 
 - `host/nbtsim/targets/evo.py` — BMW NBT EVO (`HU_NBT2`, ARMv7 Cortex-A15, stock `qemu-system-arm -M virt,highmem=off`, `CACHE_NOP=1`, `pci-virt` + stock `devnp-e1000.so`, stock USB EHCI + `devb-umass` over real MBR-partitioned `qnx6` QCOW2, `ivshmem-plain,master=on`).
-- `host/nbtsim/targets/nbt.py` — Placeholder spec for future Original NBT (`HU_NBT`, Intel Atom x86, `startup-apic` multiboot, writable `/var/opt/hmi/data/rw/Plugins`).
+- `host/nbtsim/targets/nbt.py` — original NBT (`HU_NBT`, Intel Atom x86, `qemu-system-i386 -M pc` under KVM, `startup-apic` started as a multiboot kernel, stock `pci-bios`, WAL/KD display stand-ins, 1280×480, writable `/var/opt/hmi/data/rw/Plugins`). See [Original NBT target](#original-nbt-target).
 
 ## Quick Start
 
 ```sh
 # 1. Build guest binaries, IFS, uboot-env.bin, host keys, and golden base.qcow2
-./bin/nbt-sim init --target evo \
+./bin/nbt-sim init --target evo --minimal-opt \
   --opt ~/src/reverse/opt \
   --qnx-env ~/src/tools/qnx-6.5sp1-tools
+# Original NBT: no firmware dump needed (a skeleton /opt), about 3 s
+./bin/nbt-sim init --target nbt --qnx-env ~/src/tools/qnx-6.5sp1-tools
 
 # 2. Boot an ephemeral CoW overlay (base.qcow2 stays untouched)
 ./bin/nbt-sim up --target evo            # windowed SDL2/EGL when $DISPLAY is set
@@ -36,6 +38,12 @@ All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH
 ./bin/nbt-sim reset
 ./bin/nbt-sim down
 ```
+
+`--minimal-opt` keeps what the manager and its tests need of `/opt`. Without it the whole dump is
+copied, which fails for now: the guest's filesystem turns read-only part-way through a 2.7 GB
+extraction.
+
+Every command takes `--target`; the two targets run side by side (SSH on 2222 and 2223).
 
 ## Phase 1 Implementation & Verified Behavior
 
@@ -63,10 +71,46 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
   4. Real `slots/0/runner` dynamic linkage passes cleanly with zero missing libraries/symbols (`/opt/hmi/otf/libBMWOTFapi.so.3` present).
   5. QMP snapshots with `nbt-sim-gpu` live: `savevm phase2a-clean` in **89.2 ms**, `loadvm phase2a-clean` in **45.1 ms**, and `gl-smoke` passes again afterward.
 
+## Original NBT target
+
+`--target nbt`: QNX 6.5 SP1 x86 under KVM (TCG without `/dev/kvm`), SSH up 3 s after QEMU starts.
+It runs the published x86 manager release unmodified; nothing of it has run on a unit yet, so the
+display side below is the manager's own reading of the firmware, not a capture from a car.
+
+- **Boot**: `mkifs` image with a multiboot header in front (`host/nbtsim/multiboot.py`), loaded
+  by `-kernel`. No IPL, GRUB or U-Boot.
+- **Shared with Evo**: host tools, disk and snapshot handling, `boot.sh`, `sim-screen`,
+  `starter-sim`, `OnOffDSICommander`, the compositor. The boot image is a target head and tail
+  around `guest/common/image.body.in`.
+- **Unit facts the installer probes**: `uname -n` `hu-intel`, `uname -p` `x86`,
+  `/opt/hmi/data/ro/Plugins`, `nbt_version.txt` `NBT_…`, plugin folder
+  `/var/opt/hmi/data/rw/Plugins` writable without a remount.
+- **Display** (`guest/nbt/`): `sim-screen` in WAL mode keeps WalServer's window table (id, z,
+  visible; lower z in front), attaches `/dev/WAL`, writes WalServer's notices to the system log
+  and shadows `/opt/sys/bin/WalControl` (`info`, `zorder <id> <z>`, `<id> visible 0|1`).
+  `/lib/libKD.so`, `libEGL.so` (with `EGL_KHR_lock_surface`) and `libGLESv2_CM.so` give the
+  manager its KD window. Details and the test controls: [guest/nbt/README.md](guest/nbt/README.md).
+- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader, MOST, audio, apps on
+  screen (the runner's `libscreen` under `/lib/graphics/tunnelcreek` is a link-only stub).
+
+Measured by `tests/verify_nbt.py` (11 gates, 64 checks, manager 0.50.2):
+
+1. SSH closed until `OPT_DEBUG` runs.
+2. Boot, the installer's probes, the unit's folders.
+3. Shared memory to the host.
+4. Snapshots: `savevm` 70 ms, `loadvm` 36 ms.
+5. The x86 release installed as the installer does (`INSTALLED`, `REFRESHED`); the Evo release refused.
+6. `--display-probe`: red by `glClear`, a gradient through the locked surface, seen on the host.
+7. The manager's menu at 1280×480 after the plugin's focus signal, one z in front of iDrive.
+8. A camera window hides the manager and it comes back; it follows iDrive's z; hidden when no z is left.
+9. A refused lock and a swap that never returns: `DISPLAY failed`, the GUI restarted without a window, `--display-retry`.
+10. `nbt-runner` asks for the unit's Screen libraries; it starts with their folder on its path.
+11. `appreset` restart keeps the install; snapshot reset returns to stock.
+
 ## Tests
 
 ```sh
-# Pure host unit tests (7/7 including GpuDaemon IPC and CLI flags)
+# Pure host unit tests (12, including GpuDaemon IPC and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
@@ -74,4 +118,8 @@ python3 tests/verify_phase1.py
 
 # Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 23 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
+
+# Original NBT gates (11/11, 65 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
+# else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr
+NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_nbt.py
 ```

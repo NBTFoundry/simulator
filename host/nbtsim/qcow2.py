@@ -8,6 +8,7 @@ Shared by both `evo` (ARMv7) and future `nbt` (x86) targets.
 """
 from __future__ import annotations
 
+import io
 import math
 import os
 import select
@@ -17,9 +18,21 @@ import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Optional, Sequence, Tuple
 
 from .targets.base import TargetSpec
+
+# NBT Evo's /opt layout, the default (targets/base.py; other units pass their own).
+EVO_LAYOUT_DIRS = ("hmi/ID5/data/ro/Plugins", "sys/etc")
+EVO_LAYOUT_LINKS = (("hmi/bin", "ID5/bin"), ("hmi/data", "ID5/data"), ("hmi/lib", "ID5/lib"))
+EVO_MINIMAL_PREFIXES = (
+    "sys/",
+    "hmi/otf/",
+    "hmi/ID5/lib/",
+    "hmi/ID5/data/ro/Plugins/",
+    "hmi/ID5/data/ro/PluginsCoded/",
+    "conn/bin/",
+)
 
 SECTOR_SIZE = 512
 ALIGN_SECTORS = 2048  # 1 MiB alignment
@@ -70,32 +83,43 @@ def _add_symlink_entry(tf: tarfile.TarFile, arcname: str, linktarget: str, seen_
     tf.addfile(ti)
 
 
+def _add_text_entry(tf: tarfile.TarFile, arcname: str, text: str, seen_dirs: set[str]) -> None:
+    parent = os.path.dirname(arcname)
+    if parent:
+        _add_dir_entry(tf, parent, seen_dirs)
+    data = text.encode("utf-8")
+    ti = _normalize_tar_info(tarfile.TarInfo(name=arcname))
+    ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+
+
 def build_opt_tar(
-    opt_src_dir: str,
+    opt_src_dir: Optional[str],
     out_tar: str,
     skip_prefixes: Sequence[str] = (),
     minimal: bool = False,
+    layout_dirs: Sequence[str] = EVO_LAYOUT_DIRS,
+    layout_links: Sequence[Tuple[str, str]] = EVO_LAYOUT_LINKS,
+    minimal_prefixes: Sequence[str] = EVO_MINIMAL_PREFIXES,
+    firmware_version: str = "",
 ) -> int:
-    """Create a deterministic root-owned ustar archive of trimmed /opt for QNX extraction."""
-    opt_src = os.path.abspath(opt_src_dir)
-    if not os.path.isdir(opt_src):
-        raise FileNotFoundError(f"--opt directory does not exist: {opt_src}")
+    """Create a deterministic root-owned ustar archive of trimmed /opt for QNX extraction.
 
-    minimal_prefixes = (
-        "sys/",
-        "hmi/otf/",
-        "hmi/ID5/lib/",
-        "hmi/ID5/data/ro/Plugins/",
-        "hmi/ID5/data/ro/PluginsCoded/",
-        "conn/bin/",
-    )
+    Without `opt_src_dir`, only the layout: its folders, links and, with
+    `firmware_version`, opt/sys/etc/nbt_version.txt (also added when a dump
+    has none).
+    """
+    opt_src = os.path.abspath(opt_src_dir) if opt_src_dir else None
+    if opt_src is not None and not os.path.isdir(opt_src):
+        raise FileNotFoundError(f"--opt directory does not exist: {opt_src}")
 
     seen_dirs: set[str] = set()
     seen_links: set[str] = set()
     with tarfile.open(out_tar, mode="w", format=tarfile.USTAR_FORMAT) as tf:
         _add_dir_entry(tf, "opt", seen_dirs)
 
-        for root, dirs, files in os.walk(opt_src, followlinks=False):
+        seen_files: set[str] = set()
+        for root, dirs, files in os.walk(opt_src, followlinks=False) if opt_src else ():
             rel_root = os.path.relpath(root, opt_src)
             if rel_root == ".":
                 rel_root = ""
@@ -138,17 +162,18 @@ def build_opt_tar(
                     ti.size = st.st_size
                     with open(full, "rb") as src_f:
                         tf.addfile(ti, src_f)
+                    seen_files.add(arcname)
 
         # Ensure critical car layout directories & symlinks exist.
-        _add_dir_entry(tf, "opt/hmi/ID5/data/ro/Plugins", seen_dirs)
-        _add_dir_entry(tf, "opt/sys/etc", seen_dirs)
-        for name, target in (
-            ("opt/hmi/bin", "ID5/bin"),
-            ("opt/hmi/data", "ID5/data"),
-            ("opt/hmi/lib", "ID5/lib"),
-        ):
+        for rel in layout_dirs:
+            _add_dir_entry(tf, f"opt/{rel}", seen_dirs)
+        for rel, target in layout_links:
+            name = f"opt/{rel}"
             if name not in seen_dirs and name not in seen_links:
                 _add_symlink_entry(tf, name, target, seen_dirs)
+        version_file = "opt/sys/etc/nbt_version.txt"
+        if firmware_version and version_file not in seen_files and version_file not in seen_links:
+            _add_text_entry(tf, version_file, firmware_version + "\n", seen_dirs)
 
     # Pad to a 1 MiB boundary with zero blocks for clean USB block-device reads.
     size = os.path.getsize(out_tar)
@@ -156,6 +181,41 @@ def build_opt_tar(
     with open(out_tar, "ab") as f:
         f.truncate(padded)
     return padded
+
+
+def machine_args(target: TargetSpec) -> list[str]:
+    """QEMU's machine, memory, CPU and accelerator for `target`."""
+    cmd = [target.qemu_bin, "-M", target.qemu_machine]
+    if target.use_kvm:
+        # KVM when this user may use it; QEMU falls back to TCG if it fails to start.
+        if os.access("/dev/kvm", os.R_OK | os.W_OK):
+            cmd += ["-accel", "kvm"]
+        cmd += ["-accel", "tcg"]
+    return cmd + ["-m", str(target.ram_mb), "-cpu", target.qemu_cpu, "-smp", str(target.smp)]
+
+
+def boot_args(
+    target: TargetSpec,
+    qemu_dir: str,
+    uboot_env: str,
+    fat_dir: str,
+    ifs: str,
+    fat_writable: bool = False,
+) -> list[str]:
+    """How `target` reaches its boot image: U-Boot from a FAT folder, or -kernel (multiboot)."""
+    if not target.uses_uboot:
+        return ["-kernel", ifs]
+    fat = f"file=fat:rw:{fat_dir},format=raw,media=disk" if fat_writable else (
+        f"file=fat:{fat_dir},format=raw,media=disk,readonly=on"
+    )
+    return [
+        "-bios",
+        os.path.join(qemu_dir, "u-boot.bin"),
+        "-drive",
+        f"if=pflash,format=raw,unit=1,file={uboot_env},readonly=on",
+        "-drive",
+        fat,
+    ]
 
 
 def _create_mbr_raw(out_raw: str, parts: Sequence[PartitionSpec]) -> None:
@@ -184,29 +244,13 @@ def _run_qnx_provision(
     provision_ifs: str,
     raw_disk: str,
     opt_tar: str,
-    timeout: float = 120.0,
+    timeout: float = 300.0,
 ) -> None:
-    if not target.uses_uboot:
-        raise NotImplementedError(f"Provision runner for target '{target.id}' is not implemented yet")
-
     with tempfile.TemporaryDirectory(prefix="nbt-sim-prov-fat-") as fat_dir:
         shutil.copy2(provision_ifs, os.path.join(fat_dir, "ifs.bin"))
-        cmd = [
-            target.qemu_bin,
-            "-M",
-            target.qemu_machine,
-            "-m",
-            str(target.ram_mb),
-            "-cpu",
-            target.qemu_cpu,
-            "-smp",
-            str(target.smp),
-            "-bios",
-            os.path.join(qemu_dir, "u-boot.bin"),
-            "-drive",
-            f"if=pflash,format=raw,unit=1,file={uboot_env},readonly=on",
-            "-drive",
-            f"file=fat:rw:{fat_dir},format=raw,media=disk",
+        cmd = machine_args(target) + boot_args(
+            target, qemu_dir, uboot_env, fat_dir, os.path.join(fat_dir, "ifs.bin"), fat_writable=True
+        ) + [
             "-device",
             f"usb-ehci,id=ehci,addr={target.pci_addrs['usb_ehci']}",
             "-drive",
@@ -268,7 +312,7 @@ def build_base_qcow2(
     qemu_dir: str,
     uboot_env: str,
     provision_ifs: str,
-    opt_src_dir: str,
+    opt_src_dir: Optional[str],
     out_qcow2: str,
     skip_prefixes: Optional[Iterable[str]] = None,
     minimal_opt: bool = False,
@@ -284,7 +328,16 @@ def build_base_qcow2(
         opt_tar = os.path.join(tmp, "opt.tar")
         raw = os.path.join(tmp, "disk.raw")
 
-        tar_size = build_opt_tar(opt_src_dir, opt_tar, skip_prefixes=skips, minimal=minimal_opt)
+        tar_size = build_opt_tar(
+            opt_src_dir,
+            opt_tar,
+            skip_prefixes=skips,
+            minimal=minimal_opt,
+            layout_dirs=target.opt_layout_dirs,
+            layout_links=target.opt_layout_links,
+            minimal_prefixes=target.opt_minimal_prefixes,
+            firmware_version=target.firmware_version,
+        )
         sda0_mb = max(192, math.ceil((tar_size / (1024 * 1024)) * 1.45) + sda0_free_mb)
         s0_sectors = (sda0_mb * 1024 * 1024) // SECTOR_SIZE
         s1_sectors = (sda1_mb * 1024 * 1024) // SECTOR_SIZE

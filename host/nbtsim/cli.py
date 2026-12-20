@@ -216,7 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="subcmd", required=True)
 
     pi = sub.add_parser("init", parents=[common], help="Build guest image, SSH keys, and golden base.qcow2")
-    pi.add_argument("--opt", default=DEFAULT_OPT_DIR)
+    pi.add_argument(
+        "--opt",
+        default=None,
+        help=f"The unit's /opt dump (evo: {DEFAULT_OPT_DIR}; nbt: none, a skeleton /opt)",
+    )
     pi.add_argument("--qnx-env", default=DEFAULT_QNX_TOOLS)
     pi.add_argument("--qemu-dir", default=DEFAULT_QEMU_DIR)
     pi.add_argument("--minimal-opt", action="store_true", help="Include only Phase 1 /opt subset")

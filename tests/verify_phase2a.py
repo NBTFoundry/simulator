@@ -155,7 +155,7 @@ def main() -> int:
             check(standby_bytes[:8] == b"\x89PNG\r\n\x1a\n", "standby PNG header valid")
 
             print("\n=== Gate 2: Guest GLES 2.0 Stream (`gl-smoke`) & Host Compositor ===", flush=True)
-            ssh_ok(sup, "rm -f /tmp/gl_smoke.log; (gl-smoke --show --hold 5 >/tmp/gl_smoke.log 2>&1 &); sleep 2")
+            ssh_ok(sup, "rm -f /tmp/gl_smoke.log; (gl-smoke --show --hold 15 >/tmp/gl_smoke.log 2>&1 &); sleep 2")
             gl_lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
             s1291_live = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 1291")
             gl_live_log = ssh_ok(sup, "cat /tmp/gl_smoke.log")
@@ -169,8 +169,12 @@ def main() -> int:
             check(c[0] > 200 and 80 < c[1] < 160 and c[2] < 60, f"gl-smoke center orange: {c}")
             check(cor[0] < 40 and cor[1] < 50 and 30 < cor[2] < 90, f"gl-smoke corner navy: {cor}")
 
-            # Wait for gl-smoke to exit and unbind 1291 cleanly
-            time.sleep(4.5)
+            # Wait for gl-smoke to exit and unbind 1291 cleanly (the hold leaves room for
+            # slow SSH sessions on a busy host: the picture above must be taken inside it)
+            deadline = time.monotonic() + 40.0
+            while time.monotonic() < deadline and "native surface:       4294967295" not in ssh_ok(
+                    sup, "/opt/sys/bin/LayerManagerControl get surface 1291"):
+                time.sleep(1.0)
             gl_out = ssh_ok(sup, "cat /tmp/gl_smoke.log")
             check("GL_SMOKE: PASS" in gl_out, f"gl-smoke guest output: {gl_out.strip()!r}")
             s1291 = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 1291")

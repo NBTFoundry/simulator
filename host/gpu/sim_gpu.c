@@ -1165,9 +1165,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* The panel is this compositor's: the guest's display server takes it from
+     * here, also over a file left by a run with another size. */
+    g_hdr->panel_w = (uint32_t)g_panel_w;
+    g_hdr->panel_h = (uint32_t)g_panel_h;
     if (g_hdr->magic != SIM_GPU_MAGIC) {
-        g_hdr->panel_w = (uint32_t)g_panel_w;
-        g_hdr->panel_h = (uint32_t)g_panel_h;
         g_hdr->mailbox.ack_seq = g_hdr->mailbox.req_seq;
     }
     __sync_synchronize();

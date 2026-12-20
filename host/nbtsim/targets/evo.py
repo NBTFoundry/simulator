@@ -37,6 +37,8 @@ EVO_TARGET = TargetSpec(
         "e1000": "0x5",      # INTA -> GIC INTID 36
         "ivshmem": "0x6",    # no INTx used
     },
+    target_bins=("startup-virt", "pci-virt", "sim-lmc", "gl-smoke"),
+    bsp_files=("libstartup.a", "devc-serdebug"),
     default_skip_opt_prefixes=(
         "nav/",
         "speech/",

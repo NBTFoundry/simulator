@@ -13,7 +13,7 @@ from typing import Optional
 
 from .gpu import GpuDaemon
 from .init_cmd import DEFAULT_CACHE_ROOT, DEFAULT_QEMU_DIR, target_cache_dir
-from .qcow2 import create_cow_overlay
+from .qcow2 import boot_args, create_cow_overlay, machine_args
 from .qmp import QmpClient, QmpError
 from .targets.base import TargetSpec
 
@@ -45,27 +45,9 @@ def build_qemu_cmd(
             f.truncate(target.ivshmem_size_mb * 1024 * 1024)
 
     qmp_sock = os.path.join(run_dir, "qmp.sock")
-    cmd = [
-        target.qemu_bin,
-        "-M",
-        target.qemu_machine,
-        "-m",
-        str(target.ram_mb),
-        "-cpu",
-        target.qemu_cpu,
-        "-smp",
-        str(target.smp),
-    ]
-    if target.uses_uboot:
-        cmd += [
-            "-bios",
-            os.path.join(qemu_dir, "u-boot.bin"),
-            "-drive",
-            f"if=pflash,format=raw,unit=1,file={os.path.join(cache_dir, 'uboot-env.bin')},readonly=on",
-            "-drive",
-            f"file=fat:{fat_dir},format=raw,media=disk,readonly=on",
-        ]
-
+    cmd = machine_args(target) + boot_args(
+        target, qemu_dir, os.path.join(cache_dir, "uboot-env.bin"), fat_dir, os.path.join(fat_dir, "ifs.bin")
+    )
     cmd += [
         "-device",
         f"e1000,netdev=net0,addr={target.pci_addrs['e1000']}",
@@ -150,6 +132,8 @@ class SimSupervisor:
                 ctrl_sock=self.gpu_sock,
                 log_path=self.gpu_log_path,
                 headless=self.headless_gpu,
+                width=self.target.panel[0],
+                height=self.target.panel[1],
             )
             self.gpu.start()
 

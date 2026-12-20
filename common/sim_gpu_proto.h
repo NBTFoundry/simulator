@@ -49,6 +49,7 @@
 #define SIM_GPU_NO_NATIVE 0xffffffffu
 
 #define SIM_GPU_DEV_PATH "/dev/sim-screen"
+#define SIM_GPU_WAL_PATH "/dev/WAL"
 #define SIM_GPU_SHM_MAX  64u
 
 enum SimGpuOp {
@@ -203,6 +204,41 @@ typedef struct SimDevDump {
     char     shm_name[SIM_GPU_SHM_MAX];
 } SimDevDump;
 
+/* WAL mode (the original NBT's compositor): windows by WAL id, a lower z in
+ * front, invisible until shown. The firmware's own windows (iDrive's 0x100, the
+ * videos') are in the table without pixels of ours. */
+/* A KD window's pixels, posted by name: owner pid, WAL id. */
+#define SIM_GPU_KD_SHM_FMT "/sim-kd-%u-%u"
+#define SIM_GPU_WAL_MAX 32u
+#define SIM_GPU_WAL_HMI 0x100u
+
+typedef struct SimDevWalWindow {
+    uint32_t id;
+    int32_t  z;
+    uint32_t visible;
+    uint32_t bound; /* 1: a client's surface holds pixels for it */
+} SimDevWalWindow;
+
+typedef struct SimDevWalList {
+    uint32_t count;
+    SimDevWalWindow win[SIM_GPU_WAL_MAX];
+} SimDevWalList;
+
+enum SimWalSet {
+    SIM_WAL_SET_Z       = 1u, /* value: z */
+    SIM_WAL_SET_VISIBLE = 2u, /* value: 0 or 1 */
+    SIM_WAL_CREATE      = 3u, /* a window without pixels: value z, value2 visible */
+    SIM_WAL_DESTROY     = 4u,
+    SIM_WAL_WAKE        = 5u  /* the server's "wake up" notice */
+};
+
+typedef struct SimDevWalSet {
+    uint32_t id;
+    uint32_t what; /* enum SimWalSet */
+    int32_t  value;
+    int32_t  value2;
+} SimDevWalSet;
+
 #ifdef __QNXNTO__
 #define _SIM_CMD_BASE 0x80u
 #define DCMD_SIM_GET_INFO       __DIOF(_DCMD_MISC,  _SIM_CMD_BASE + 0, SimDevInfo)
@@ -218,6 +254,8 @@ typedef struct SimDevDump {
 #define DCMD_SIM_SET_SURF_SRC   __DIOT(_DCMD_MISC,  _SIM_CMD_BASE + 10, SimDevSurfaceProp)
 #define DCMD_SIM_SET_SURF_DST   __DIOT(_DCMD_MISC,  _SIM_CMD_BASE + 11, SimDevSurfaceProp)
 #define DCMD_SIM_DUMP_SURFACE   __DIOTF(_DCMD_MISC, _SIM_CMD_BASE + 12, SimDevDump)
+#define DCMD_SIM_WAL_LIST       __DIOF(_DCMD_MISC,  _SIM_CMD_BASE + 13, SimDevWalList)
+#define DCMD_SIM_WAL_SET        __DIOT(_DCMD_MISC,  _SIM_CMD_BASE + 14, SimDevWalSet)
 #endif /* __QNXNTO__ */
 
 #endif /* NBT_SIM_GPU_PROTO_H */

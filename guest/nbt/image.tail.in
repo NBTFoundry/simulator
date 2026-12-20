@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+# Original NBT only: the PC's PCI server and serial driver; pax (QNX 6.5's
+# x86 target has no tar).
+[type=link] /sbin/pci-bios=/proc/boot/pci-bios
+[type=link] /bin/pax=/proc/boot/pax
+[type=link] /bin/sim-wal=/proc/boot/sim-wal
+[perms=+r,+x data=copy]
+devc-ser8250
+pci-bios
+pax
+sim-wal=@WORK@/sim-wal
+# The unit's NVIDIA stack, where the manager opens it (/lib): OpenKODE windows,
+# EGL with lock surface, glClear.
+/lib/libKD.so=@WORK@/kd/libKD.so
+/lib/libEGL.so=@WORK@/kd/libEGL.so
+/lib/libGLESv2_CM.so=@WORK@/kd/libGLESv2_CM.so
+# Its QNX Screen libraries (the SGX path), off the loader's default path as on
+# the unit: nbt-runner links them.
+/lib/graphics/tunnelcreek/libscreen.so.1=@WORK@/libscreen.so.1
+/lib/graphics/tunnelcreek/libEGL.so.1=@WORK@/libEGL.so.1
+/lib/graphics/tunnelcreek/libGLESv2.so.1=@WORK@/libGLESv2.so.1

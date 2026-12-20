@@ -53,9 +53,9 @@ int main(int argc, char **argv)
     memset(&info, 0, sizeof(info));
     info.BusNumber = (uint8_t)bus;
     info.DevFunc = (uint8_t)devfunc;
-    dhdl = pci_attach_device(NULL, PCI_SEARCH_BUSDEV | PCI_INIT_ALL | PCI_MASTER_ENABLE, 0, &info);
+    dhdl = pci_attach_device(NULL, PCI_SHARE | PCI_SEARCH_BUSDEV | PCI_INIT_ALL | PCI_MASTER_ENABLE, 0, &info);
     if (!dhdl) {
-        fprintf(stderr, "ivshmem-probe: pci_attach_device failed\n");
+        perror("ivshmem-probe: pci_attach_device");
         pci_detach(phdl);
         return 1;
     }

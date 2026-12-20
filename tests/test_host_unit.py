@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon  # noqa: E402
-from nbtsim.qcow2 import build_opt_tar  # noqa: E402
+from nbtsim import multiboot  # noqa: E402
+from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 from nbtsim.uboot import IH_MAGIC, build_boot_scr_uimg, build_uboot_env_sector  # noqa: E402
 
@@ -37,6 +38,54 @@ class TestTargets(unittest.TestCase):
         self.assertFalse(nbt.ro_opt_partition)
         self.assertFalse(nbt.capture_shim)
         self.assertFalse(nbt.uses_uboot)
+
+    def test_what_differs_between_the_targets(self) -> None:
+        evo = get_target("evo")
+        nbt = get_target("nbt")
+        self.assertEqual(evo.panel, (1440, 540))
+        self.assertEqual(nbt.panel, (1280, 480))
+        self.assertTrue(evo.opt_required)
+        self.assertFalse(nbt.opt_required)  # boots on a skeleton /opt: no dump kept for it
+        self.assertEqual(nbt.hmi_ro, "/opt/hmi/data/ro")  # the installer's `direct` probe
+        self.assertTrue(nbt.firmware_version.startswith("NBT_"))
+        self.assertIn("pci-virt", evo.target_bins)
+        self.assertIn("kd/libKD.so", nbt.target_bins)
+        self.assertNotEqual(evo.default_ssh_port, nbt.default_ssh_port)
+
+    def test_qemu_arguments(self) -> None:
+        evo = get_target("evo")
+        nbt = get_target("nbt")
+        self.assertNotIn("kvm", machine_args(evo))
+        args = machine_args(nbt)
+        self.assertEqual(args[:3], [nbt.qemu_bin, "-M", "pc"])
+        self.assertEqual(args[args.index("-cpu") + 1], "n270,-ss")
+        self.assertEqual(args[-args[::-1].index("-accel")], "tcg")  # the last one: the fallback
+        boot = boot_args(nbt, "/q", "/unused", "/fat", "/fat/ifs.bin")
+        self.assertEqual(boot[boot.index("-kernel") + 1], "/fat/ifs.bin")
+        self.assertNotIn("-bios", boot)
+        self.assertIn("-bios", boot_args(evo, "/q", "/env", "/fat", "/fat/ifs.bin"))
+
+
+class TestMultiboot(unittest.TestCase):
+    def test_header_in_front_of_the_image(self) -> None:
+        ifs = bytearray(64)
+        struct.pack_into("<I", ifs, 12, 0x401234)  # startup_vaddr
+        struct.pack_into("<I", ifs, 20, 0x400000)  # image_paddr
+        out = multiboot.wrap(bytes(ifs))
+        magic, flags, checksum, header, load, load_end, bss_end, entry = struct.unpack_from("<8I", out)
+        self.assertEqual(magic, 0x1BADB002)
+        self.assertEqual((magic + flags + checksum) & 0xFFFFFFFF, 0)
+        self.assertTrue(flags & 0x10000)
+        self.assertEqual(header, load)
+        self.assertEqual(load + multiboot.HEADER_SIZE, 0x400000)  # the image lands at its address
+        self.assertEqual((load_end, bss_end, entry), (0, 0, 0x401234))
+        self.assertEqual(out[multiboot.HEADER_SIZE:], bytes(ifs))
+
+    def test_refuses_what_is_not_a_boot_image(self) -> None:
+        with self.assertRaises(ValueError):
+            multiboot.wrap(b"short")
+        with self.assertRaises(ValueError):
+            multiboot.wrap(bytes(64))
 
     def test_unknown_target_raises(self) -> None:
         with self.assertRaises(ValueError):
@@ -103,6 +152,21 @@ class TestQcow2OptTar(unittest.TestCase):
                 self.assertEqual(members["opt/hmi/bin"].linkname, "ID5/bin")
                 self.assertEqual(members["opt/hmi/data"].linkname, "ID5/data")
                 self.assertEqual(members["opt/hmi/lib"].linkname, "ID5/lib")
+
+
+    def test_skeleton_opt_without_a_dump(self) -> None:
+        nbt = get_target("nbt")
+        with tempfile.TemporaryDirectory() as td:
+            out_tar = os.path.join(td, "opt.tar")
+            build_opt_tar(None, out_tar, layout_dirs=nbt.opt_layout_dirs, layout_links=nbt.opt_layout_links,
+                          minimal_prefixes=nbt.opt_minimal_prefixes, firmware_version=nbt.firmware_version)
+            with tarfile.open(out_tar, "r") as tf:
+                members = {m.name: m for m in tf.getmembers()}
+                self.assertTrue(members["opt/hmi/data/ro/Plugins"].isdir())
+                self.assertTrue(members["opt/sys/bin"].isdir())
+                self.assertNotIn("opt/hmi/bin", members)  # Evo's links
+                version = tf.extractfile(members["opt/sys/etc/nbt_version.txt"]).read().decode()
+                self.assertTrue(version.startswith("NBT_"))
 
 
 class TestGpuAndCli(unittest.TestCase):

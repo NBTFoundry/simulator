@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MPL-2.0
+# QNX 6.5 x86 boot image head for a QEMU PC (the original NBT's Intel Atom).
+# host/nbtsim/init_cmd.py joins it with guest/common/image.body.in and
+# image.tail.in, and puts a multiboot header in front (host/nbtsim/multiboot.py):
+# QEMU's -kernel loads the image at 4 MiB and enters startup-apic.
+# Substitutions as in guest/evo/image.head.in.
+[image=0x400000]
+[virtual=x86,binary] .bootstrap = {
+    startup-apic -D 8250.3f8.115200
+    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp
+}
+[+script] .script = {
+    procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2
+    devc-ser8250 -e -F -S -b115200 3f8,4
+    waitfor /dev/ser1 4
+    reopen /dev/ser1
+    slogger -s 1024k &
+    waitfor /dev/slog 4
+    pipe &
+    waitfor /dev/pipe 4
+    random -t -p &
+    waitfor /dev/urandom 4
+    NBT_TARGET=nbt NBT_HOSTNAME=@HOSTNAME@ NBT_AUTOSTART_SSH=@AUTOSTART_SSH@ NBT_MODE=@BOOT_MODE@ /proc/boot/ksh /proc/boot/boot.sh
+}

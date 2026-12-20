@@ -1,31 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-# QNX 6.5 SP1 ARMv7 boot image template for QEMU "virt,highmem=off".
-# Substitutions filled by host/nbtsim/init_cmd.py:
-#   @WORK@          staging directory containing startup-virt, libstartup.a, devc-serdebug, guest bins, etc/
-#   @HOSTNAME@      guest hostname (e.g. hu-omap)
-#   @AUTOSTART_SSH@ 1 to run OPT_DEBUG/sshd at boot, 0 to leave SSH closed until OPT_DEBUG RUN
-#   @BOOT_MODE@     normal (default) or provision (formats/populates qnx6 base disk)
-[linker="(40;1;)qcc -bootstrap -nostdlib -Wl,--no-keep-memory -Vgcc_ntoarmv7%(m!=3,%(m!=6,%(e==0, -EL%)%(e==1, -EB%)%)%)%(h!=0, -Wl,-Ttext -Wl,0x%t%)%(d!=0, -Wl,-Tdata -Wl,0x%d%) -o%o %i %[M -L%^i -Wl,-uinit_%n -lmod_%n%] @WORK@/libstartup.a -L${QNX_TARGET}/armle-v7/lib -L${QNX_TARGET}/armle-v7/usr/lib -llzo -lucl -ldrvr"]
-[linker="(40;2;)cp %i %o"]
-[image=0x40200000]
-[virtual=armle-v7,raw] .bootstrap = {
-    startup-virt -v -S
-    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp
-}
-[+script] .script = {
-    procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2
-    devc-serdebug -e -F -S
-    waitfor /dev/ser1 4
-    reopen /dev/ser1
-    slogger -s 1024k &
-    waitfor /dev/slog 4
-    pipe &
-    waitfor /dev/pipe 4
-    random -t -p &
-    waitfor /dev/urandom 4
-    CACHE_NOP=1 NBT_HOSTNAME=@HOSTNAME@ NBT_AUTOSTART_SSH=@AUTOSTART_SSH@ NBT_MODE=@BOOT_MODE@ /proc/boot/ksh /proc/boot/boot.sh
-}
-
+# Shared by every target: links, QNX programs and libraries, the simulator's
+# guest programs, /etc. Substitutions as in the target's image.head.in.
 # Core loader & standard directories
 [type=link] /usr/lib/ldqnx.so.2=/proc/boot/libc.so.3
 [type=link] /bin/sh=/proc/boot/ksh
@@ -54,7 +29,6 @@
 [type=link] /bin/login=/proc/boot/login
 [type=link] /bin/touch=/proc/boot/touch
 [type=link] /usr/bin/touch=/proc/boot/touch
-[type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/sleep=/proc/boot/sleep
 [type=link] /usr/bin/sleep=/proc/boot/sleep
 [type=link] /usr/bin/getconf=/proc/boot/getconf
@@ -69,10 +43,7 @@
 [type=link] /bin/starter-ctl=/proc/boot/starter-ctl
 [type=link] /bin/ivshmem-probe=/proc/boot/ivshmem-probe
 [type=link] /bin/starter-sim=/proc/boot/starter-sim
-[type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-screen=/proc/boot/sim-screen
-[type=link] /bin/sim-lmc=/proc/boot/sim-lmc
-[type=link] /bin/gl-smoke=/proc/boot/gl-smoke
 [type=link] /sbin/io-pkt-v6-hc=/proc/boot/io-pkt-v6-hc
 [type=link] /sbin/ifconfig=/proc/boot/ifconfig
 [type=link] /sbin/route=/proc/boot/route
@@ -100,19 +71,6 @@
 [type=link] /usr/lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
 [type=link] /lib/libcrypto.so.1=/proc/boot/libcrypto.so.1
 [type=link] /lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
-[type=link] /lib/libscreen.so.1=/proc/boot/libscreen.so.1
-[type=link] /usr/lib/libscreen.so.1=/proc/boot/libscreen.so.1
-[type=link] /usr/lib/libscreen.so=/proc/boot/libscreen.so.1
-[type=link] /lib/libEGL.so.1=/proc/boot/libEGL.so.1
-[type=link] /usr/lib/libEGL.so.1=/proc/boot/libEGL.so.1
-[type=link] /lib/libEGL.so=/proc/boot/libEGL.so.1
-[type=link] /usr/lib/libEGL.so=/proc/boot/libEGL.so.1
-[type=link] /lib/libGLESv2.so.1=/proc/boot/libGLESv2.so.1
-[type=link] /usr/lib/libGLESv2.so.1=/proc/boot/libGLESv2.so.1
-[type=link] /lib/libGLESv2.so=/proc/boot/libGLESv2.so.1
-[type=link] /usr/lib/libGLESv2.so=/proc/boot/libGLESv2.so.1
-[type=link] /lib/libGLESv2.so.2=/proc/boot/libGLESv2.so.1
-[type=link] /usr/lib/libGLESv2.so.2=/proc/boot/libGLESv2.so.1
 [type=link] /lib/dll/devnp-e1000.so=/proc/boot/devnp-e1000.so
 [type=link] /lib/dll/lsm-qnet.so=/proc/boot/lsm-qnet.so
 [type=link] /lib/dll/devu-ehci.so=/proc/boot/devu-ehci.so
@@ -130,7 +88,6 @@
 # data=copy is mandatory under startup-virt so binaries survive repeat execution.
 [perms=+r,+x data=copy]
 procnto-smp
-devc-serdebug
 libc.so.3
 libm.so.2
 libsocket.so.3
@@ -188,18 +145,11 @@ route
 io-usb
 devb-umass
 mkqnx6fs
-tar
-pci-virt=@WORK@/pci-virt
 OnOffDSICommander=@WORK@/OnOffDSICommander
 starter-ctl=@WORK@/starter-ctl
 ivshmem-probe=@WORK@/ivshmem-probe
 starter-sim=@WORK@/starter-sim
 sim-screen=@WORK@/sim-screen
-sim-lmc=@WORK@/sim-lmc
-gl-smoke=@WORK@/gl-smoke
-libscreen.so.1=@WORK@/libscreen.so.1
-libEGL.so.1=@WORK@/libEGL.so.1
-libGLESv2.so.1=@WORK@/libGLESv2.so.1
 
 [perms=0755 +raw]
 /proc/boot/boot.sh=@WORK@/boot.sh
