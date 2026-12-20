@@ -3,7 +3,7 @@
 # Clean-room QNX 6.5 boot script for NBT EVO simulator (no printf/rmdir).
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin:/proc/boot:.
-export LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/proc/boot
+export LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/hmi/otf:/proc/boot
 export CACHE_NOP=1
 export HOME=/tmp
 export TMPDIR=/tmp
@@ -156,7 +156,16 @@ else
     echo "[boot] ERROR: /dev/sda0t178 missing"
 fi
 
-# 4. Start real servicebroker (verified clean) + clean-room /dev/starter.
+# 4. Start display/GPU server (/dev/sim-screen + LayerManagerControl shadow)
+sim-screen >/tmp/sim-screen.log 2>&1 &
+waitfor /dev/sim-screen 5
+if test -e /dev/sim-screen; then
+    echo "[boot] sim-screen ready (/dev/sim-screen)"
+else
+    echo "[boot] ERROR: /dev/sim-screen failed to start"
+fi
+
+# 5. Start real servicebroker (verified clean) + clean-room /dev/starter.
 # Unmodified BMW starter stays blocked on Interface 36 (OMAP5 NET / WAIT_VARIANT),
 # so starter-sim serves /dev/starter/start and OPT_DEBUG until Phase 2/3 adds variant stubs.
 if test -x /opt/sys/bin/servicebroker -a -r /etc/servicebroker.cfg; then
@@ -167,7 +176,7 @@ starter-sim &
 waitfor /dev/starter/start 5
 echo "[boot] starter-sim ready (/dev/starter/start)"
 
-# 5. Optionally enable OPT_DEBUG (devc-pty, inetd/sshd, qconn) via devctl 0x800c050f
+# 6. Optionally enable OPT_DEBUG (devc-pty, inetd/sshd, qconn) via devctl 0x800c050f
 if test "$AUTO_SSH" = "1"; then
     starter-ctl run 0 0
     waitfor /dev/ptyp0 5

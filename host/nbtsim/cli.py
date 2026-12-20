@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 
+from .gpu import gpu_rpc
 from .init_cmd import (
     DEFAULT_CACHE_ROOT,
     DEFAULT_OPT_DIR,
@@ -54,6 +55,8 @@ def cmd_init(args: argparse.Namespace) -> int:
 def cmd_up(args: argparse.Namespace) -> int:
     target = get_target(args.target)
     ssh_port = args.ssh_port or target.default_ssh_port
+    enable_gpu = not args.no_gpu
+    headless_gpu = args.headless or not bool(os.environ.get("DISPLAY"))
     sup = SimSupervisor(
         target=target,
         profile=args.profile,
@@ -61,6 +64,8 @@ def cmd_up(args: argparse.Namespace) -> int:
         ssh_port=ssh_port,
         autostart_ssh=not args.no_autostart_ssh,
         fresh_overlay=args.fresh,
+        enable_gpu=enable_gpu,
+        headless_gpu=headless_gpu,
     )
     sup.start()
     os.makedirs(sup.run_dir, exist_ok=True)
@@ -73,6 +78,7 @@ def cmd_up(args: argparse.Namespace) -> int:
                 "ssh_host": target.default_ssh_host,
                 "ssh_port": ssh_port,
                 "qmp_sock": sup.qmp_sock,
+                "gpu_sock": sup.gpu_sock if enable_gpu else "",
                 "shm_path": sup.shm_path,
                 "serial_log": sup.serial_log_path,
             },
@@ -183,6 +189,20 @@ def cmd_reset(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_screenshot(args: argparse.Namespace) -> int:
+    target = get_target(args.target)
+    cache = target_cache_dir(target, args.cache_root)
+    st = _load_state(cache, args.profile)
+    gpu_sock = st.get("gpu_sock")
+    if not gpu_sock:
+        raise SystemExit("Running instance was started with --no-gpu (no GPU control socket)")
+    res = gpu_rpc(gpu_sock, {"cmd": "screenshot", "path": os.path.abspath(args.output)})
+    if not res.get("ok"):
+        raise SystemExit(f"Screenshot failed: {res.get('error', res)}")
+    print(f"Saved {res['width']}x{res['height']} screenshot to {res['path']} (non_blank={res.get('non_blank')})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--target", default=argparse.SUPPRESS, choices=["evo", "nbt"], help="Head unit target")
@@ -209,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("--ssh-port", type=int, default=0)
     pu.add_argument("--no-autostart-ssh", action="store_true")
     pu.add_argument("--fresh", action="store_true", help="Discard previous CoW overlay")
+    pu.add_argument("--no-gpu", action="store_true", help="Do not launch host nbt-sim-gpu compositor")
+    pu.add_argument("--headless", action="store_true", help="Run host GPU compositor offscreen (Mesa surfaceless)")
     pu.set_defaults(func=cmd_up)
 
     pd = sub.add_parser("down", parents=[common], help="Stop running simulator instance")
@@ -234,6 +256,11 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--profile", default="stock")
     pr.add_argument("--snapshot", default="")
     pr.set_defaults(func=cmd_reset)
+
+    psc = sub.add_parser("screenshot", parents=[common], help="Capture compositor PNG/BMP screenshot")
+    psc.add_argument("--profile", default="stock")
+    psc.add_argument("output", help="Destination PNG or BMP file path")
+    psc.set_defaults(func=cmd_screenshot)
     return p
 
 

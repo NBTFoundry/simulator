@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Live end-to-end Phase 2A verification gates for NBTFoundry simulator."""
+from __future__ import annotations
+
+import hashlib
+import os
+import secrets
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "host"))
+
+from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.qemu import SimSupervisor  # noqa: E402
+from nbtsim.ssh_util import run_ssh, wait_for_ssh  # noqa: E402
+from nbtsim.targets import get_target  # noqa: E402
+
+MANAGER_RELEASE = "../manager/build/kit-release/manager.nbtr"
+MANAGER_PUBKEY = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
+
+
+def extract_release_info(nbtr_path: str) -> tuple[bytes, str, str]:
+    raw = open(nbtr_path, "rb").read()
+    magic = raw[:8]
+    if magic not in (b"NBTRLS1\n", b"NBTRLS2\n", b"NBTRLS3\n"):
+        raise RuntimeError(f"Unsupported release format magic: {magic!r}")
+    manifest_len, sig_len = struct.unpack(">II", raw[8:16])
+    manifest = raw[16 : 16 + manifest_len].decode("utf-8")
+    kv = {}
+    for line in manifest.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k] = v
+    launcher_size = int(kv["launcher_size"])
+    compat = kv["compat"]
+    payload_off = 16 + manifest_len + sig_len
+    launcher = raw[payload_off : payload_off + launcher_size]
+    if hashlib.sha256(launcher).hexdigest() != kv["launcher_sha256"]:
+        raise RuntimeError("Embedded launcher SHA-256 mismatch")
+    return launcher, compat, hashlib.sha256(raw).hexdigest()
+
+
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(f"FAIL: {msg}")
+    print(f"PASS: {msg}", flush=True)
+
+
+def ssh_ok(sup: SimSupervisor, cmd: str, stdin_data: bytes | None = None, timeout: float = 60.0) -> str:
+    res = run_ssh(
+        host=sup.target.default_ssh_host,
+        port=sup.ssh_port,
+        user=sup.target.default_ssh_user,
+        password=sup.target.default_ssh_password,
+        command=cmd,
+        stdin_data=stdin_data,
+        login_shell=True,
+        timeout=timeout,
+    )
+    out = res.stdout.decode("utf-8", errors="replace").replace("\r", "")
+    err = res.stderr.decode("utf-8", errors="replace").replace("\r", "")
+    if res.returncode != 0:
+        raise RuntimeError(f"SSH failed (rc={res.returncode}): {cmd}\nSTDOUT:\n{out}\nSTDERR:\n{err}")
+    return out
+
+
+def ssh_rc(sup: SimSupervisor, cmd: str, timeout: float = 30.0) -> tuple[int, str, str]:
+    res = run_ssh(
+        host=sup.target.default_ssh_host,
+        port=sup.ssh_port,
+        user=sup.target.default_ssh_user,
+        password=sup.target.default_ssh_password,
+        command=cmd,
+        login_shell=True,
+        timeout=timeout,
+    )
+    return (
+        res.returncode,
+        res.stdout.decode("utf-8", errors="replace").replace("\r", ""),
+        res.stderr.decode("utf-8", errors="replace").replace("\r", ""),
+    )
+
+
+def ssh_bytes(sup: SimSupervisor, cmd: str, timeout: float = 30.0) -> bytes:
+    res = run_ssh(
+        host=sup.target.default_ssh_host,
+        port=sup.ssh_port,
+        user=sup.target.default_ssh_user,
+        password=sup.target.default_ssh_password,
+        command=cmd,
+        login_shell=True,
+        timeout=timeout,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"SSH bytes failed (rc={res.returncode}): {cmd}\n{res.stderr!r}")
+    return res.stdout
+
+
+def main() -> int:
+    target_id = os.environ.get("NBT_SIM_TARGET", "evo")
+    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    save_shots = os.environ.get("NBT_SIM_SAVE_SHOTS", "")
+    target = get_target(target_id)
+    sup = SimSupervisor(
+        target,
+        profile="verify-phase2a",
+        cache_root=cache_root,
+        ssh_port=2223,
+        autostart_ssh=True,
+        fresh_overlay=True,
+        enable_gpu=True,
+        headless_gpu=True,
+    )
+    sup.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="nbt-sim-p2a-") as td:
+            shot_dir = save_shots if save_shots else td
+            if save_shots:
+                os.makedirs(save_shots, exist_ok=True)
+
+            sup.wait_for_boot(min_count=1, timeout=90.0)
+            check(wait_for_ssh(target.default_ssh_host, 2223, target.default_ssh_user, target.default_ssh_password, timeout=30.0),
+                  "SSH reachable on 127.0.0.1:2223")
+            assert sup.gpu is not None
+
+            print("\n=== Gate 1: LayerManagerControl Shadow & Standby Surface 256 ===", flush=True)
+            scr = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get screen 0")
+            check("x=1440, y=540" in scr, f"get screen 0 -> {scr.strip()!r}")
+            lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
+            check("256(0x100)" in lay, f"get layer 0x80000000 -> {lay.strip()!r}")
+            surf = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 256")
+            check("visibility:           1" in surf and "native surface:       1" in surf,
+                  f"get surface 256 -> {surf.strip()!r}")
+
+            ssh_ok(sup, "/opt/sys/bin/LayerManagerControl dump surface 256 to /tmp/s256.bmp")
+            bmp = ssh_bytes(sup, "cat /tmp/s256.bmp")
+            expected_bmp = 54 + 1440 * 540 * 4
+            check(bmp[:2] == b"BM" and len(bmp) == expected_bmp,
+                  f"standby BMP valid ({len(bmp)} bytes)")
+            bw, bh, bpp = struct.unpack_from("<iiH", bmp, 18)[0], struct.unpack_from("<iiH", bmp, 22)[0], struct.unpack_from("<H", bmp, 28)[0]
+            check(bw == 1440 and bh == 540 and bpp == 32, f"standby BMP dims {bw}x{bh}@{bpp}bpp")
+            check(any(b != 0 for b in bmp[54:54 + 4096]), "standby BMP pixels non-blank")
+
+            st = sup.gpu.status()
+            check(st.get("host_ready") is True and st.get("order") == [256], f"host GPU status -> {st}")
+            standby_png = os.path.join(shot_dir, "phase2a_standby.png")
+            standby_shot = sup.gpu.screenshot(standby_png)
+            check(standby_shot.get("ok") and standby_shot.get("non_blank"), f"standby PNG -> {standby_shot}")
+            standby_bytes = open(standby_png, "rb").read()
+            check(standby_bytes[:8] == b"\x89PNG\r\n\x1a\n", "standby PNG header valid")
+
+            print("\n=== Gate 2: Guest GLES 2.0 Stream (`gl-smoke`) & Host Compositor ===", flush=True)
+            ssh_ok(sup, "rm -f /tmp/gl_smoke.log; (gl-smoke --show --hold 5 >/tmp/gl_smoke.log 2>&1 &); sleep 2")
+            gl_lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
+            s1291_live = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 1291")
+            gl_live_log = ssh_ok(sup, "cat /tmp/gl_smoke.log")
+            print(f"  live s1291={s1291_live.strip()!r} log={gl_live_log.strip()!r}", flush=True)
+            check("1291(0x50b)" in gl_lay, f"surface 1291 on HMI layer while held -> {gl_lay.strip()!r}")
+            gl_png = os.path.join(shot_dir, "phase2a_gl_smoke.png")
+            gl_shot = sup.gpu.screenshot(gl_png)
+            print(f"  gl-smoke host screenshot: {gl_shot}", flush=True)
+            c = gl_shot.get("center", [0, 0, 0, 0])
+            cor = gl_shot.get("corner", [0, 0, 0, 0])
+            check(c[0] > 200 and 80 < c[1] < 160 and c[2] < 60, f"gl-smoke center orange: {c}")
+            check(cor[0] < 40 and cor[1] < 50 and 30 < cor[2] < 90, f"gl-smoke corner navy: {cor}")
+
+            # Wait for gl-smoke to exit and unbind 1291 cleanly
+            time.sleep(4.5)
+            gl_out = ssh_ok(sup, "cat /tmp/gl_smoke.log")
+            check("GL_SMOKE: PASS" in gl_out, f"gl-smoke guest output: {gl_out.strip()!r}")
+            s1291 = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 1291")
+            check("native surface:       4294967295" in s1291, f"surface 1291 unbound after exit -> {s1291.strip()!r}")
+            # Restore standby 256 for clean Gate 3 baseline
+            ssh_ok(sup, "/opt/sys/bin/LayerManagerControl set layer 0x80000000 render order 0x100 && /opt/sys/bin/LayerManagerControl set surface 256 visibility 1")
+
+            print("\n=== Gate 3: Real ARMv7 NBT Manager LVGL UI on Surface 1290 ===", flush=True)
+            launcher_bytes, compat, rel_sha = extract_release_info(MANAGER_RELEASE)
+            key_bytes = open(MANAGER_PUBKEY, "rb").read()
+            rel_bytes = open(MANAGER_RELEASE, "rb").read()
+            staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
+            ssh_ok(sup, "mount -uw /net/hu-omap/fs/sda0 && echo OK")
+            ssh_ok(sup, f"umask 077; mkdir {staging} && cat > {staging}/launcher && chmod 700 {staging}/launcher",
+                   stdin_data=launcher_bytes)
+            out_inst = ssh_ok(
+                sup,
+                f"{staging}/launcher --bootstrap-manager {len(key_bytes)} {len(rel_bytes)} {compat} {rel_sha}",
+                stdin_data=key_bytes + rel_bytes,
+                timeout=120.0,
+            )
+            check("INSTALLED" in out_inst, f"Manager installed: {out_inst.strip()!r}")
+            ref_rc, ref_out, ref_err = ssh_rc(sup, f"{staging}/launcher --refresh-setup", timeout=120.0)
+            check(ref_rc == 0 and "REFRESHED" in ref_out,
+                  f"Manager --refresh-setup: rc={ref_rc} out={ref_out.strip()!r} err={ref_err.strip()!r}")
+            ssh_ok(sup, f"rm -rf {staging} && mount -ur /net/hu-omap/fs/sda0 && echo OK")
+
+            # Launch real Manager UI in background, wait for gui-live, then send the
+            # real plugin hold signal ("1 show\n" -> /dev/shmem/nbt-manager-hmi).
+            ssh_ok(sup, "rm -f /tmp/mgr.log /dev/shmem/nbt-manager-hmi; (/var/opt/nbt-manager/manager/nbt-manager-launcher --open >/tmp/mgr.log 2>&1 &); echo LAUNCHED")
+            live_ready = False
+            for _ in range(40):
+                rc_live, _, _ = ssh_rc(sup, "test -e /dev/shmem/nbt-manager-gui-live")
+                if rc_live == 0:
+                    live_ready = True
+                    break
+                time.sleep(0.5)
+            check(live_ready, "Real Manager gui created /dev/shmem/nbt-manager-gui-live")
+            ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",
+                   stdin_data=b"1 show\n")
+            mgr_shown = False
+            mgr_lay = ""
+            for _ in range(40):
+                mgr_lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
+                if "1290(0x50a)" in mgr_lay:
+                    mgr_shown = True
+                    break
+                time.sleep(0.5)
+            if not mgr_shown:
+                mgr_log = ssh_rc(sup, "cat /tmp/mgr.log; echo ---SIM---; cat /tmp/sim-screen.log; echo ---SHMEM---; ls -la /dev/shmem; cat /dev/shmem/nbt-manager-hmi 2>/dev/null")[1]
+                print(f"DEBUG mgr diagnostics:\n{mgr_log}", flush=True)
+            check(mgr_shown, f"Real Manager surface 1290(0x50a) on HMI layer -> {mgr_lay.strip()!r}")
+
+            time.sleep(1.5)  # allow LVGL initial frame & animation to settle
+            mgr_png = os.path.join(shot_dir, "phase2a_manager.png")
+            mgr_shot = sup.gpu.screenshot(mgr_png)
+            mgr_bytes = open(mgr_png, "rb").read()
+            print(f"  Manager host screenshot: {mgr_shot} ({len(mgr_bytes)} bytes)", flush=True)
+            check(mgr_shot.get("ok") and mgr_shot.get("non_blank"), "Manager screenshot non-blank")
+            check(mgr_bytes[:8] == b"\x89PNG\r\n\x1a\n" and mgr_bytes != standby_bytes,
+                  "Manager screenshot distinct from standby surface 256")
+
+            # Send real iDrive aside signal so Manager restores standby 256 and exits cleanly.
+            ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",
+                   stdin_data=b"2 aside\n")
+            restored = False
+            post_lay = ""
+            for _ in range(20):
+                post_lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
+                if "256(0x100)" in post_lay and "1290" not in post_lay:
+                    restored = True
+                    break
+                time.sleep(0.5)
+            ssh_rc(sup, "slay -s TERM nbt-manager-launcher nbt-manager-gui 2>/dev/null; rm -f /dev/shmem/nbt-manager-hmi; true")
+            time.sleep(0.5)
+            s1290_post = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get surface 1290")
+            check(restored and "native surface:       4294967295" in s1290_post,
+                  f"Manager restored 256(0x100) and unbound 1290 -> layer={post_lay.strip()!r}, s1290={s1290_post.strip()!r}")
+
+            print("\n=== Gate 4: Real nbt-runner Dynamic Linkage Check ===", flush=True)
+            ssh_ok(sup, "test -f /opt/hmi/otf/libBMWOTFapi.so.3 && echo OTF_OK")
+            rc_run, out_run, err_run = ssh_rc(
+                sup,
+                "DL_DEBUG=libs /var/opt/nbt-manager/manager/slots/0/runner 2>&1; echo EXIT_RC=$?",
+                timeout=20.0,
+            )
+            combined = out_run + err_run
+            has_missing = (
+                "Could not find library" in combined
+                or "cannot open shared object" in combined
+                or "unknown symbol" in combined
+                or "unresolved" in combined.lower()
+            )
+            loaded_ok = (
+                "object libscreen.so.1 loaded" in combined
+                and "object libEGL.so.1 loaded" in combined
+                and "object libGLESv2.so.1 loaded" in combined
+                and "[nbt-runner] no application payload" in combined
+            )
+            check(not has_missing and loaded_ok,
+                  f"nbt-runner loaded libscreen/libEGL/libGLESv2 cleanly with zero missing libs/symbols (rc={rc_run})")
+
+            print("\n=== Gate 5: QMP Snapshot Round-Trip With GPU Daemon Live ===", flush=True)
+            with sup.qmp() as q:
+                save_ms = q.savevm("phase2a-clean")
+            print(f"  savevm phase2a-clean: {save_ms:.1f} ms", flush=True)
+            with sup.qmp() as q:
+                load_ms = q.loadvm("phase2a-clean")
+            print(f"  loadvm phase2a-clean: {load_ms:.1f} ms", flush=True)
+            check(wait_for_ssh(target.default_ssh_host, 2223, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
+                  "SSH live after loadvm")
+            st_post = sup.gpu.status()
+            check(st_post.get("host_ready") is True, f"GPU daemon still live after loadvm -> {st_post}")
+            gl_post = ssh_ok(sup, "gl-smoke --show")
+            check("GL_SMOKE: PASS" in gl_post, f"gl-smoke passed again after loadvm: {gl_post.strip()!r}")
+
+            print("\nALL PHASE 2A GATES PASSED!", flush=True)
+    finally:
+        sup.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

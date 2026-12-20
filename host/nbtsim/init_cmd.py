@@ -131,7 +131,20 @@ def build_ifs(
 
     build_dir = os.path.join(REPO_ROOT, "build", target.id)
     with tempfile.TemporaryDirectory(prefix="nbt-sim-ifs-") as work:
-        for name in ("startup-virt", "pci-virt", "OnOffDSICommander", "starter-ctl", "ivshmem-probe", "starter-sim"):
+        for name in (
+            "startup-virt",
+            "pci-virt",
+            "OnOffDSICommander",
+            "starter-ctl",
+            "ivshmem-probe",
+            "starter-sim",
+            "sim-screen",
+            "sim-lmc",
+            "gl-smoke",
+            "libscreen.so.1",
+            "libEGL.so.1",
+            "libGLESv2.so.1",
+        ):
             shutil.copy2(os.path.join(build_dir, name), os.path.join(work, name))
         shutil.copy2(os.path.join(qemu_dir, "libstartup.a"), os.path.join(work, "libstartup.a"))
         shutil.copy2(os.path.join(qemu_dir, "devc-serdebug"), os.path.join(work, "devc-serdebug"))

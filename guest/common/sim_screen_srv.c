@@ -1,0 +1,859 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * Clean-room QNX 6.5 display & GPU mailbox server (`sim-screen`) on /dev/sim-screen.
+ * Shared across ARMv7 NBT EVO and future x86 Original NBT targets.
+ *
+ * - Owns PCI 1af4:1110 BAR2 mapping (32 MiB ivshmem-plain) and serializes
+ *   all guest processes via a single mutex.
+ * - Maintains Layer 0x80000000 state and surface table in BAR2 header.
+ * - Installs standby surface 256 (0x100) with a subtle dark pattern.
+ * - Shadows /opt/sys/bin/LayerManagerControl -> /proc/boot/sim-lmc via
+ *   pathmgr_symlink unless NBT_REAL_LAYERMGR=1.
+ * - Degrades gracefully without hanging when host_ready != SIM_GPU_HOST_MAGIC.
+ */
+#include <devctl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <hw/pci.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/dispatch.h>
+#include <sys/iofunc.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/pathmgr.h>
+#include <sys/resmgr.h>
+#include <unistd.h>
+
+#include "sim_gpu_proto.h"
+
+#define IVSHMEM_VENDOR 0x1af4u
+#define IVSHMEM_DEVICE 0x1110u
+
+/* Match sdk/include/nbt/guest_proto.h arena offsets inside the 16 MiB GL slice */
+#define SIM_NBTGL_RESULT_OFF  (64u << 10)
+#define SIM_NBTGL_RESULT_SIZE ((6u << 20) - SIM_NBTGL_RESULT_OFF)
+#define SIM_NBTGL_CMD_OFF     (6u << 20)
+#define SIM_NBTGL_CMD_SIZE    (9u << 20)
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_pci_hdl = -1;
+static void *g_pci_dev = NULL;
+static uint8_t *g_bar2 = NULL;
+static int g_bar2_is_local = 0;
+static volatile SimGpuHeader *g_hdr = NULL;
+static uint32_t g_slot_owner[SIM_GPU_CPU_SLOTS]; /* surface_id or 0 */
+static uint32_t g_next_native = 2u;
+
+static inline void mem_barrier(void)
+{
+    __sync_synchronize();
+}
+
+static uint8_t *cpu_slot_ptr(uint32_t slot)
+{
+    return g_bar2 + SIM_GPU_CPU_BASE_OFF + (size_t)slot * SIM_GPU_CPU_SLOT_SIZE;
+}
+
+static uint8_t *gl_arena_ptr(void)
+{
+    return g_bar2 + SIM_GPU_GL_ARENA_OFF;
+}
+
+static int find_surface_idx(uint32_t surface_id)
+{
+    if (surface_id == 0) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_hdr->surfaces[i].surface_id == surface_id) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int find_surface_by_native(uint32_t native_id)
+{
+    if (native_id == 0) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_hdr->surfaces[i].native_id == native_id) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int alloc_surface_idx(uint32_t surface_id)
+{
+    int idx = find_surface_idx(surface_id);
+    if (idx >= 0) {
+        return idx;
+    }
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_hdr->surfaces[i].surface_id == 0) {
+            return (int)i;
+        }
+    }
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_hdr->surfaces[i].native_id == 0 && g_hdr->surfaces[i].surface_id != 256u) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t alloc_cpu_slot(uint32_t surface_id)
+{
+    for (uint32_t i = 0; i < SIM_GPU_CPU_SLOTS; ++i) {
+        if (g_slot_owner[i] == surface_id) {
+            return i;
+        }
+    }
+    for (uint32_t i = 0; i < SIM_GPU_CPU_SLOTS; ++i) {
+        if (g_slot_owner[i] == 0) {
+            g_slot_owner[i] = surface_id;
+            return i;
+        }
+    }
+    return SIM_GPU_NO_SLOT;
+}
+
+static void free_cpu_slot(uint32_t slot)
+{
+    if (slot < SIM_GPU_CPU_SLOTS) {
+        g_slot_owner[slot] = 0;
+    }
+}
+
+static uint32_t find_temp_readback_slot(void)
+{
+    for (int i = (int)SIM_GPU_CPU_SLOTS - 1; i >= 0; --i) {
+        if (g_slot_owner[i] == 0) {
+            return (uint32_t)i;
+        }
+    }
+    return SIM_GPU_NO_SLOT;
+}
+
+static void layer_remove_surface(uint32_t surface_id)
+{
+    uint32_t out = 0;
+    uint32_t n = g_hdr->layer.order_count;
+    if (n > SIM_GPU_MAX_SURFACES) {
+        n = SIM_GPU_MAX_SURFACES;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        if (g_hdr->layer.order[i] != surface_id) {
+            g_hdr->layer.order[out++] = g_hdr->layer.order[i];
+        }
+    }
+    for (uint32_t i = out; i < SIM_GPU_MAX_SURFACES; ++i) {
+        g_hdr->layer.order[i] = 0;
+    }
+    g_hdr->layer.order_count = out;
+}
+
+/* Send synchronous mailbox command to host nbt-sim-gpu. Caller holds g_lock. */
+static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
+                        uint32_t arg2, uint32_t arg3,
+                        int32_t *out_status, uint32_t *out_result)
+{
+    if (out_status) {
+        *out_status = 0;
+    }
+    if (out_result) {
+        *out_result = 0;
+    }
+    if (g_bar2_is_local || g_hdr->host_ready != SIM_GPU_HOST_MAGIC) {
+        return 0; /* Degrade gracefully when running without host GPU daemon */
+    }
+    volatile SimGpuMailbox *mb = &g_hdr->mailbox;
+    uint32_t next_seq = mb->ack_seq + 1u;
+    if (next_seq == 0) {
+        next_seq = 1u;
+    }
+    mb->op = op;
+    mb->arg0 = arg0;
+    mb->arg1 = arg1;
+    mb->arg2 = arg2;
+    mb->arg3 = arg3;
+    mb->status = 0;
+    mb->result = 0;
+    mem_barrier();
+    mb->req_seq = next_seq;
+    mem_barrier();
+
+    for (unsigned i = 0; i < 25000u; ++i) {
+        if (mb->ack_seq == next_seq) {
+            mem_barrier();
+            if (out_status) {
+                *out_status = mb->status;
+            }
+            if (out_result) {
+                *out_result = mb->result;
+            }
+            return 0;
+        }
+        if (g_hdr->host_ready != SIM_GPU_HOST_MAGIC) {
+            return -ENODEV;
+        }
+        if (i < 100u) {
+            sched_yield();
+        } else {
+            usleep(200);
+        }
+    }
+    fprintf(stderr, "sim-screen: mailbox timeout op=%u seq=%u\n", op, next_seq);
+    return -ETIMEDOUT;
+}
+
+static void fill_standby_surface(void)
+{
+    const uint32_t w = SIM_GPU_PANEL_W;
+    const uint32_t h = SIM_GPU_PANEL_H;
+    const uint32_t stride = w * 4u;
+    uint32_t slot = alloc_cpu_slot(256u);
+    if (slot == SIM_GPU_NO_SLOT) {
+        return;
+    }
+    uint8_t *px = cpu_slot_ptr(slot);
+    /* Subtle dark slate-blue standby pattern in QNX BGRX8888 byte order. */
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t *row = px + (size_t)y * stride;
+        uint8_t grad = (uint8_t)(16u + (y * 28u) / h);
+        uint8_t scan = (y % 4u == 0u) ? 4u : 0u;
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t b = (uint8_t)(grad + 24u + scan);
+            uint8_t g = (uint8_t)(grad + 10u + scan);
+            uint8_t r = (uint8_t)(grad + scan);
+            /* Subtle centered horizon bar & frame border */
+            if (x < 4u || x >= w - 4u || y < 4u || y >= h - 4u) {
+                b = 90u; g = 75u; r = 35u;
+            } else if (y >= h / 2u - 2u && y <= h / 2u + 2u && x >= w / 4u && x < (w * 3u) / 4u) {
+                b = 140u; g = 110u; r = 40u;
+            }
+            row[x * 4u + 0u] = b;
+            row[x * 4u + 1u] = g;
+            row[x * 4u + 2u] = r;
+            row[x * 4u + 3u] = 0xffu;
+        }
+    }
+    volatile SimGpuSurface *s = &g_hdr->surfaces[0];
+    s->surface_id = 256u;
+    s->native_id = 1u;
+    s->visible = 1u;
+    s->format = SIM_GPU_FMT_RGBX8888;
+    s->kind = SIM_GPU_KIND_CPU;
+    s->cpu_slot = slot;
+    s->buf_w = w;
+    s->buf_h = h;
+    s->buf_stride = stride;
+    s->src_x = 0; s->src_y = 0; s->src_w = (int32_t)w; s->src_h = (int32_t)h;
+    s->dst_x = 0; s->dst_y = 0; s->dst_w = (int32_t)w; s->dst_h = (int32_t)h;
+    s->frame_seq = 1u;
+    s->fbo_id = 0;
+    s->owner_pid = (uint32_t)getpid();
+
+    g_hdr->layer.layer_id = SIM_GPU_HMI_LAYER_ID;
+    g_hdr->layer.order_count = 1u;
+    g_hdr->layer.order[0] = 256u;
+}
+
+static int init_backing_memory(void)
+{
+    if (ThreadCtl(_NTO_TCTL_IO, 0) != -1) {
+        g_pci_hdl = pci_attach(0);
+        if (g_pci_hdl != -1) {
+            unsigned bus = 0, devfunc = 0;
+            if (pci_find_device(IVSHMEM_DEVICE, IVSHMEM_VENDOR, 0, &bus, &devfunc) == PCI_SUCCESS) {
+                struct pci_dev_info info;
+                memset(&info, 0, sizeof(info));
+                info.BusNumber = (uint8_t)bus;
+                info.DevFunc = (uint8_t)devfunc;
+                g_pci_dev = pci_attach_device(
+                    NULL, PCI_SEARCH_BUSDEV | PCI_INIT_ALL | PCI_MASTER_ENABLE, 0, &info);
+                if (g_pci_dev) {
+                    uint64_t bar2 = info.CpuBaseAddress[2] & ~0xfULL;
+                    uint32_t sz2 = info.BaseAddressSize[2];
+                    if (bar2 != 0 && sz2 >= SIM_GPU_BAR2_SIZE) {
+                        void *p = mmap_device_memory(
+                            NULL, SIM_GPU_BAR2_SIZE, PROT_READ | PROT_WRITE, 0, bar2);
+                        if (p != MAP_FAILED) {
+                            g_bar2 = (uint8_t *)p;
+                            g_bar2_is_local = 0;
+                            fprintf(stderr, "sim-screen: mapped BAR2 0x%llx (%u MiB)\n",
+                                    (unsigned long long)bar2, sz2 >> 20);
+                        } else {
+                            perror("sim-screen: mmap_device_memory");
+                        }
+                    } else {
+                        fprintf(stderr, "sim-screen: BAR2 too small (0x%llx, %u bytes)\n",
+                                (unsigned long long)bar2, sz2);
+                    }
+                }
+            }
+        }
+    }
+    if (!g_bar2) {
+        fprintf(stderr, "sim-screen: ivshmem unavailable; using local fallback buffer\n");
+        g_bar2 = (uint8_t *)calloc(1, SIM_GPU_CPU_BASE_OFF + SIM_GPU_CPU_SLOT_SIZE);
+        if (!g_bar2) {
+            return -1;
+        }
+        g_bar2_is_local = 1;
+    }
+
+    g_hdr = (volatile SimGpuHeader *)(g_bar2 + SIM_GPU_HDR_OFF);
+    /* Preserve host_ready and mailbox seq counters; reset layout cleanly. */
+    uint32_t saved_ready = g_hdr->host_ready;
+    uint32_t saved_ack = g_hdr->mailbox.ack_seq;
+    memset((void *)&g_hdr->layer, 0, sizeof(g_hdr->layer));
+    memset((void *)g_hdr->surfaces, 0, sizeof(g_hdr->surfaces));
+    g_hdr->magic = SIM_GPU_MAGIC;
+    g_hdr->version = SIM_GPU_VERSION;
+    g_hdr->host_ready = saved_ready;
+    g_hdr->panel_w = SIM_GPU_PANEL_W;
+    g_hdr->panel_h = SIM_GPU_PANEL_H;
+    g_hdr->guest_ready = 1u;
+    g_hdr->mailbox.req_seq = saved_ack;
+    g_hdr->mailbox.ack_seq = saved_ack;
+    mem_barrier();
+
+    fill_standby_surface();
+    mem_barrier();
+    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    return 0;
+}
+
+static int open_guest_shm(const char *name, int flags, size_t *out_size, uint8_t **out_ptr)
+{
+    if (!name || name[0] != '/' || strlen(name) >= SIM_GPU_SHM_MAX) {
+        return -EINVAL;
+    }
+    int fd = shm_open(name, flags, 0600);
+    if (fd < 0) {
+        return -errno;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = -errno;
+        close(fd);
+        return e;
+    }
+    if (st.st_size <= 0) {
+        close(fd);
+        return -EINVAL;
+    }
+    int prot = ((flags & O_ACCMODE) == O_RDONLY) ? PROT_READ : (PROT_READ | PROT_WRITE);
+    void *p = mmap(NULL, (size_t)st.st_size, prot, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        return -errno;
+    }
+    *out_size = (size_t)st.st_size;
+    *out_ptr = (uint8_t *)p;
+    return 0;
+}
+
+static int handle_win_bind(SimDevWinBind *req)
+{
+    if (req->width == 0 || req->height == 0 || req->width > 4096u || req->height > 4096u) {
+        return EINVAL;
+    }
+    if (req->kind != SIM_GPU_KIND_CPU && req->kind != SIM_GPU_KIND_GL) {
+        return EINVAL;
+    }
+    if (req->surface_id == 0) {
+        /* Unregistered offscreen/anonymous window */
+        req->native_id = g_next_native++;
+        return EOK;
+    }
+
+    int idx = alloc_surface_idx(req->surface_id);
+    if (idx < 0) {
+        return ENOMEM;
+    }
+    volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+    if (s->surface_id == req->surface_id && s->native_id != 0) {
+        if (s->kind == SIM_GPU_KIND_GL) {
+            (void)mailbox_send(SIM_GPU_OP_GL_DESTROY_CTX, s->surface_id, 0, 0, 0, NULL, NULL);
+        }
+        if (s->cpu_slot != SIM_GPU_NO_SLOT) {
+            free_cpu_slot(s->cpu_slot);
+            s->cpu_slot = SIM_GPU_NO_SLOT;
+        }
+    }
+
+    uint32_t slot = SIM_GPU_NO_SLOT;
+    if (req->kind == SIM_GPU_KIND_CPU) {
+        size_t bytes = (size_t)req->stride * req->height;
+        if (bytes == 0 || bytes > SIM_GPU_CPU_SLOT_SIZE) {
+            return EFBIG;
+        }
+        slot = alloc_cpu_slot(req->surface_id);
+        if (slot == SIM_GPU_NO_SLOT) {
+            return ENOMEM;
+        }
+        memset(cpu_slot_ptr(slot), 0, bytes);
+    }
+
+    s->surface_id = req->surface_id;
+    s->native_id = g_next_native++;
+    s->visible = 0u;
+    s->format = req->format ? req->format : SIM_GPU_FMT_RGBX8888;
+    s->kind = req->kind;
+    s->cpu_slot = slot;
+    s->buf_w = req->width;
+    s->buf_h = req->height;
+    s->buf_stride = req->stride ? req->stride : req->width * 4u;
+    s->src_x = 0; s->src_y = 0; s->src_w = (int32_t)req->width; s->src_h = (int32_t)req->height;
+    s->dst_x = 0; s->dst_y = 0; s->dst_w = (int32_t)req->width; s->dst_h = (int32_t)req->height;
+    s->frame_seq = 0;
+    s->fbo_id = 0;
+    s->owner_pid = req->owner_pid;
+    mem_barrier();
+
+    if (req->kind == SIM_GPU_KIND_GL) {
+        int32_t st = 0;
+        int rc = mailbox_send(SIM_GPU_OP_GL_CREATE_CTX, req->surface_id,
+                              req->width, req->height, s->format, &st, NULL);
+        if (rc != 0 || st != 0) {
+            fprintf(stderr, "sim-screen: GL_CREATE_CTX surf=%u failed rc=%d st=%d\n",
+                    req->surface_id, rc, st);
+        }
+    }
+
+    req->native_id = s->native_id;
+    fprintf(stderr, "sim-screen: bind surf=%u native=%u kind=%u %ux%u fmt=%u slot=%u\n",
+            s->surface_id, s->native_id, s->kind, s->buf_w, s->buf_h, s->format, s->cpu_slot);
+    return EOK;
+}
+
+static int handle_win_destroy(const SimDevWinId *req)
+{
+    int idx = find_surface_by_native(req->native_id);
+    if (idx < 0 && req->surface_id != 0) {
+        idx = find_surface_idx(req->surface_id);
+    }
+    if (idx < 0) {
+        return EOK;
+    }
+    volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+    uint32_t sid = s->surface_id;
+    if (sid == 256u) {
+        return EOK; /* Never destroy stock standby surface */
+    }
+    if (s->kind == SIM_GPU_KIND_GL) {
+        (void)mailbox_send(SIM_GPU_OP_GL_DESTROY_CTX, sid, 0, 0, 0, NULL, NULL);
+    }
+    if (s->cpu_slot != SIM_GPU_NO_SLOT) {
+        free_cpu_slot(s->cpu_slot);
+    }
+    layer_remove_surface(sid);
+    memset((void *)s, 0, sizeof(*s));
+    s->cpu_slot = SIM_GPU_NO_SLOT;
+    mem_barrier();
+    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    fprintf(stderr, "sim-screen: destroy surf=%u native=%u\n", sid, req->native_id);
+    return EOK;
+}
+
+static int handle_win_post(const SimDevPost *req)
+{
+    int idx = find_surface_by_native(req->native_id);
+    if (idx < 0) {
+        return ENOENT;
+    }
+    volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+    if (s->kind != SIM_GPU_KIND_CPU || s->cpu_slot >= SIM_GPU_CPU_SLOTS) {
+        return EINVAL;
+    }
+    if (req->bytes == 0 || req->bytes > SIM_GPU_CPU_SLOT_SIZE) {
+        return EINVAL;
+    }
+    size_t sz = 0;
+    uint8_t *src = NULL;
+    int rc = open_guest_shm(req->shm_name, O_RDONLY, &sz, &src);
+    if (rc != 0) {
+        return -rc;
+    }
+    size_t copy_n = req->bytes < sz ? req->bytes : sz;
+    memcpy(cpu_slot_ptr(s->cpu_slot), src, copy_n);
+    munmap(src, sz);
+
+    s->buf_w = req->width;
+    s->buf_h = req->height;
+    s->buf_stride = req->stride;
+    if (req->format) {
+        s->format = req->format;
+    }
+    s->frame_seq++;
+    mem_barrier();
+    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    return EOK;
+}
+
+static int handle_gl_run(SimDevGlRun *req)
+{
+    if (req->cmd_bytes > SIM_NBTGL_CMD_SIZE) {
+        return EFBIG;
+    }
+    if (g_bar2_is_local || g_hdr->host_ready != SIM_GPU_HOST_MAGIC) {
+        req->result_bytes = 0;
+        req->status = 0;
+        return EOK;
+    }
+    size_t sz = 0;
+    uint8_t *arena_guest = NULL;
+    int rc = open_guest_shm(req->shm_name, O_RDWR, &sz, &arena_guest);
+    if (rc != 0) {
+        return -rc;
+    }
+    if (sz < SIM_GPU_GL_ARENA_SIZE) {
+        munmap(arena_guest, sz);
+        return EINVAL;
+    }
+
+    uint8_t *arena_bar = gl_arena_ptr();
+    if (req->cmd_bytes > 0) {
+        memcpy(arena_bar + SIM_NBTGL_CMD_OFF, arena_guest + SIM_NBTGL_CMD_OFF, req->cmd_bytes);
+        mem_barrier();
+    }
+
+    int32_t st = 0;
+    uint32_t res_bytes = 0;
+    uint32_t op = req->is_swap ? SIM_GPU_OP_GL_SWAP : SIM_GPU_OP_GL_RUN;
+    rc = mailbox_send(op, req->surface_id, req->cmd_bytes, req->swap_interval, 0, &st, &res_bytes);
+    if (rc == 0 && st == 0 && res_bytes > 0) {
+        if (res_bytes > SIM_NBTGL_RESULT_SIZE) {
+            res_bytes = SIM_NBTGL_RESULT_SIZE;
+        }
+        memcpy(arena_guest + SIM_NBTGL_RESULT_OFF, arena_bar + SIM_NBTGL_RESULT_OFF, res_bytes);
+    }
+    munmap(arena_guest, sz);
+
+    if (req->is_swap && rc == 0 && st == 0) {
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0) {
+            g_hdr->surfaces[idx].frame_seq++;
+        }
+    }
+    req->result_bytes = res_bytes;
+    req->status = (rc != 0) ? rc : st;
+    return EOK;
+}
+
+static int handle_dump_surface(SimDevDump *req)
+{
+    int idx = find_surface_idx(req->surface_id);
+    if (idx < 0 || g_hdr->surfaces[idx].native_id == 0) {
+        return ENOENT;
+    }
+    volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+    uint32_t slot = s->cpu_slot;
+    int temp_slot = 0;
+    if (s->kind == SIM_GPU_KIND_GL) {
+        slot = find_temp_readback_slot();
+        if (slot == SIM_GPU_NO_SLOT) {
+            return EBUSY;
+        }
+        temp_slot = 1;
+        int32_t st = 0;
+        int rc = mailbox_send(SIM_GPU_OP_READBACK, s->surface_id, slot, s->buf_w, s->buf_h, &st, NULL);
+        if (rc != 0 || st != 0) {
+            return EIO;
+        }
+    }
+    if (slot >= SIM_GPU_CPU_SLOTS) {
+        return ENOENT;
+    }
+    uint32_t stride = s->buf_w * 4u;
+    size_t bytes = (size_t)stride * s->buf_h;
+    if (bytes == 0 || bytes > SIM_GPU_CPU_SLOT_SIZE) {
+        return EFBIG;
+    }
+
+    size_t sz = 0;
+    uint8_t *dst = NULL;
+    int rc = open_guest_shm(req->shm_name, O_RDWR, &sz, &dst);
+    if (rc != 0) {
+        return -rc;
+    }
+    if (sz < bytes) {
+        munmap(dst, sz);
+        return ENOSPC;
+    }
+    if (!temp_slot && s->buf_stride == stride) {
+        memcpy(dst, cpu_slot_ptr(slot), bytes);
+    } else if (!temp_slot) {
+        const uint8_t *src = cpu_slot_ptr(slot);
+        for (uint32_t y = 0; y < s->buf_h; ++y) {
+            memcpy(dst + (size_t)y * stride, src + (size_t)y * s->buf_stride, stride);
+        }
+    } else {
+        /* Host readback writes RGBA bottom-up; convert to top-down BGRX for BMP/Screen */
+        const uint8_t *src = cpu_slot_ptr(slot);
+        for (uint32_t y = 0; y < s->buf_h; ++y) {
+            const uint8_t *sr = src + (size_t)(s->buf_h - 1u - y) * stride;
+            uint8_t *dr = dst + (size_t)y * stride;
+            for (uint32_t x = 0; x < s->buf_w; ++x) {
+                dr[x * 4u + 0u] = sr[x * 4u + 2u];
+                dr[x * 4u + 1u] = sr[x * 4u + 1u];
+                dr[x * 4u + 2u] = sr[x * 4u + 0u];
+                dr[x * 4u + 3u] = sr[x * 4u + 3u];
+            }
+        }
+    }
+    munmap(dst, sz);
+    req->width = s->buf_w;
+    req->height = s->buf_h;
+    req->stride = stride;
+    req->bytes = (uint32_t)bytes;
+    req->status = 0;
+    return EOK;
+}
+
+static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw_ocb)
+{
+    iofunc_ocb_t *ocb = (iofunc_ocb_t *)raw_ocb;
+    int sts = iofunc_devctl_default(ctp, msg, ocb);
+    if (sts != (int)_RESMGR_DEFAULT) {
+        return sts;
+    }
+
+    uint32_t dcmd = (uint32_t)msg->i.dcmd;
+    void *data = _DEVCTL_DATA(msg->i);
+    size_t out_nbytes = 0;
+    int err = ENOSYS;
+
+    pthread_mutex_lock(&g_lock);
+    switch (dcmd) {
+    case DCMD_SIM_GET_INFO: {
+        SimDevInfo *out = (SimDevInfo *)data;
+        out->panel_w = g_hdr->panel_w;
+        out->panel_h = g_hdr->panel_h;
+        out->host_ready = (!g_bar2_is_local && g_hdr->host_ready == SIM_GPU_HOST_MAGIC) ? 1u : 0u;
+        out->version = SIM_GPU_VERSION;
+        out_nbytes = sizeof(*out);
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_WIN_BIND: {
+        SimDevWinBind *req = (SimDevWinBind *)data;
+        err = handle_win_bind(req);
+        out_nbytes = sizeof(*req);
+        break;
+    }
+    case DCMD_SIM_WIN_DESTROY: {
+        err = handle_win_destroy((const SimDevWinId *)data);
+        break;
+    }
+    case DCMD_SIM_WIN_POST: {
+        err = handle_win_post((const SimDevPost *)data);
+        break;
+    }
+    case DCMD_SIM_WIN_VISIBLE: {
+        const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0) {
+            g_hdr->surfaces[idx].visible = req->visible ? 1u : 0u;
+            mem_barrier();
+            (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+            err = EOK;
+        } else {
+            err = ENOENT;
+        }
+        break;
+    }
+    case DCMD_SIM_GL_RUN: {
+        SimDevGlRun *req = (SimDevGlRun *)data;
+        err = handle_gl_run(req);
+        out_nbytes = sizeof(*req);
+        break;
+    }
+    case DCMD_SIM_GET_LAYER: {
+        SimDevLayerOrder *req = (SimDevLayerOrder *)data;
+        uint32_t n = g_hdr->layer.order_count;
+        if (n > SIM_GPU_MAX_SURFACES) {
+            n = SIM_GPU_MAX_SURFACES;
+        }
+        req->layer_id = g_hdr->layer.layer_id;
+        req->count = n;
+        for (uint32_t i = 0; i < n; ++i) {
+            req->ids[i] = g_hdr->layer.order[i];
+        }
+        out_nbytes = sizeof(*req);
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_SET_LAYER: {
+        const SimDevLayerOrder *req = (const SimDevLayerOrder *)data;
+        if (req->layer_id != SIM_GPU_HMI_LAYER_ID) {
+            err = ENOENT;
+            break;
+        }
+        uint32_t out = 0;
+        uint32_t n = req->count > SIM_GPU_MAX_SURFACES ? SIM_GPU_MAX_SURFACES : req->count;
+        for (uint32_t i = 0; i < n; ++i) {
+            int idx = find_surface_idx(req->ids[i]);
+            if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+                g_hdr->layer.order[out++] = req->ids[i];
+            }
+        }
+        for (uint32_t i = out; i < SIM_GPU_MAX_SURFACES; ++i) {
+            g_hdr->layer.order[i] = 0;
+        }
+        g_hdr->layer.order_count = out;
+        mem_barrier();
+        (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_GET_SURFACE: {
+        SimDevSurfaceState *req = (SimDevSurfaceState *)data;
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+            volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+            req->native_id = s->native_id;
+            req->visible = s->visible;
+            req->format = s->format;
+            req->kind = s->kind;
+            req->width = s->buf_w;
+            req->height = s->buf_h;
+            req->stride = s->buf_stride;
+        } else {
+            req->native_id = SIM_GPU_NO_NATIVE;
+            req->visible = 0;
+            req->format = 0;
+            req->kind = SIM_GPU_KIND_NONE;
+            req->width = 0;
+            req->height = 0;
+            req->stride = 0;
+        }
+        out_nbytes = sizeof(*req);
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_SET_SURF_VIS: {
+        const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+            g_hdr->surfaces[idx].visible = req->visible ? 1u : 0u;
+            mem_barrier();
+            (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+        }
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_SET_SURF_SRC: {
+        const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+            volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+            s->src_x = req->x; s->src_y = req->y; s->src_w = req->w; s->src_h = req->h;
+            mem_barrier();
+            (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+        }
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_SET_SURF_DST: {
+        const SimDevSurfaceProp *req = (const SimDevSurfaceProp *)data;
+        int idx = find_surface_idx(req->surface_id);
+        if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
+            volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+            s->dst_x = req->x; s->dst_y = req->y; s->dst_w = req->w; s->dst_h = req->h;
+            mem_barrier();
+            (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+        }
+        err = EOK;
+        break;
+    }
+    case DCMD_SIM_DUMP_SURFACE: {
+        SimDevDump *req = (SimDevDump *)data;
+        err = handle_dump_surface(req);
+        out_nbytes = sizeof(*req);
+        break;
+    }
+    default:
+        err = ENOSYS;
+        break;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (err != EOK) {
+        return err;
+    }
+    memset(&msg->o, 0, sizeof(msg->o));
+    msg->o.ret_val = EOK;
+    msg->o.nbytes = out_nbytes;
+    return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + out_nbytes);
+}
+
+static void install_lmc_shadow(void)
+{
+    const char *env = getenv("NBT_REAL_LAYERMGR");
+    if (env && strcmp(env, "1") == 0) {
+        fprintf(stderr, "sim-screen: NBT_REAL_LAYERMGR=1, leaving LayerManagerControl untouched\n");
+        return;
+    }
+    if (pathmgr_symlink("/proc/boot/sim-lmc", "/fs/sda0/opt/sys/bin/LayerManagerControl") == -1) {
+        fprintf(stderr, "sim-screen: pathmgr_symlink /fs/sda0/... failed: %s\n", strerror(errno));
+    } else {
+        fprintf(stderr, "sim-screen: shadowed /fs/sda0/opt/sys/bin/LayerManagerControl -> /proc/boot/sim-lmc\n");
+    }
+    if (pathmgr_symlink("/proc/boot/sim-lmc", "/opt/sys/bin/LayerManagerControl") == -1) {
+        fprintf(stderr, "sim-screen: pathmgr_symlink /opt/... failed: %s\n", strerror(errno));
+    }
+}
+
+int main(void)
+{
+    if (init_backing_memory() != 0) {
+        fprintf(stderr, "sim-screen: failed to initialize backing memory\n");
+        return 1;
+    }
+    install_lmc_shadow();
+
+    dispatch_t *dpp = dispatch_create();
+    if (!dpp) {
+        perror("sim-screen: dispatch_create");
+        return 1;
+    }
+    resmgr_attr_t rattr;
+    memset(&rattr, 0, sizeof(rattr));
+    rattr.nparts_max = 1;
+    rattr.msg_max_size = 4096;
+
+    resmgr_connect_funcs_t cfuncs;
+    resmgr_io_funcs_t ifuncs;
+    iofunc_attr_t attr;
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs, _RESMGR_IO_NFUNCS, &ifuncs);
+    ifuncs.devctl = sim_devctl;
+    iofunc_attr_init(&attr, S_IFNAM | 0666, 0, 0);
+
+    if (resmgr_attach(dpp, &rattr, SIM_GPU_DEV_PATH, _FTYPE_ANY, 0,
+                      &cfuncs, &ifuncs, &attr) == -1) {
+        perror("sim-screen: resmgr_attach");
+        return 1;
+    }
+    fprintf(stderr, "sim-screen: ready (%s, panel=%ux%u, host_ready=%u)\n",
+            SIM_GPU_DEV_PATH, g_hdr->panel_w, g_hdr->panel_h,
+            (!g_bar2_is_local && g_hdr->host_ready == SIM_GPU_HOST_MAGIC) ? 1u : 0u);
+
+    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    for (;;) {
+        ctp = dispatch_block(ctp);
+        if (!ctp) {
+            return 1;
+        }
+        dispatch_handler(ctp);
+    }
+    return 0;
+}

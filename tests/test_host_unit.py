@@ -13,6 +13,8 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
+from nbtsim.cli import build_parser  # noqa: E402
+from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon  # noqa: E402
 from nbtsim.qcow2 import build_opt_tar  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 from nbtsim.uboot import IH_MAGIC, build_boot_scr_uimg, build_uboot_env_sector  # noqa: E402
@@ -101,6 +103,41 @@ class TestQcow2OptTar(unittest.TestCase):
                 self.assertEqual(members["opt/hmi/bin"].linkname, "ID5/bin")
                 self.assertEqual(members["opt/hmi/data"].linkname, "ID5/data")
                 self.assertEqual(members["opt/hmi/lib"].linkname, "ID5/lib")
+
+
+class TestGpuAndCli(unittest.TestCase):
+    def test_cli_screenshot_and_gpu_flags(self) -> None:
+        parser = build_parser()
+        args_up = parser.parse_args(["up", "--target", "evo", "--no-gpu", "--headless"])
+        self.assertTrue(args_up.no_gpu)
+        self.assertTrue(args_up.headless)
+        args_sc = parser.parse_args(["screenshot", "--profile", "p1", "/tmp/shot.png"])
+        self.assertEqual(args_sc.profile, "p1")
+        self.assertEqual(args_sc.output, "/tmp/shot.png")
+
+    def test_gpu_daemon_headless_ipc(self) -> None:
+        if not os.path.exists(DEFAULT_GPU_BIN):
+            self.skipTest("build/host/nbt-sim-gpu not built")
+        with tempfile.TemporaryDirectory() as td:
+            shm = os.path.join(td, "ivshmem.bin")
+            sock = os.path.join(td, "gpu.sock")
+            log = os.path.join(td, "gpu.log")
+            png = os.path.join(td, "shot.png")
+            daemon = GpuDaemon(shm_path=shm, ctrl_sock=sock, log_path=log, headless=True)
+            try:
+                st = daemon.start()
+                self.assertTrue(st["ok"])
+                self.assertTrue(st["host_ready"])
+                self.assertEqual(st["panel_w"], 1440)
+                self.assertEqual(st["panel_h"], 540)
+                shot = daemon.screenshot(png)
+                self.assertTrue(shot["ok"])
+                self.assertTrue(os.path.exists(png))
+                with open(png, "rb") as f:
+                    self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+            finally:
+                daemon.stop()
+            self.assertFalse(os.path.exists(sock))
 
 
 if __name__ == "__main__":

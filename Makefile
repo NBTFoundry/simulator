@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-# Multi-target build for QNX 6.5 guest components (evo=armle-v7, nbt=x86).
+# Multi-target build for QNX 6.5 guest components (evo=armle-v7, nbt=x86)
+# and host GPU compositor (build/host/nbt-sim-gpu).
 
 TARGET          ?= evo
 ifeq ($(TARGET),evo)
@@ -14,16 +15,29 @@ else
   $(error Unsupported TARGET=$(TARGET); expected evo or nbt)
 endif
 
-QNX65_TOOLS     ?= $(HOME)/src/tools/qnx-6.5sp1-tools
-QNX65_QEMU_DIR  ?= $(HOME)/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu
+QNX65_TOOLS       ?= $(HOME)/src/tools/qnx-6.5sp1-tools
+QNX65_QEMU_DIR    ?= $(HOME)/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu
+SDK_DIR           ?= ../sdk
+GL_XML            ?= $(SDK_DIR)/third_party/OpenGL-Registry/xml/gl.xml
+GL_GEN_DIR        ?= build/gl-stream
+GL_INC_DIR        ?= build/gl-include
+HOST_BUILD_DIR    ?= build/host
 NBT_SIM_RAM_BYTES ?= 0x60000000
-BUILD_DIR       ?= build/$(TARGET)
+BUILD_DIR         ?= build/$(TARGET)
 
 COMMON_BINS := \
 	$(BUILD_DIR)/OnOffDSICommander \
 	$(BUILD_DIR)/starter-ctl \
 	$(BUILD_DIR)/ivshmem-probe \
-	$(BUILD_DIR)/starter-sim
+	$(BUILD_DIR)/starter-sim \
+	$(BUILD_DIR)/sim-screen \
+	$(BUILD_DIR)/sim-lmc \
+	$(BUILD_DIR)/libscreen.so.1 \
+	$(BUILD_DIR)/libGLESv2.so.1 \
+	$(BUILD_DIR)/libEGL.so.1 \
+	$(BUILD_DIR)/gl-smoke
+
+HOST_BIN := $(HOST_BUILD_DIR)/nbt-sim-gpu
 
 ifeq ($(TARGET),evo)
   TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt
@@ -31,12 +45,26 @@ else
   TARGET_BINS :=
 endif
 
-.PHONY: all clean test
+.PHONY: all host clean test
 
-all: $(COMMON_BINS) $(TARGET_BINS)
+all: $(COMMON_BINS) $(TARGET_BINS) $(HOST_BIN)
 
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+host: $(HOST_BIN)
+
+$(BUILD_DIR) $(GL_GEN_DIR) $(GL_INC_DIR) $(HOST_BUILD_DIR):
+	mkdir -p $@
+
+$(GL_INC_DIR)/.stamp: | $(GL_INC_DIR)
+	mkdir -p $(GL_INC_DIR)/GLES2 $(GL_INC_DIR)/KHR
+	cp /usr/include/GLES2/gl2.h /usr/include/GLES2/gl2platform.h $(GL_INC_DIR)/GLES2/
+	cp /usr/include/KHR/khrplatform.h $(GL_INC_DIR)/KHR/
+	touch $@
+
+$(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h: $(SDK_DIR)/tools/gen_gl_stream.py $(SDK_DIR)/tools/glregistry.py $(GL_XML) | $(GL_GEN_DIR)
+	python3 $(SDK_DIR)/tools/gen_gl_stream.py $(GL_XML) $(GL_GEN_DIR)
+
+$(GL_GEN_DIR)/gles2_exports.c: tools/gen_gles2_exports.py $(SDK_DIR)/tools/gen_gl_stream.py $(SDK_DIR)/tools/glregistry.py $(GL_XML) | $(GL_GEN_DIR)
+	python3 tools/gen_gles2_exports.py $(SDK_DIR)/tools $(GL_XML) $@
 
 $(BUILD_DIR)/OnOffDSICommander: guest/common/onoff_commander.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -O2 -Wall -Wextra -o "$@" "$<"'
@@ -49,6 +77,27 @@ $(BUILD_DIR)/ivshmem-probe: guest/common/ivshmem_probe.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/starter-sim: guest/common/starter_sim.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -O2 -Wall -Wextra -o "$@" "$<"'
+
+$(BUILD_DIR)/sim-screen: guest/common/sim_screen_srv.c common/sim_gpu_proto.h | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
+
+$(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
+
+$(BUILD_DIR)/libscreen.so.1: guest/common/libscreen.c common/sim_gpu_proto.h | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libscreen.so.1 -Icommon -o "$@" "$<"'
+
+$(BUILD_DIR)/libGLESv2.so.1: guest/common/libglesv2.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp common/sim_gpu_proto.h | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libGLESv2.so.1 -I$(GL_INC_DIR) -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/guest -I$(GL_GEN_DIR) -o "$@" guest/common/libglesv2.c $(SDK_DIR)/guest/gl_stream.c'
+
+$(BUILD_DIR)/libEGL.so.1: guest/common/libegl.c common/sim_gpu_proto.h $(BUILD_DIR)/libscreen.so.1 $(BUILD_DIR)/libGLESv2.so.1 | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && ln -sf libscreen.so.1 $(BUILD_DIR)/libscreen.so && ln -sf libGLESv2.so.1 $(BUILD_DIR)/libGLESv2.so && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libEGL.so.1 -Icommon -L$(BUILD_DIR) -o "$@" "$<" -lscreen -lGLESv2'
+
+$(BUILD_DIR)/gl-smoke: guest/common/gl_smoke.c $(GL_INC_DIR)/.stamp $(BUILD_DIR)/libscreen.so.1 $(BUILD_DIR)/libEGL.so.1 $(BUILD_DIR)/libGLESv2.so.1 | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && ln -sf libEGL.so.1 $(BUILD_DIR)/libEGL.so && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -I$(GL_INC_DIR) -Icommon -L$(BUILD_DIR) -o "$@" "$<" -lEGL -lGLESv2 -lscreen -lm'
+
+$(HOST_BIN): host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h common/sim_gpu_proto.h | $(HOST_BUILD_DIR)
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -D_GNU_SOURCE -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/runner -I$(GL_GEN_DIR) $$(pkg-config --cflags egl glesv2 sdl2 zlib) -o "$@" host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_decode.c $$(pkg-config --libs egl glesv2 sdl2 zlib) -lpthread -lm
 
 ifeq ($(TARGET),evo)
 $(BUILD_DIR)/pci-virt: guest/evo/pci_virt.c | $(BUILD_DIR)

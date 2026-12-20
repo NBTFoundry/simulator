@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Optional
 
+from .gpu import GpuDaemon
 from .init_cmd import DEFAULT_CACHE_ROOT, DEFAULT_QEMU_DIR, target_cache_dir
 from .qcow2 import create_cow_overlay
 from .qmp import QmpClient, QmpError
@@ -102,6 +103,8 @@ class SimSupervisor:
         ssh_port: Optional[int] = None,
         autostart_ssh: bool = True,
         fresh_overlay: bool = False,
+        enable_gpu: bool = True,
+        headless_gpu: bool = True,
     ) -> None:
         self.target = target
         self.profile = profile
@@ -110,10 +113,15 @@ class SimSupervisor:
         self.ssh_port = ssh_port or target.default_ssh_port
         self.autostart_ssh = autostart_ssh
         self.fresh_overlay = fresh_overlay
+        self.enable_gpu = enable_gpu
+        self.headless_gpu = headless_gpu
         self.qmp_sock = os.path.join(self.run_dir, "qmp.sock")
+        self.gpu_sock = os.path.join(self.run_dir, "gpu.sock")
+        self.gpu_log_path = os.path.join(self.run_dir, "gpu.log")
         self.shm_path = os.path.join(self.run_dir, "ivshmem.bin")
         self.serial_log_path = os.path.join(self.run_dir, "serial.log")
         self.overlay_path = os.path.join(self.run_dir, "overlay.qcow2")
+        self.gpu: Optional[GpuDaemon] = None
         self.proc: Optional[subprocess.Popen[bytes]] = None
         self._reader: Optional[threading.Thread] = None
         self._stop_evt = threading.Event()
@@ -129,6 +137,21 @@ class SimSupervisor:
             raise FileNotFoundError(f"Missing {base_qcow2}; run `nbt-sim init` first")
         if self.fresh_overlay or not os.path.exists(self.overlay_path):
             create_cow_overlay(base_qcow2, self.overlay_path)
+
+        # Ensure ivshmem backing file exists before starting GPU daemon and QEMU.
+        min_shm = self.target.ivshmem_size_mb * 1024 * 1024
+        if not os.path.exists(self.shm_path) or os.path.getsize(self.shm_path) < min_shm:
+            with open(self.shm_path, "wb") as f:
+                f.truncate(min_shm)
+
+        if self.enable_gpu:
+            self.gpu = GpuDaemon(
+                shm_path=self.shm_path,
+                ctrl_sock=self.gpu_sock,
+                log_path=self.gpu_log_path,
+                headless=self.headless_gpu,
+            )
+            self.gpu.start()
 
         qemu_dir_file = os.path.join(self.cache_dir, "qemu_dir.txt")
         if os.path.exists(qemu_dir_file):
@@ -151,16 +174,20 @@ class SimSupervisor:
         self._stop_evt.clear()
         self._boot_evt.clear()
         self._log_fp = open(self.serial_log_path, "wb")
-        self.proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0,
-        )
-        self._reader = threading.Thread(target=self._serial_loop, daemon=True)
-        self._reader.start()
-        self._wait_qmp(timeout=15.0)
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+            )
+            self._reader = threading.Thread(target=self._serial_loop, daemon=True)
+            self._reader.start()
+            self._wait_qmp(timeout=15.0)
+        except Exception:
+            self.stop()
+            raise
 
     def _wait_qmp(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -267,3 +294,6 @@ class SimSupervisor:
                 os.unlink(self.qmp_sock)
             except OSError:
                 pass
+        if self.gpu is not None:
+            self.gpu.stop()
+            self.gpu = None

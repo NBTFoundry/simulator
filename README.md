@@ -21,10 +21,13 @@ All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH
   --qnx-env ~/src/tools/qnx-6.5sp1-tools
 
 # 2. Boot an ephemeral CoW overlay (base.qcow2 stays untouched)
-./bin/nbt-sim up --target evo
+./bin/nbt-sim up --target evo            # windowed SDL2/EGL when $DISPLAY is set
+./bin/nbt-sim up --target evo --headless # offscreen Mesa surfaceless EGL
+./bin/nbt-sim up --target evo --no-gpu   # skip host GPU compositor daemon
 
-# 3. Inspect or connect over SSH
+# 3. Inspect, screenshot, or connect over SSH
 ./bin/nbt-sim status
+./bin/nbt-sim screenshot /tmp/panel.png  # PNG or BMP from host compositor
 ./bin/nbt-sim ssh "uname -s -n -p"
 
 # 4. Instant QMP snapshots & clean reset
@@ -44,12 +47,31 @@ All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH
 - **`OnOffDSICommander appreset`**: clean-room binary syncs, remounts `/fs/sda0` RO, and emits a serial sentinel triggering QMP `system_reset` with automatic U-Boot re-entry.
 - **Fast QMP snapshots & `ivshmem-plain`**: read-only `vvfat` (`fat:<dir>,format=raw,media=disk,readonly=on`) and `ivshmem-plain,master=on` enable sub-100 ms snapshots — measured in `tests/verify_phase1.py`: `savevm clean-boot` in **77.9 ms**, `loadvm clean-boot` in **38.9–42.0 ms**.
 
+## Phase 2A Implementation & Verified Behavior
+
+Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` (`qnx6.5-x86`), residing in `common/`, `guest/common/`, and `host/`:
+
+- **Shared `ivshmem-plain` GPU protocol (`common/sim_gpu_proto.h`)**: maps fixed-width `SimGpuHeader` (`0x00001000`), 4 × 3.5 MiB CPU surface slots (`0x00010000`), and a 16 MiB SDK-compatible GLES 2.0 wire arena (`0x01000000`) inside the 32 MiB BAR2 region while leaving `[0..4 KiB)` untouched for Phase 1 `ivshmem-probe`. Mailbox sequence handling checks `req_seq != ack_seq` so guest reboots and QMP `loadvm` stay synchronized with the live host daemon.
+- **Guest display server & `LayerManagerControl` shadow (`sim-screen`, `sim-lmc`)**: `/dev/sim-screen` owns BAR2, serializes guest clients via a mutex, publishes standby surface `256` (`1440×540` BGRX pattern), and shadows `/opt/sys/bin/LayerManagerControl` → `/proc/boot/sim-lmc` via `pathmgr_symlink` (unless `NBT_REAL_LAYERMGR=1`). Degrades gracefully without blocking when `host_ready != SIM_GPU_HOST_MAGIC`. Supports `get screen 0`, `get layer`, `get surface`, `set layer 0x80000000 render order`, `set surface visibility/source/destination`, and `dump surface <id> to <path.bmp>`.
+- **Clean-room QNX display & GLES 2.0 libraries (`libscreen.so.1`, `libEGL.so.1`, `libGLESv2.so.1`, `gl-smoke`)**: `libscreen.so.1` exports 24 QNX Screen 6.5 functions backed by `/dev/shmem/sim-surf-*` buffers; `tools/gen_gles2_exports.py` generates all 142 Khronos GLES 2.0 exports directly from `../sdk/tools/` and `gl.xml` (reusing `sdk/guest/gl_stream.c`, zero SDK edits); `libEGL.so.1` exposes 29 EGL 1.4 entry points with RGBA8888/RGBX8888 ES2 configs. `gl-smoke` renders an orange quad on dark navy onto surface `1291` and verifies `glReadPixels`.
+- **Host GPU executor & Layer `0x80000000` compositor (`host/gpu/sim_gpu.c`, `host/nbtsim/gpu.py`)**: reuses `sdk/runner/gl_runner.c` inside per-surface shared `EGLContext`s backed by offscreen FBOs (`fb == 0` redirected to active surface FBO). Supports headless Mesa `EGL_PLATFORM_SURFACELESS_MESA` and windowed SDL2/X11 EGL, composites Layer `0x80000000` back-to-front (BGR→RGB swizzle + Y-flip for CPU surfaces only, straight alpha blending for `RGBA8888`), and serves JSON `status`, `screenshot` (atomic PNG/BMP via `zlib`), and `quit` over `--ctrl`.
+- **`nbt-runner` & `/opt/hmi/otf` readiness**: `qcow2.py` minimal `/opt` preset now includes `hmi/otf/` (`libBMWOTFapi.so.3`) and `LD_LIBRARY_PATH` includes `/opt/hmi/otf`. Verified real `dev148` `slots/0/runner` loads `libscreen.so.1`, `libEGL.so.1`, `libGLESv2.so.1`, `libsocket.so.3`, `libm.so.2`, `libstdc++.so.6`, and `libc.so.3` with zero missing libs/symbols.
+- **Measured Phase 2A results (`tests/verify_phase2a.py` — 5/5 gates, 23 s)**:
+  1. `LayerManagerControl` shadow + standby surface `256` BMP (`3,110,454` bytes) + host PNG valid.
+  2. `gl-smoke --show --hold 5`: guest `glReadPixels` (`r=255 g=115 b=13 corner=10,20,51`) matches host compositor PNG bit-for-bit on AMD RadeonSI; clean unbind of `1291` on exit.
+  3. Real unmodified ARMv7 NBT Manager (`dev148` `manager.nbtr`) binds `1290` (`RGBX8888`) and Volume OSD `1292` (`RGBA8888`), accepts real plugin focus signal (`1 show` → `/dev/shmem/nbt-manager-hmi`), displays `1292(0x50c), 1290(0x50a),` with verified non-blank upright LVGL UI, and `2 aside` cleanly restores `256(0x100)`.
+  4. Real `slots/0/runner` dynamic linkage passes cleanly with zero missing libraries/symbols (`/opt/hmi/otf/libBMWOTFapi.so.3` present).
+  5. QMP snapshots with `nbt-sim-gpu` live: `savevm phase2a-clean` in **89.2 ms**, `loadvm phase2a-clean` in **45.1 ms**, and `gl-smoke` passes again afterward.
+
 ## Tests
 
 ```sh
-# Pure host unit tests
-python3 -m unittest discover -s tests -p 'test_*.py'
+# Pure host unit tests (7/7 including GpuDaemon IPC and CLI flags)
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 
-# Live QEMU Phase 1 verification gate
+# Live QEMU Phase 1 verification gates (9/9, 28 s)
 python3 tests/verify_phase1.py
+
+# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 23 s)
+NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 ```

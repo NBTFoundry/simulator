@@ -70,6 +70,9 @@
 [type=link] /bin/ivshmem-probe=/proc/boot/ivshmem-probe
 [type=link] /bin/starter-sim=/proc/boot/starter-sim
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
+[type=link] /bin/sim-screen=/proc/boot/sim-screen
+[type=link] /bin/sim-lmc=/proc/boot/sim-lmc
+[type=link] /bin/gl-smoke=/proc/boot/gl-smoke
 [type=link] /sbin/io-pkt-v6-hc=/proc/boot/io-pkt-v6-hc
 [type=link] /sbin/ifconfig=/proc/boot/ifconfig
 [type=link] /sbin/route=/proc/boot/route
@@ -97,6 +100,19 @@
 [type=link] /usr/lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
 [type=link] /lib/libcrypto.so.1=/proc/boot/libcrypto.so.1
 [type=link] /lib/libcrypto.so.2=/proc/boot/libcrypto.so.2
+[type=link] /lib/libscreen.so.1=/proc/boot/libscreen.so.1
+[type=link] /usr/lib/libscreen.so.1=/proc/boot/libscreen.so.1
+[type=link] /usr/lib/libscreen.so=/proc/boot/libscreen.so.1
+[type=link] /lib/libEGL.so.1=/proc/boot/libEGL.so.1
+[type=link] /usr/lib/libEGL.so.1=/proc/boot/libEGL.so.1
+[type=link] /lib/libEGL.so=/proc/boot/libEGL.so.1
+[type=link] /usr/lib/libEGL.so=/proc/boot/libEGL.so.1
+[type=link] /lib/libGLESv2.so.1=/proc/boot/libGLESv2.so.1
+[type=link] /usr/lib/libGLESv2.so.1=/proc/boot/libGLESv2.so.1
+[type=link] /lib/libGLESv2.so=/proc/boot/libGLESv2.so.1
+[type=link] /usr/lib/libGLESv2.so=/proc/boot/libGLESv2.so.1
+[type=link] /lib/libGLESv2.so.2=/proc/boot/libGLESv2.so.1
+[type=link] /usr/lib/libGLESv2.so.2=/proc/boot/libGLESv2.so.1
 [type=link] /lib/dll/devnp-e1000.so=/proc/boot/devnp-e1000.so
 [type=link] /lib/dll/lsm-qnet.so=/proc/boot/lsm-qnet.so
 [type=link] /lib/dll/devu-ehci.so=/proc/boot/devu-ehci.so
@@ -178,6 +194,12 @@ OnOffDSICommander=@WORK@/OnOffDSICommander
 starter-ctl=@WORK@/starter-ctl
 ivshmem-probe=@WORK@/ivshmem-probe
 starter-sim=@WORK@/starter-sim
+sim-screen=@WORK@/sim-screen
+sim-lmc=@WORK@/sim-lmc
+gl-smoke=@WORK@/gl-smoke
+libscreen.so.1=@WORK@/libscreen.so.1
+libEGL.so.1=@WORK@/libEGL.so.1
+libGLESv2.so.1=@WORK@/libGLESv2.so.1
 
 [perms=0755 +raw]
 /proc/boot/boot.sh=@WORK@/boot.sh

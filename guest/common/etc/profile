@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/opt/os/bin:/opt/sys/bin:/opt/core/bin:/opt/car/bin:/proc/boot:.
-LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/proc/boot
+LD_LIBRARY_PATH=/lib:/usr/lib:/opt/os/lib:/opt/sys/lib:/opt/core/lib:/opt/car/lib:/opt/hmi/otf:/proc/boot
 SYSNAME=nto
 TERM=qansi
 HOME=/tmp

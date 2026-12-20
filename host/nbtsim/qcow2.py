@@ -83,6 +83,7 @@ def build_opt_tar(
 
     minimal_prefixes = (
         "sys/",
+        "hmi/otf/",
         "hmi/ID5/lib/",
         "hmi/ID5/data/ro/Plugins/",
         "hmi/ID5/data/ro/PluginsCoded/",
