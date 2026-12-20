@@ -129,7 +129,7 @@ if test "$MODE" = "provision"; then
     mount -t qnx6 "$P1" /fs/sda1 || { echo "[prov] mount P1 failed"; sloginfo; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
 
     echo "[prov] extracting opt.tar from $TARDEV into /fs/sda0..."
-    unpack "$TARDEV" /fs/sda0 || { echo "[prov] tar extract failed"; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
+    unpack "$TARDEV" /fs/sda0 || { echo "[prov] tar extract failed"; df -k /fs/sda0; sloginfo; echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
 
     mkdir -p /fs/sda1/var/opt/hmi/data/rw/Plugins /fs/sda1/var/opt/sys /fs/sda1/tmp /fs/sda1/share
     chmod 755 /fs/sda1/var /fs/sda1/var/opt /fs/sda1/var/opt/hmi /fs/sda1/var/opt/hmi/data /fs/sda1/var/opt/hmi/data/rw /fs/sda1/var/opt/hmi/data/rw/Plugins /fs/sda1/var/opt/sys /fs/sda1/share

@@ -245,6 +245,7 @@ def _run_qnx_provision(
     raw_disk: str,
     opt_tar: str,
     timeout: float = 300.0,
+    log_path: Optional[str] = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nbt-sim-prov-fat-") as fat_dir:
         shutil.copy2(provision_ifs, os.path.join(fat_dir, "ifs.bin"))
@@ -302,9 +303,13 @@ def _run_qnx_provision(
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+        if log_path:
+            with open(log_path, "wb") as f:
+                f.write(bytes(log_buf))
         if not ok or failed:
             tail = log_buf[-8192:].decode("utf-8", errors="replace").replace("\r", "")
-            raise RuntimeError(f"QNX disk provisioning failed (ok={ok}, failed={failed}):\n{tail}")
+            where = f" (whole console: {log_path})" if log_path else ""
+            raise RuntimeError(f"QNX disk provisioning failed (ok={ok}, failed={failed}){where}:\n{tail}")
 
 
 def build_base_qcow2(
@@ -324,7 +329,10 @@ def build_base_qcow2(
     sda1_mb = sda1_size_mb if sda1_size_mb is not None else target.sda1_size_mb
     os.makedirs(os.path.dirname(os.path.abspath(out_qcow2)), exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="nbt-sim-qcow2-") as tmp:
+    # Beside the result, not in the system's temporary folder: a whole /opt is gigabytes,
+    # and a full or quota-limited tmpfs shows up in the guest as disk write errors.
+    out_dir = os.path.dirname(os.path.abspath(out_qcow2))
+    with tempfile.TemporaryDirectory(prefix=".build-", dir=out_dir) as tmp:
         opt_tar = os.path.join(tmp, "opt.tar")
         raw = os.path.join(tmp, "disk.raw")
 
@@ -355,6 +363,9 @@ def build_base_qcow2(
             provision_ifs=provision_ifs,
             raw_disk=raw,
             opt_tar=opt_tar,
+            # The emulated unit writes some 10 MB/s; small disks get the fixed part.
+            timeout=180.0 + tar_size / (1024 * 1024) / 4.0,
+            log_path=os.path.join(out_dir, "provision.log"),
         )
 
         res = subprocess.run(

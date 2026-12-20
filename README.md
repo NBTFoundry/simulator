@@ -39,9 +39,10 @@ All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH
 ./bin/nbt-sim down
 ```
 
-`--minimal-opt` keeps what the manager and its tests need of `/opt`. Without it the whole dump is
-copied, which fails for now: the guest's filesystem turns read-only part-way through a 2.7 GB
-extraction.
+`--minimal-opt` keeps what the manager and its tests need of `/opt` (16 s, 44 MB image). Without
+it the whole dump is copied, less navigation and speech data (3 min, 1.1 GB image): what the
+unit's own iDrive needs. The console of the provisioning boot is kept in
+`~/.cache/nbt-sim/<target>/provision.log`.
 
 Every command takes `--target`; the two targets run side by side (SSH on 2222 and 2223).
 
