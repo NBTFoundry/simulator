@@ -512,6 +512,157 @@ int screen_set_buffer_property_iv(screen_buffer_t buf, int pname, const int *par
     return 0;
 }
 
+/* Pixmaps and buffers made by the client (the unit's iDrive draws decoded video into
+ * them): off-screen memory, never shown by the compositor. */
+struct _screen_pixmap {
+    struct _screen_context *ctx;
+    int width;
+    int height;
+    int format;
+    int usage;
+    int owns_buffer;
+    struct _screen_buffer *buf;
+};
+typedef struct _screen_pixmap *screen_pixmap_t;
+
+int screen_create_buffer(screen_buffer_t *pbuf)
+{
+    if (!pbuf) {
+        errno = EINVAL;
+        return -1;
+    }
+    *pbuf = (screen_buffer_t)calloc(1, sizeof(struct _screen_buffer));
+    return *pbuf ? 0 : -1;
+}
+
+int screen_set_buffer_property_pv(screen_buffer_t buf, int pname, void **param)
+{
+    if (!buf || !param) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (pname == SCREEN_PROPERTY_POINTER) {
+        buf->pixels = *param;
+    }
+    return 0;
+}
+
+int screen_set_buffer_property_llv(screen_buffer_t buf, int pname, const long long *param)
+{
+    (void)buf; (void)pname; (void)param; /* physical addresses: none here */
+    return 0;
+}
+
+int screen_create_pixmap(screen_pixmap_t *ppix, screen_context_t ctx)
+{
+    if (!ppix || !ctx) {
+        errno = EINVAL;
+        return -1;
+    }
+    screen_pixmap_t pix = (screen_pixmap_t)calloc(1, sizeof(*pix));
+    if (!pix) {
+        return -1;
+    }
+    pix->ctx = ctx;
+    pix->format = SCREEN_FORMAT_RGBX8888;
+    *ppix = pix;
+    return 0;
+}
+
+static void pixmap_drop_buffer(screen_pixmap_t pix)
+{
+    if (pix->buf && pix->owns_buffer) {
+        free(pix->buf->pixels);
+        free(pix->buf);
+    }
+    pix->buf = NULL;
+    pix->owns_buffer = 0;
+}
+
+int screen_destroy_pixmap(screen_pixmap_t pix)
+{
+    if (!pix) {
+        errno = EINVAL;
+        return -1;
+    }
+    pixmap_drop_buffer(pix);
+    free(pix);
+    return 0;
+}
+
+int screen_set_pixmap_property_iv(screen_pixmap_t pix, int pname, const int *param)
+{
+    if (!pix || !param) {
+        errno = EINVAL;
+        return -1;
+    }
+    switch (pname) {
+    case SCREEN_PROPERTY_BUFFER_SIZE:
+        pix->width = param[0];
+        pix->height = param[1];
+        break;
+    case SCREEN_PROPERTY_FORMAT:
+        pix->format = param[0];
+        break;
+    case SCREEN_PROPERTY_USAGE:
+        pix->usage = param[0];
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+int screen_create_pixmap_buffer(screen_pixmap_t pix)
+{
+    if (!pix || pix->width <= 0 || pix->height <= 0 || pix->width > 4096 || pix->height > 4096) {
+        errno = EINVAL;
+        return -1;
+    }
+    pixmap_drop_buffer(pix);
+    struct _screen_buffer *buf = (struct _screen_buffer *)calloc(1, sizeof(*buf));
+    if (!buf) {
+        return -1;
+    }
+    buf->width = pix->width;
+    buf->height = pix->height;
+    buf->stride = pix->width * 4;
+    buf->bytes = buf->stride * pix->height;
+    buf->pixels = calloc(1, (size_t)buf->bytes);
+    if (!buf->pixels) {
+        free(buf);
+        return -1;
+    }
+    pix->buf = buf;
+    pix->owns_buffer = 1;
+    return 0;
+}
+
+int screen_attach_pixmap_buffer(screen_pixmap_t pix, screen_buffer_t buf)
+{
+    if (!pix || !buf) {
+        errno = EINVAL;
+        return -1;
+    }
+    pixmap_drop_buffer(pix);
+    pix->buf = buf; /* the client's: not freed with the pixmap */
+    return 0;
+}
+
+int screen_get_pixmap_property_pv(screen_pixmap_t pix, int pname, void **param)
+{
+    if (!pix || !param) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (pname == SCREEN_PROPERTY_RENDER_BUFFERS && pix->buf) {
+        *param = pix->buf;
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
 int screen_post_window(screen_window_t win, screen_buffer_t buf, int count,
                        const int *dirty_rects, int flags)
 {

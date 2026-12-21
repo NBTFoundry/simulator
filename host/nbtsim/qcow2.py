@@ -102,8 +102,12 @@ def build_opt_tar(
     layout_links: Sequence[Tuple[str, str]] = EVO_LAYOUT_LINKS,
     minimal_prefixes: Sequence[str] = EVO_MINIMAL_PREFIXES,
     firmware_version: str = "",
+    etc_src_dir: Optional[str] = None,
 ) -> int:
     """Create a deterministic root-owned ustar archive of trimmed /opt for QNX extraction.
+
+    `etc_src_dir`: the unit's /etc, stored as unit-etc/ beside opt/ (the boot script
+    links each entry the simulator has none of into /etc), less ETC_SKIP.
 
     Without `opt_src_dir`, only the layout: its folders, links and, with
     `firmware_version`, opt/sys/etc/nbt_version.txt (also added when a dump
@@ -175,12 +179,45 @@ def build_opt_tar(
         if firmware_version and version_file not in seen_files and version_file not in seen_links:
             _add_text_entry(tf, version_file, firmware_version + "\n", seen_dirs)
 
+        if etc_src_dir:
+            _add_etc_entries(tf, os.path.abspath(etc_src_dir), seen_dirs)
+
     # Pad to a 1 MiB boundary with zero blocks for clean USB block-device reads.
     size = os.path.getsize(out_tar)
     padded = ((size + 65536 + (1024 * 1024 - 1)) // (1024 * 1024)) * (1024 * 1024)
     with open(out_tar, "ab") as f:
         f.truncate(padded)
     return padded
+
+
+# The unit's accounts, keys and login setup never enter the simulator: it has its own.
+ETC_SKIP = ("ssh", "passwd", "shadow", "group", "profile", "inetd.conf")
+UNIT_ETC = "unit-etc"
+
+
+def _add_etc_entries(tf: tarfile.TarFile, etc_src: str, seen_dirs: set[str]) -> None:
+    if not os.path.isdir(etc_src):
+        raise FileNotFoundError(f"--etc directory does not exist: {etc_src}")
+    _add_dir_entry(tf, UNIT_ETC, seen_dirs)
+    for root, dirs, files in os.walk(etc_src, followlinks=False):
+        rel_root = os.path.relpath(root, etc_src)
+        rel_root = "" if rel_root == "." else rel_root
+        if not rel_root:
+            dirs[:] = [d for d in dirs if d not in ETC_SKIP]
+            files = [f for f in files if f not in ETC_SKIP]
+        dirs.sort()
+        if rel_root:
+            _add_dir_entry(tf, f"{UNIT_ETC}/{rel_root}", seen_dirs)
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            arcname = f"{UNIT_ETC}/{rel_root}/{name}" if rel_root else f"{UNIT_ETC}/{name}"
+            if os.path.islink(full):
+                _add_symlink_entry(tf, arcname, os.readlink(full), seen_dirs)
+            elif os.path.isfile(full):
+                ti = _normalize_tar_info(tarfile.TarInfo(name=arcname), is_exec=bool(os.lstat(full).st_mode & 0o111))
+                ti.size = os.path.getsize(full)
+                with open(full, "rb") as src_f:
+                    tf.addfile(ti, src_f)
 
 
 def machine_args(target: TargetSpec) -> list[str]:
@@ -321,6 +358,7 @@ def build_base_qcow2(
     out_qcow2: str,
     skip_prefixes: Optional[Iterable[str]] = None,
     minimal_opt: bool = False,
+    etc_src_dir: Optional[str] = None,
     sda0_free_mb: int = 128,
     sda1_size_mb: Optional[int] = None,
 ) -> None:
@@ -345,6 +383,7 @@ def build_base_qcow2(
             layout_links=target.opt_layout_links,
             minimal_prefixes=target.opt_minimal_prefixes,
             firmware_version=target.firmware_version,
+            etc_src_dir=etc_src_dir,
         )
         sda0_mb = max(192, math.ceil((tar_size / (1024 * 1024)) * 1.45) + sda0_free_mb)
         s0_sectors = (sda0_mb * 1024 * 1024) // SECTOR_SIZE

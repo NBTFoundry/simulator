@@ -41,6 +41,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     cache = run_init(
         target=target,
         opt_dir=args.opt,
+        etc_dir=args.etc,
         qnx_tools=args.qnx_env,
         qemu_dir=args.qemu_dir,
         cache_root=args.cache_root,
@@ -220,6 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--opt",
         default=None,
         help=f"The unit's /opt dump (evo: {DEFAULT_OPT_DIR}; nbt: none, a skeleton /opt)",
+    )
+    pi.add_argument(
+        "--etc",
+        default=None,
+        help="The unit's /etc dump: what its own programs read there (SOME/IP, DSI, system/config). "
+        "Accounts and SSH keys are left out; the simulator's own files win",
     )
     pi.add_argument("--qnx-env", default=DEFAULT_QNX_TOOLS)
     pi.add_argument("--qemu-dir", default=DEFAULT_QEMU_DIR)

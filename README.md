@@ -72,6 +72,31 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
   4. Real `slots/0/runner` dynamic linkage passes cleanly with zero missing libraries/symbols (`/opt/hmi/otf/libBMWOTFapi.so.3` present).
   5. QMP snapshots with `nbt-sim-gpu` live: `savevm phase2a-clean` in **89.2 ms**, `loadvm phase2a-clean` in **45.1 ms**, and `gl-smoke` passes again afterward.
 
+## Phase 2B (in progress): the unit's own iDrive
+
+`HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it enters
+its `kdMain()`, reads the unit's SOME/IP configuration and reaches the LayerManager client, where
+it stops: nothing serves `/dev/layermanager` yet (the next piece).
+
+```sh
+./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
+  --opt ~/src/reverse/opt --etc ~/src/reverse/etc --qnx-env ~/src/tools/qnx-6.5sp1-tools
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 3 min
+./bin/nbt-sim ssh "sim-hmi"                                           # by hand
+```
+
+- `--etc`: the unit's `/etc` (SOME/IP, DSI, `system/config`), kept on the disk as `/unit-etc` and
+  linked into `/etc` at boot where the simulator has no file of its own. Accounts and SSH keys
+  are never taken.
+- `guest/evo/hmi/`: stand-ins for the five libraries no `/opt` holds. Of their 21 imported
+  symbols: `main` (OpenKODE: `libKD.so.1` owns it and calls `kdMain`), the heartbeat probe, TI's
+  codec engine (never opens), TILER, and nine QNX Screen pixmap calls (in `libscreen`).
+- They sit in `/proc/boot/hmi`, off the loader's path, and `sim-hmi` adds that folder for iDrive
+  alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`, `libEGL_X`,
+  `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment, the
+  manager's included, and need the LayerManager service too.
+- iDrive takes about 100 s to reach its first log line under emulation.
+
 ## Original NBT target
 
 `--target nbt`: QNX 6.5 SP1 x86 under KVM (TCG without `/dev/kvm`), SSH up 3 s after QEMU starts.
@@ -111,7 +136,7 @@ Measured by `tests/verify_nbt.py` (11 gates, 64 checks, manager 0.50.2):
 ## Tests
 
 ```sh
-# Pure host unit tests (12, including GpuDaemon IPC and CLI flags)
+# Pure host unit tests (13, including GpuDaemon IPC and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
@@ -119,6 +144,9 @@ python3 tests/verify_phase1.py
 
 # Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 23 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
+
+# Phase 2B gate (the unit's iDrive; needs the full image above)
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
 
 # Original NBT gates (11/11, 65 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
 # else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr

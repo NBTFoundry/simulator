@@ -42,7 +42,11 @@ HOST_BIN := $(HOST_BUILD_DIR)/nbt-sim-gpu
 
 ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
-  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke
+  # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
+  HMI_DIR     := $(BUILD_DIR)/hmi
+  HMI_LIBS    := $(HMI_DIR)/libKD.so.1 $(HMI_DIR)/libheartbeat.so.3 $(HMI_DIR)/libdce.so.1 \
+                 $(HMI_DIR)/libtilerusr.so.1 $(HMI_DIR)/libmemmgr.so.1
+  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(HMI_LIBS)
 else
   # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
   KD_DIR      := $(BUILD_DIR)/kd
@@ -102,6 +106,22 @@ $(BUILD_DIR)/gl-smoke: guest/common/gl_smoke.c $(GL_INC_DIR)/.stamp $(BUILD_DIR)
 
 $(HOST_BIN): host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h common/sim_gpu_proto.h | $(HOST_BUILD_DIR)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -D_GNU_SOURCE -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/runner -I$(GL_GEN_DIR) $$(pkg-config --cflags egl glesv2 sdl2 zlib) -o "$@" host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_decode.c $$(pkg-config --libs egl glesv2 sdl2 zlib) -lpthread -lm
+
+ifeq ($(TARGET),evo)
+QCC_HMI = bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC
+
+$(BUILD_DIR)/hmi:
+	mkdir -p "$@"
+
+$(BUILD_DIR)/hmi/libKD.so.1: guest/evo/hmi/libkd_main.c | $(BUILD_DIR)/hmi
+	$(QCC_HMI) -Wl,-soname,libKD.so.1 -o "$@" "$<"'
+
+$(BUILD_DIR)/hmi/libheartbeat.so.3: guest/evo/hmi/libheartbeat.c | $(BUILD_DIR)/hmi
+	$(QCC_HMI) -Wl,-soname,libheartbeat.so.3 -o "$@" "$<"'
+
+$(BUILD_DIR)/hmi/lib%.so.1: guest/evo/hmi/lib%.c | $(BUILD_DIR)/hmi
+	$(QCC_HMI) -Wl,-soname,lib$*.so.1 -o "$@" "$<"'
+endif
 
 ifeq ($(TARGET),nbt)
 QCC_NBT = bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -Iguest/nbt

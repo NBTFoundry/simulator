@@ -169,6 +169,24 @@ class TestQcow2OptTar(unittest.TestCase):
                 self.assertTrue(version.startswith("NBT_"))
 
 
+    def test_units_etc_without_accounts_and_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            etc = os.path.join(td, "etc")
+            os.makedirs(os.path.join(etc, "someip"))
+            os.makedirs(os.path.join(etc, "ssh"))
+            for rel, text in (("someip/someip.conf", "65535 65535\n"), ("ssh/ssh_host_rsa_key", "secret"),
+                              ("shadow", "root:x"), ("passwd", "root"), ("servicebroker.cfg", "cfg")):
+                with open(os.path.join(etc, rel), "w", encoding="utf-8") as f:
+                    f.write(text)
+            out_tar = os.path.join(td, "opt.tar")
+            build_opt_tar(None, out_tar, layout_dirs=(), layout_links=(), etc_src_dir=etc)
+            with tarfile.open(out_tar, "r") as tf:
+                names = set(tf.getnames())
+            self.assertIn("unit-etc/someip/someip.conf", names)
+            self.assertIn("unit-etc/servicebroker.cfg", names)
+            self.assertFalse({n for n in names if "ssh" in n or "shadow" in n or "passwd" in n})
+
+
 class TestGpuAndCli(unittest.TestCase):
     def test_cli_screenshot_and_gpu_flags(self) -> None:
         parser = build_parser()

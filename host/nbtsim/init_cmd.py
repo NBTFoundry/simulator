@@ -141,6 +141,9 @@ def build_ifs(
         ):
             os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
             shutil.copy2(os.path.join(build_dir, name), os.path.join(work, name))
+        scripts = os.path.join(REPO_ROOT, "guest", target.id, "scripts")
+        if os.path.isdir(scripts):
+            shutil.copytree(scripts, os.path.join(work, "scripts"))
         for name in target.bsp_files:
             shutil.copy2(os.path.join(qemu_dir, name), os.path.join(work, name))
         shutil.copy2(os.path.join(REPO_ROOT, "guest", "common", "boot.sh.in"), os.path.join(work, "boot.sh"))
@@ -193,6 +196,7 @@ def build_ifs(
 def run_init(
     target: TargetSpec,
     opt_dir: Optional[str] = None,
+    etc_dir: Optional[str] = None,
     qnx_tools: str = DEFAULT_QNX_TOOLS,
     qemu_dir: str = DEFAULT_QEMU_DIR,
     cache_root: str = DEFAULT_CACHE_ROOT,
@@ -228,6 +232,7 @@ def run_init(
             uboot_env=uboot_env,
             provision_ifs=prov_ifs,
             opt_src_dir=opt_dir,
+            etc_src_dir=etc_dir,
             out_qcow2=base_qcow2,
             skip_prefixes=skips,
             minimal_opt=minimal_opt,
