@@ -14,7 +14,7 @@ export LD_LIBRARY_PATH=/proc/boot/hmi:/opt/hmi/lib:/opt/hmi/otf:/boot/lib:/lib:/
 # iDrive's own trace, its failed lookups and its end, as text in /tmp/hmi-trace.log
 # (NBT_SIM_HMI_TRACE=0: without; NBT_SIM_HMI_TRACE_MASK=0xff: every trace level).
 if test "${NBT_SIM_HMI_TRACE:-1}" != 0; then
-    rm -f /tmp/hmi-trace.log
+    rm -f /tmp/hmi-trace.log /tmp/hmi-context
     export LD_PRELOAD=/proc/boot/hmi/libhmitrace.so
 fi
 # What an installed NBT Manager adds to iDrive's start: starter.cfg names an environment
@@ -46,6 +46,9 @@ if test -n "$envfile" -a -r "$envfile"; then
     done < "$envfile"
     echo "sim-hmi: $envfile: LD_PRELOAD=$LD_PRELOAD"
 fi
+# iDrive asks for the GL error after nearly every call: answered in the guest, or
+# each frame costs hundreds of round trips to the host (NBT_SIM_GL_ERRORS=1: ask).
+export NBT_SIM_GL_ERRORS="${NBT_SIM_GL_ERRORS:-0}"
 exec ./HmiMain3D -c=DSI,MOSTSubSystem -ro=/opt/hmi/data/ro/ -rw=/var/opt/hmi/data/rw/ \
     -sp=/var/opt/hmi/data/rw/ -vp=/opt/hmi/data/ro/ -cp=/opt/hmi/data/ro/ \
     -iba1=/mnt/data/iba/swe1/ -iba2=/mnt/data/iba/anim-all/swe2/ -h=10000 -z=4 "$@"

@@ -228,6 +228,14 @@ def machine_args(target: TargetSpec) -> list[str]:
         if os.access("/dev/kvm", os.R_OK | os.W_OK):
             cmd += ["-accel", "kvm"]
         cmd += ["-accel", "tcg"]
+    else:
+        # An emulated CPU is several times slower than the unit's, and software that
+        # times the unit (NBT Manager waits 3 s for iDrive) would give up. With
+        # -icount the guest's clock follows the instructions it runs while busy, and
+        # the host's clock while idle. NBT_SIM_ICOUNT=off: the host's clock always.
+        shift = os.environ.get("NBT_SIM_ICOUNT", target.icount_shift)
+        if shift not in (None, "", "off"):
+            cmd += ["-icount", f"shift={shift},align=off,sleep=on"]
     return cmd + ["-m", str(target.ram_mb), "-cpu", target.qemu_cpu, "-smp", str(target.smp)]
 
 

@@ -65,7 +65,10 @@ static int run_cb(uint32_t bytes)
     }
     uint32_t res_bytes = 0;
     int32_t st = 0;
-    return g_run_fn(g_win_ctx, g_shm_name, bytes, 0u, 0u, &res_bytes, &st);
+    uint64_t t0 = st_run_begin();
+    int rc = g_run_fn(g_win_ctx, g_shm_name, bytes, 0u, 0u, &res_bytes, &st);
+    st_run_end(t0, bytes);
+    return rc;
 }
 
 int sim_gles_bind_context(void *win_ctx, sim_gl_run_fn run_fn)
@@ -94,8 +97,24 @@ int sim_gles_flush_swap(int swap_interval)
     uint32_t pending = nbtgl_take();
     uint32_t res_bytes = 0;
     int32_t st = 0;
-    return g_run_fn(g_win_ctx, g_shm_name, pending, 1u, (uint32_t)(swap_interval ? 1 : 0),
-                    &res_bytes, &st);
+    uint64_t t0 = st_run_begin();
+    int rc = g_run_fn(g_win_ctx, g_shm_name, pending, 1u, (uint32_t)(swap_interval ? 1 : 0),
+                      &res_bytes, &st);
+    st_run_end(t0, pending);
+    return rc;
+}
+
+/* glGetError costs a round trip to the host, and iDrive asks after nearly
+ * every call (about 800 times a frame). NBT_SIM_GL_ERRORS=0 answers "no error"
+ * here instead; sim-hmi sets it for iDrive. */
+GL_APICALL GLenum GL_APIENTRY glGetError(void)
+{
+    static int ask = -1;
+    if (ask < 0) {
+        const char *v = getenv("NBT_SIM_GL_ERRORS");
+        ask = !(v && v[0] == '0');
+    }
+    return ask ? sim_raw_glGetError() : 0 /* GL_NO_ERROR */;
 }
 
 void *sim_gles_get_proc(const char *name)

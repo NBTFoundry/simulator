@@ -39,6 +39,7 @@ class TargetSpec:
     ivshmem_size_mb: int             # 32
     pci_addrs: Dict[str, str] = field(default_factory=dict)
     use_kvm: bool = False            # x86 guests: KVM when /dev/kvm is usable, else TCG
+    icount_shift: Optional[str] = None  # TCG: "0" = the guest's clock counts 1 ns an instruction while busy
     hmi_ro: str = "/opt/hmi/ID5/data/ro"   # iDrive's read-only folder (its Plugins: the installer's probe)
     panel: Tuple[int, int] = (1440, 540)   # the car screen, pixels
     # /opt on the disk: folders and links that must exist, what --minimal-opt keeps,

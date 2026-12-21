@@ -92,7 +92,7 @@ if test "$MODE" = "provision"; then
     umask 022
     start_usb prov || { echo "@@NBT-SIM-PROVISION-FAIL@@"; exit 1; }
     echo "[prov] starting devb-umass"
-    devb-umass disk name=sda cam pnp blk cache=4m,auto=partition qnx6 sync=optional &
+    devb-umass disk name=sda cam pnp blk cache=64m,auto=partition qnx6 sync=optional &
 
     i=0
     while test "$i" -lt 20; do
@@ -172,7 +172,7 @@ echo "[boot] network up: en0 + /net/$HOST"
 
 # 3. Start stock USB EHCI + devb-umass and mount real qnx6 partitions
 if start_usb boot; then
-    devb-umass disk name=sda cam pnp blk cache=4m,auto=partition qnx6 sync=optional &
+    devb-umass disk name=sda cam pnp blk cache=64m,auto=partition qnx6 sync=optional &
     waitfor /dev/sda0t179 10
     waitfor /dev/sda0t178 10
 fi

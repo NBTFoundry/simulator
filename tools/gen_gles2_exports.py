@@ -21,7 +21,10 @@ HOOKED = {
     "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glEnable", "glDisable", "glBlendFunc",
     "glBlendFuncSeparate", "glUniform1f", "glUniform1i", "glUniform2f", "glUniform3f", "glUniform4f",
     "glUniform1fv", "glUniform2fv", "glUniform3fv", "glUniform4fv", "glUniformMatrix4fv",
+    "glGetError",  # guest/common/libglesv2.c
 }
+# Calls that wait for the host's answer: counted for the draw log.
+WAITS = ("glGet", "glGen", "glIs", "glCheck", "glCreate", "glReadPixels")
 
 
 def main() -> int:
@@ -40,9 +43,21 @@ def main() -> int:
         "",
     ]
 
+    waits = [c.name for c in commands if c.name.startswith(WAITS)]
+    lines.append(f"#define ST_WAITS {len(waits)}")
+    lines.append("static const char *const st_wait_name[ST_WAITS] = {")
+    lines.extend(f'  "{name}",' for name in waits)
+    lines.append("};")
+    lines.append("static unsigned st_wait_count[ST_WAITS];")
+    lines.append("")
+
     for cmd in commands:
         if cmd.name in BY_HAND:
             continue
+        if cmd.name in waits:
+            note = f"  st_wait_count[{waits.index(cmd.name)}]++;"
+        else:
+            note = None
         target = f"nbtgl_special_{cmd.name}" if cmd.name in SPECIAL else f"enc_{cmd.name}"
         call = f"{target}({cmd.args()})"
         body = f"  return {call};" if cmd.ret != "void" else f"  {call};"
@@ -50,6 +65,8 @@ def main() -> int:
             lines.append(f"static {cmd.ret} sim_raw_{cmd.name}({cmd.decl()}) {{")
         else:
             lines.append(f"GL_APICALL {cmd.ret} GL_APIENTRY {cmd.name}({cmd.decl()}) {{")
+        if note:
+            lines.append(note)
         lines.append(body)
         lines.append("}")
         lines.append("")

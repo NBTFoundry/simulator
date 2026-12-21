@@ -14,9 +14,12 @@ EVO_TARGET = TargetSpec(
     hostname="hu-omap",
     qemu_bin="qemu-system-arm",
     qemu_machine="virt,highmem=off",
-    qemu_cpu="cortex-a15",
+    # cntfrq: the QNX startup counts a 12 MHz timer; QEMU's default 62.5 MHz made
+    # the guest's clock run 5.2 times too fast (a `sleep 10` took 1.9 s).
+    qemu_cpu="cortex-a15,cntfrq=12000000",
     ram_mb=1536,
     smp=1,
+    icount_shift="0",
     uses_uboot=True,
     hmi_root="/opt/hmi/ID5/data/ro",
     hmi_partition="/net/hu-omap/fs/sda0",

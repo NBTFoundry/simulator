@@ -293,6 +293,8 @@ static void layer_remove_surface(uint32_t surface_id)
     ilm_flatten();
 }
 
+static void gl_arenas_forget(void);
+
 /* Send synchronous mailbox command to host nbt-sim-gpu. Caller holds g_lock. */
 static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
                         uint32_t arg2, uint32_t arg3,
@@ -306,6 +308,9 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
     }
     if (g_bar2_is_local || g_hdr->host_ready != SIM_GPU_HOST_MAGIC) {
         return 0; /* Degrade gracefully when running without host GPU daemon */
+    }
+    if (op == SIM_GPU_OP_GL_CREATE_CTX || op == SIM_GPU_OP_GL_DESTROY_CTX) {
+        gl_arenas_forget();
     }
     volatile SimGpuMailbox *mb = &g_hdr->mailbox;
     uint32_t next_seq = mb->ack_seq + 1u;
@@ -1008,6 +1013,60 @@ static int handle_win_post(const SimDevPost *req)
     return EOK;
 }
 
+/* The clients' command arenas, kept mapped: mapping 16 MiB for every run
+ * cost more than the run. Forgotten when a GL context comes or goes, so a new
+ * process with an old name is mapped again. */
+#define GL_ARENAS 4
+static struct {
+    char name[SIM_GPU_SHM_MAX];
+    uint8_t *ptr;
+    size_t size;
+} g_gl_arena[GL_ARENAS];
+
+static void gl_arenas_forget(void)
+{
+    for (int i = 0; i < GL_ARENAS; ++i) {
+        if (g_gl_arena[i].ptr) {
+            munmap(g_gl_arena[i].ptr, g_gl_arena[i].size);
+        }
+        g_gl_arena[i].ptr = NULL;
+        g_gl_arena[i].name[0] = '\0';
+    }
+}
+
+static int gl_arena_get(const char *name, uint8_t **out_ptr)
+{
+    int free_slot = -1;
+    for (int i = 0; i < GL_ARENAS; ++i) {
+        if (g_gl_arena[i].ptr && !strncmp(g_gl_arena[i].name, name, SIM_GPU_SHM_MAX)) {
+            *out_ptr = g_gl_arena[i].ptr;
+            return 0;
+        }
+        if (!g_gl_arena[i].ptr && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    size_t sz = 0;
+    uint8_t *p = NULL;
+    int rc = open_guest_shm(name, O_RDWR, &sz, &p);
+    if (rc != 0) {
+        return rc;
+    }
+    if (sz < SIM_GPU_GL_ARENA_SIZE) {
+        munmap(p, sz);
+        return -EINVAL;
+    }
+    if (free_slot < 0) {
+        gl_arenas_forget();
+        free_slot = 0;
+    }
+    snprintf(g_gl_arena[free_slot].name, SIM_GPU_SHM_MAX, "%s", name);
+    g_gl_arena[free_slot].ptr = p;
+    g_gl_arena[free_slot].size = sz;
+    *out_ptr = p;
+    return 0;
+}
+
 static int handle_gl_run(SimDevGlRun *req)
 {
     if (req->cmd_bytes > SIM_NBTGL_CMD_SIZE) {
@@ -1018,15 +1077,10 @@ static int handle_gl_run(SimDevGlRun *req)
         req->status = 0;
         return EOK;
     }
-    size_t sz = 0;
     uint8_t *arena_guest = NULL;
-    int rc = open_guest_shm(req->shm_name, O_RDWR, &sz, &arena_guest);
+    int rc = gl_arena_get(req->shm_name, &arena_guest);
     if (rc != 0) {
         return -rc;
-    }
-    if (sz < SIM_GPU_GL_ARENA_SIZE) {
-        munmap(arena_guest, sz);
-        return EINVAL;
     }
 
     uint8_t *arena_bar = gl_arena_ptr();
@@ -1045,7 +1099,6 @@ static int handle_gl_run(SimDevGlRun *req)
         }
         memcpy(arena_guest + SIM_NBTGL_RESULT_OFF, arena_bar + SIM_NBTGL_RESULT_OFF, res_bytes);
     }
-    munmap(arena_guest, sz);
 
     if (req->is_swap && rc == 0 && st == 0) {
         int idx = find_surface_idx(req->surface_id);

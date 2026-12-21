@@ -132,6 +132,29 @@ static void st_draw(GLsizei count)
 }
 
 /* Called for each presented frame (sim_gles_flush_swap). */
+/* The runs: each is one round trip to the host (a call that returns a value,
+ * a full buffer or the end of a frame). */
+static unsigned st_runs;
+static uint64_t st_run_ns, st_run_bytes;
+
+static uint64_t st_run_begin(void)
+{
+    struct timespec ts;
+    if (!st_on()) return 0;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static void st_run_end(uint64_t t0, uint32_t bytes)
+{
+    struct timespec ts;
+    if (!t0) return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    st_run_ns += (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec - t0;
+    st_run_bytes += bytes;
+    st_runs++;
+}
+
 static void st_frame(void)
 {
     char path[64];
@@ -146,7 +169,13 @@ static void st_frame(void)
     snprintf(path, sizeof path, "/tmp/sim-gl.%d.log", (int)getpid());
     f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "frames %u\n", st_frames);
+    fprintf(f, "frames %u, %u runs, %u ms in runs, %u KiB of commands\n", st_frames, st_runs,
+            (unsigned)(st_run_ns / 1000000u), (unsigned)(st_run_bytes / 1024u));
+    fprintf(f, "waits:");
+    for (i = 0; i < ST_WAITS; i++) {
+        if (st_wait_count[i]) fprintf(f, " %s %u", st_wait_name[i], st_wait_count[i]);
+    }
+    fprintf(f, "\n");
     for (i = 0; i < st_nprog; i++) {
         struct st_program *p = &st_prog[i];
         const struct st_texture *t = st_texture(p->texture, 0);

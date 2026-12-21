@@ -78,17 +78,21 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
 client, makes its window on surface 256, gets a GLES 2 context and starts its render device,
 becomes a client of the MOST service (`sim-most`), reads the car's coding (`sim-coding`),
-gets the car's power mode from it, reads the car's coding (`sim-coding`), starts its
+gets the car's power mode from it, starts its
 applications, stays in its main loop and draws its ID6 main menu (Media/Radio, ConnectedDrive,
 My Vehicle, with their texts in the coded language) with shaders the simulator makes from the
 unit's shader binaries, and follows the controller (`sim-most ctl turn 1`, `push`, `key back`).
 With NBT Manager installed it loads the manager's plugin and, through `sim-hmi`, its capture shim
-(the environment file the set-up names in `starter.cfg`). Colours and effects are approximate (glows, highlights).
+(the environment file the set-up names in `starter.cfg`), lists "App Manager" in Media/Radio and
+opens the manager from there: the manager shows over iDrive, takes the controller through the
+shim and gives the list back on BACK (`tests/verify_manager.py`, the pre-release gate).
+Colours and effects are approximate (glows, highlights).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
   --opt ~/src/reverse/opt --etc ~/src/reverse/etc --qnx-env ~/src/tools/qnx-6.5sp1-tools
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 5 min
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py    # a release in iDrive
 ./bin/nbt-sim ssh "(exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi) &"   # by hand; it stays
 ./bin/nbt-sim ssh "cat /tmp/hmi-trace.log"                            # what iDrive said
 ```
@@ -117,6 +121,8 @@ and keeps the 1.1 GB disk.
   report (registers, code addresses on the stack) and how it ended.
   `NBT_SIM_HMI_TRACE_MASK=0xff` turns every trace level on; `NBT_SIM_HMI_TRACE_STACK=<text>`
   adds the code addresses on the stack after each trace line holding the text (who wrote it).
+  `/tmp/hmi-context` holds only the last "GraphicalContext: StateID=…, FocusIndex=…" line: where
+  iDrive's focus is.
 - All of it sits in `/proc/boot/hmi`, off the loader's path, and `sim-hmi` puts that folder first
   for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
   `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
@@ -157,6 +163,21 @@ and keeps the 1.1 GB disk.
   a program writes `/tmp/sim-gl.<pid>.log` as it presents frames (once a second at most): per
   GL program its draw calls and vertices, the blend state, the texture of unit 0 with format
   and size, and the last values of its uniforms. For "is it drawn at all, in which colour".
+  Its first lines count the round trips to the host (time, command bytes) and the calls that
+  wait for an answer, by name: what makes a program slow here.
+- **Speed**: the unit's software times things (the manager gives iDrive 3 s for a focus
+  event), so the emulated unit must keep time and not be needlessly slow.
+  - The timer runs at 12 MHz as the QNX startup counts it (`-cpu cortex-a15,cntfrq=12000000`);
+    QEMU's 62.5 MHz made the guest's clock 5.2 times too fast.
+  - `-icount shift=0,sleep=on`: while busy, the guest's clock follows the instructions it runs,
+    so a slow emulated CPU does not look slow to time-outs; idle, it follows the host's
+    (`NBT_SIM_ICOUNT=off`: always the host's; `NBT_SIM_ICOUNT=<shift>` another rate).
+  - `devb-umass` caches 64 MB (was 4 MB): the manager's release check read the USB disk anew
+    each time (9 s; 0.4 s on the unit).
+  - iDrive asks for the GL error after nearly every call, about 800 round trips a frame: `sim-hmi`
+    sets `NBT_SIM_GL_ERRORS=0` and `glGetError` answers "no error" in the guest (`=1`: ask the
+    host). `sim-screen` keeps each client's command arena mapped instead of mapping 16 MB a call.
+    iDrive draws about 45 frames a second while a list moves (was 0.4).
 - **Coding** (`guest/evo/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
   the car's coding from the shared memory object `/sysetpage` at its start; without it there
   is no main menu. `sim-coding make` writes the page at boot. The repository holds only the
@@ -222,6 +243,11 @@ NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 
 # Phase 2B gate (the unit's iDrive; needs the full image above)
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
+
+# Before a manager release: the release in iDrive, opened from its menu with the controller
+# (full image; NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr;
+# a build from manager main: NBT_SIM_EVO_RELEASE=../manager/build/kit-release/manager.nbtr)
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
 
 # Original NBT gates (11/11, 65 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
 # else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr

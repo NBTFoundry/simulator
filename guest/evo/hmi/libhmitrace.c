@@ -13,6 +13,8 @@
  *                        the stack (iDrive is linked at fixed addresses)
  *   exit ...             how the process ended
  *
+ * /tmp/hmi-context holds only iDrive's last "GraphicalContext: StateID=..., FocusIndex=...,
+ * ListIndex=..." line: where its focus is, for a test that moves it.
  * NBT_SIM_HMI_TRACE_MASK=<bits> turns trace levels on for every scope (0xff: all;
  * 4 is the level OTF_trace() writes, 16 errors, 32 warnings).
  * NBT_SIM_HMI_TRACE_STACK=<text> adds, after each trace line that holds the text,
@@ -38,6 +40,8 @@
 #include <unistd.h>
 
 #define TRACE_FILE "/tmp/hmi-trace.log"
+#define CONTEXT_FILE "/tmp/hmi-context"
+#define CONTEXT_TEXT "GraphicalContext: StateID="
 #define NEXT(name) dlsym(RTLD_NEXT, name)
 #define RA __builtin_return_address(0)
 #define SYS_LINES_MAX 4000u
@@ -169,6 +173,29 @@ static void stack_lines(const char *tag, const uint32_t *from)
     }
 }
 
+/* The last graphical context, alone in its file (rewritten in place). */
+static void context(const char *text, size_t n)
+{
+    static int fd = -2;
+    const char *at = strstr(text, CONTEXT_TEXT);
+    if (!at) {
+        return;
+    }
+    if (fd == -2) {
+        int (*ropen)(const char *, int, ...) = NEXT("open");
+        fd = ropen(CONTEXT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    }
+    if (fd >= 0) {
+        char t[128];
+        int len = snprintf(t, sizeof(t), "%.*s\n", (int)(n - (size_t)(at - text)), at);
+        if (len > (int)sizeof(t) - 1) {
+            len = (int)sizeof(t) - 1;
+        }
+        (void)ftruncate(fd, 0);
+        (void)pwrite(fd, t, (size_t)len, 0);
+    }
+}
+
 static void trace_line(const void *scope, char level, const char *text)
 {
     static const char *match = (const char *)-1;
@@ -177,6 +204,9 @@ static void trace_line(const void *scope, char level, const char *text)
         --n;
     }
     line("%c [%s] %.*s", level, scope_name(scope), (int)(n > 360 ? 360 : n), text ? text : "");
+    if (text) {
+        context(text, n);
+    }
     if (match == (const char *)-1) {
         match = getenv("NBT_SIM_HMI_TRACE_STACK");
     }
