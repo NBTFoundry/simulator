@@ -9,9 +9,12 @@
 [linker="(40;1;)qcc -bootstrap -nostdlib -Wl,--no-keep-memory -Vgcc_ntoarmv7%(m!=3,%(m!=6,%(e==0, -EL%)%(e==1, -EB%)%)%)%(h!=0, -Wl,-Ttext -Wl,0x%t%)%(d!=0, -Wl,-Tdata -Wl,0x%d%) -o%o %i %[M -L%^i -Wl,-uinit_%n -lmod_%n%] @WORK@/libstartup.a -L${QNX_TARGET}/armle-v7/lib -L${QNX_TARGET}/armle-v7/usr/lib -llzo -lucl -ldrvr"]
 [linker="(40;2;)cp %i %o"]
 [image=0x40200000]
+# procnto -mL: a program is in memory whole when it starts. Read from the disk a page at a
+# time on first use, iDrive with a coded car stopped the guest for good in most runs: the
+# pager waited for the disk driver and the disk driver for a page.
 [virtual=armle-v7,raw] .bootstrap = {
     startup-virt -v -S
-    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp
+    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp -mL
 }
 [+script] .script = {
     procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2

@@ -77,10 +77,10 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 `HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it reads
 the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
 client, makes its window on surface 256, gets a GLES 2 context and starts its render device,
-becomes a client of the MOST service (`sim-most`), starts its applications, stays in its main
-loop and draws its screen (status bar, background, list panel) with shaders the simulator makes
-from the unit's shader binaries. Colours and effects are approximate, and its menus are empty
-(the next piece: the coding and state data it starts from).
+becomes a client of the MOST service (`sim-most`), reads the car's coding (`sim-coding`),
+starts its applications, stays in its main loop and draws its ID6 main menu (Media, Connected,
+My Vehicle) with shaders the simulator makes from the unit's shader binaries. Colours and
+effects are approximate (glows, highlights), and the tiles have no text yet.
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
@@ -137,12 +137,25 @@ and keeps the 1.1 GB disk.
   `glLinkProgram` gives the host GLSL: a replacement written for that binary if one exists
   (`<hash>.glsl` in `$NBT_SIM_SHADER_DIR`, default `/tmp/shaders`, then `/proc/boot/hmi/shaders`),
   else a shader made from the interface alone (position through the matrices it names, its
-  first texture, what it calls colour and opacity). The machine code is never read.
+  first texture, what it calls colour and opacity; a shape with neither picture nor colour
+  known is not drawn). The machine code is never read.
   `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
   `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
   the binaries of a dump by hash and prints their interfaces.
+- **Coding** (`guest/evo/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
+  the car's coding from the shared memory object `/sysetpage` at its start; without it there
+  is no main menu. `sim-coding make` writes the page at boot. The repository holds only the
+  chosen values by name (`coding.conf`: a G30 with the 1440x540 touch screen, iDrive 6, BMW
+  Apps coded); each function's block, byte and mask and the blocks' base content are read
+  from the unit's own `libhmicoding.so` when it runs. To try another car:
+  `sim-coding set HMI_BRAND=mini REMOTE_HMI=nicht_aktiv`, then start iDrive;
+  `sim-coding show [text]` the page's values, `list [text]` the 1364 functions,
+  `values NAME` what a function can be.
 - When iDrive ends, the standby picture takes surface 256 back.
 - iDrive takes about 100 s to reach its first trace line under emulation.
+- The Evo kernel runs with `-mL` (a program is in memory whole when it starts): paged in
+  from the USB disk on first use, a coded iDrive stopped the guest for good in most runs
+  (the pager waiting for the disk driver, the disk driver for a page).
 
 ## Original NBT target
 

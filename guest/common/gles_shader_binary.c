@@ -12,7 +12,9 @@
  *      $NBT_SIM_SHADER_DIR (default /tmp/shaders), then /proc/boot/hmi/shaders,
  *      file <hash>.glsl, <hash> = 16 hex digits, FNV-1a 64 of the binary;
  *   2. else a shader made from the interface alone: position through the matrices it
- *      names, texture by its first sampler and coordinate, colour by what it calls colour.
+ *      names, texture by its first sampler and coordinate, colour by what it calls colour
+ *      (the unit's materials: CO uniforms, base_co/mixed_co/cm/mc from the vertex stage);
+ *      a shape with neither a picture nor a colour known is not drawn.
  *
  * Nothing of the binary's machine code is read. /tmp/sim-shaders.log lists every program
  * (hashes, where each source came from, compile and link results); with
@@ -313,6 +315,30 @@ static const struct sb_sym *sb_sym_named(const struct sb_shader *sh, unsigned qu
     return NULL;
 }
 
+/*
+ * The unit's materials call a colour CO (uniforms CO, CO_TOP, CO_FLOOR...) and a colour a
+ * vertex stage hands on base_co, mixed_co, cm or mc.
+ */
+static int sb_is_colour3(const struct sb_sym *s)
+{
+    return s->type == SB_VEC3 && !s->array && !sb_has(s, "coord")
+        && (sb_has(s, "co") || !strcmp(s->name, "cm") || !strcmp(s->name, "mc"));
+}
+
+/* The n-th vec3 uniform whose name starts with CO. */
+static const struct sb_sym *sb_co_uniform(const struct sb_shader *sh, int n)
+{
+    int i;
+    for (i = 0; sh && i < sh->nsyms; i++) {
+        const struct sb_sym *s = &sh->syms[i];
+        if (!s->builtin && s->qualifier == SB_UNIFORM && s->type == SB_VEC3 && !s->array
+            && s->name[0] == 'C' && s->name[1] == 'O' && (s->name[2] == 0 || s->name[2] == '_') && n-- == 0) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
 /* What a varying carries, from the attributes: the one of its type with its name, else by kind. */
 static void sb_varying_value(struct sb_text *t, const struct sb_shader *vs, const struct sb_sym *v)
 {
@@ -335,6 +361,15 @@ static void sb_varying_value(struct sb_text *t, const struct sb_shader *vs, cons
     }
     if (!a && v->type == SB_VEC3 && sb_has(v, "norm")) {
         a = sb_pick(vs, SB_ATTRIBUTE, SB_VEC3, "norm");
+    }
+    if (!a && sb_is_colour3(v) && sb_co_uniform(vs, 0)) {
+        /* A colour from this stage's own: the one it has, or from the first to the second
+         * along the vertex colour (a floor and a top colour). */
+        const struct sb_sym *c0 = sb_co_uniform(vs, 0), *c1 = sb_co_uniform(vs, 1);
+        const struct sb_sym *vc = sb_pick(vs, SB_ATTRIBUTE, SB_VEC4, "col");
+        if (c1 && vc) sb_add(t, "  %s = mix(%s, %s, %s.r);\n", v->name, c0->name, c1->name, vc->name);
+        else sb_add(t, "  %s = %s;\n", v->name, c1 ? c1->name : c0->name);
+        return;
     }
     if (a) {
         sb_add(t, "  %s = %s;\n", v->name, a->name);
@@ -412,7 +447,7 @@ static char *sb_fragment_source(const struct sb_shader *fs, const struct sb_shad
 {
     struct sb_text t = { NULL, 0, 0 };
     const struct sb_sym *sampler, *tc = NULL, *c;
-    int i;
+    int i, known = 0;
 
     sb_add(&t, "/* made from the interface of binary %016llx */\n", (unsigned long long)fs->hash);
     sb_add(&t, "precision mediump float;\n");
@@ -440,24 +475,37 @@ static char *sb_fragment_source(const struct sb_shader *fs, const struct sb_shad
         tc = sb_pick(fs, SB_FRAG_IN, SB_VEC2, "tex");
         if (!tc) tc = sb_pick(fs, SB_FRAG_IN, SB_VEC2, "uv");
         if (!tc) tc = sb_pick(fs, SB_FRAG_IN, SB_VEC2, NULL);
-        if (tc) sb_add(&t, "  c = texture2D(%s, %s);\n", sampler->name, tc->name);
+        if (tc) {
+            sb_add(&t, "  c = texture2D(%s, %s);\n", sampler->name, tc->name);
+            known = 1;
+        }
     }
     c = sb_pick(fs, SB_FRAG_IN, SB_VEC4, "col");
     if (!c) c = sb_pick(fs, SB_UNIFORM, SB_VEC4, "col");
     if (c) {
         sb_add(&t, "  c *= %s;\n", c->name);
+        known = 1;
     } else {
-        /* The unit's materials call their colour CO. */
-        c = sb_pick(fs, SB_UNIFORM, SB_VEC3, "col");
-        if (!c) c = sb_sym_named(fs, SB_UNIFORM, "CO");
-        if (c && c->type == SB_VEC3) sb_add(&t, "  c.rgb *= %s;\n", c->name);
-        else if (c && c->type == SB_VEC4) sb_add(&t, "  c *= %s;\n", c->name);
+        /* A colour the vertex stage hands on, else this stage's own. */
+        for (i = 0; i < fs->nsyms && !c; i++) {
+            const struct sb_sym *v = &fs->syms[i];
+            if (v->qualifier == SB_FRAG_IN && !v->builtin && sb_is_colour3(v)) c = v;
+        }
+        if (!c) c = sb_pick(fs, SB_UNIFORM, SB_VEC3, "col");
+        if (!c) c = sb_co_uniform(fs, 0);
+        if (c) {
+            sb_add(&t, "  c.rgb *= %s;\n", c->name);
+            known = 1;
+        }
     }
     c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "bright");
+    if (!c) c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "intensity");
     if (c) sb_add(&t, "  c.rgb *= %s;\n", c->name);
     c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "alpha");
     if (!c) c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "opacity");
     if (c) sb_add(&t, "  c.a *= %s;\n", c->name);
+    /* Neither a picture nor a colour is known: nothing, not a white shape. */
+    if (!known) sb_add(&t, "  c = vec4(0.0);\n");
     sb_add(&t, "  gl_FragColor = c;\n}\n");
     return t.s;
 }

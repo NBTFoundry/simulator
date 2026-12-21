@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 # NBT Evo only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
 # QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
-# MOST service's stand-in (sim-most).
+# MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf).
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
 [type=link] /bin/ilm-smoke=/proc/boot/ilm-smoke
 [type=link] /bin/sim-most=/proc/boot/sim-most
+[type=link] /bin/sim-coding=/proc/boot/sim-coding
 # On the unit's own path too: its DSI class library (the manager's way to the MOST
 # service) needs it.
 [type=link] /usr/lib/libbacktrace.so.1=/proc/boot/hmi/libbacktrace.so.1
@@ -32,8 +33,10 @@ pci-virt=@WORK@/pci-virt
 sim-lmc=@WORK@/sim-lmc
 ilm-smoke=@WORK@/ilm-smoke
 sim-most=@WORK@/sim-most
+sim-coding=@WORK@/sim-coding
 gl-smoke=@WORK@/gl-smoke
 sim-hmi=@WORK@/scripts/sim-hmi
+coding.conf=@GUEST@/coding.conf
 libscreen.so.1=@WORK@/libscreen.so.1
 libEGL.so.1=@WORK@/libEGL.so.1
 libGLESv2.so.1=@WORK@/libGLESv2.so.1

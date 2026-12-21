@@ -169,6 +169,7 @@ def build_ifs(
 
         rendered = (
             tmpl.replace("@WORK@", work)
+            .replace("@GUEST@", os.path.join(REPO_ROOT, "guest", target.id))
             .replace("@HOSTNAME@", target.hostname)
             .replace("@AUTOSTART_SSH@", "1" if autostart_ssh else "0")
             .replace("@BOOT_MODE@", boot_mode)

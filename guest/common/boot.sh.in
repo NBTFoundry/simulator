@@ -223,6 +223,12 @@ if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
     sim-most >/tmp/sim-most.log 2>&1 &
     echo "[boot] started sim-most (MOSTSubSystem.DSYSMOSTServer)"
 fi
+# The car's coding, read by iDrive at its start (NBT Evo; the positions and the content
+# for a car with nothing chosen come from iDrive's own library, so only where /opt holds it).
+if test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then
+    sim-coding make >/tmp/sim-coding.log 2>&1
+    echo "[boot] coding: $(cat /tmp/sim-coding.log)"
+fi
 starter-sim &
 waitfor /dev/starter/start 5
 echo "[boot] starter-sim ready (/dev/starter/start)"

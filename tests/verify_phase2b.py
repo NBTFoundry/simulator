@@ -46,6 +46,11 @@ def main() -> int:
             print("SKIPPED: this image has no iDrive or no unit /etc (see this file's header)")
             return 0
 
+        # The coding, before iDrive reads it: the page made at boot, and a change and back.
+        coding = ssh_ok(sup, "cat /tmp/sim-coding.log; sim-coding show HMI_ID_VERSION; sim-coding show CID_DISPLAY_RES; "
+                             "sim-coding set HMI_BRAND=mini; sim-coding show HMI_BRAND; sim-coding set HMI_BRAND=bmw; "
+                             "sim-coding show HMI_BRAND; sim-coding set HMI_BRAND=none; echo set-rc=$?", timeout=120.0)
+
         print("\n=== Gate 1: the unit's iDrive loads and starts ===", flush=True)
         standby = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_standby.png")).get("center")
         # `exec` moves the subshell's own files: one that keeps the session's pipes (a
@@ -148,8 +153,43 @@ def main() -> int:
         generic = sum(line.count("(interface)") for line in programs)
         print(f"  {generic} of {2 * len(programs)} shader stages are made from the binary's interface alone: "
               "shapes and textures are right, colours and effects approximate", flush=True)
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client and draws its screen)", flush=True)
+
+        print("\n=== Gate 6: the car's coding (sim-coding) ===", flush=True)
+        check("/sysetpage written" in coding and "HMI_ID_VERSION = 3 id6_light" in coding
+              and "CID_DISPLAY_RES = 3 1440_540" in coding,
+              f"the page is made at boot from iDrive's own library and coding.conf: {coding.strip().splitlines()[:1]}")
+        check("HMI_BRAND = 2 mini" in coding and "HMI_BRAND = 0 bmw" in coding and "set-rc=1" in coding,
+              "sim-coding set changes a function by its value's name and refuses an unknown value")
+        check("shm_open /sysetpage:" not in trace and "Unable to access syset page" not in trace,
+              "iDrive opened the page")
+        refused = [text for text in ("no state defined for current HMI_ID_VERSION", "Unsupported display resolution coded",
+                                     "No master language set in coding", "Unknown PRODUKTLINIE coding",
+                                     "Unknown BORDNET coding", "No main menu defined for your coding")
+                   if text in trace]
+        check(not refused, f"iDrive takes its main menu, screen size, language and car line from the coding: {refused}")
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, and draws its main menu)", flush=True)
         return 0
+    except Exception:
+        # What the guest printed and what the panel shows, for a run that stopped answering.
+        try:
+            # Where the processor is (three samples), and whether the console still answers.
+            with sup.qmp() as q:
+                for _ in range(3):
+                    regs = q.hmp("info registers")
+                    print("  cpu: " + " ".join(regs.split()[:40]), flush=True)
+                    time.sleep(1.0)
+                # The disk is a USB one: the controller's registers and the interrupt controller.
+                for line in ("xp /8wx 0x10008020", "info pic", "info usb"):
+                    print(f"  {line}: " + " | ".join(q.hmp(line).splitlines()[:60]), flush=True)
+            sup.send_serial("pidin -F '%a %b %N %p %J %B'")
+            time.sleep(20.0)
+            with open(os.path.join(shot_dir, "phase2b_serial.log"), "w", encoding="utf-8") as fh:
+                fh.write(sup.read_serial_log())
+            sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_failed.png"))
+            print(f"the guest's serial log and the panel are in {shot_dir}", flush=True)
+        except Exception as exc:
+            print(f"(no serial log or picture: {exc})", flush=True)
+        raise
     finally:
         sup.stop()
 

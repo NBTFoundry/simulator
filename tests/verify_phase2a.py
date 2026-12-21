@@ -246,7 +246,13 @@ def main() -> int:
                 print(f"DEBUG mgr diagnostics:\n{mgr_log}", flush=True)
             check(mgr_shown, f"Real Manager surface 1290(0x50a) on HMI layer -> {mgr_lay.strip()!r}")
 
-            time.sleep(1.5)  # allow LVGL initial frame & animation to settle
+            # No capture shim in iDrive here: the Manager says so in a notice once it is shown. Wait for
+            # it, so the picture below is the settled one and the controller checks start from the notice.
+            for _ in range(40):
+                if "capture: controller keys" in ssh_rc(sup, "cat /var/opt/nbt-manager/manager/debug.log")[1]:
+                    break
+                time.sleep(0.5)
+            time.sleep(1.5)  # allow LVGL frame & animation to settle
             mgr_png = os.path.join(shot_dir, "phase2a_manager.png")
             mgr_shot = sup.gpu.screenshot(mgr_png)
             mgr_bytes = open(mgr_png, "rb").read()
@@ -262,18 +268,48 @@ def main() -> int:
                 print(f"DEBUG most diagnostics:\n{diag}", flush=True)
             check('"NBTMGR_INPUT"' in most and "E503" in most,
                   f"Manager is a client of sim-most and controls the controller's FBlock: {most.strip().splitlines()[1:4]}")
-            # The first report gives the knob's position, each later one a step.
-            ssh_ok(sup, "sim-most ctl turn 1 && sim-most ctl turn 1 && sim-most ctl turn 1")
-            time.sleep(1.5)
-            turned_png = os.path.join(shot_dir, "phase2a_manager_turned.png")
-            sup.gpu.screenshot(turned_png)
-            turned_bytes = open(turned_png, "rb").read()
-            check(turned_bytes != mgr_bytes, "the Manager's screen answers the knob (sim-most ctl turn)")
+            def settled(name: str, before: bytes | None = None) -> bytes:
+                """The panel once two pictures in a row are equal (and differ from `before`), 10 s at most."""
+                path = os.path.join(shot_dir, name)
+                now = b""
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    sup.gpu.screenshot(path)
+                    last, now = now, open(path, "rb").read()
+                    if now == last and now != before:
+                        break
+                return now
+
+            def knob_diag() -> None:
+                diag = ssh_rc(sup, "sim-most ctl status; cat /tmp/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1]
+                print(f"DEBUG knob diagnostics:\n{diag}", flush=True)
+
+            def gui_inputs(kind: str) -> int:
+                log = ssh_rc(sup, "cat /var/opt/nbt-manager/manager/debug.log")[1]
+                return sum(1 for line in log.splitlines() if line.rstrip().endswith(f"input {kind}"))
+
+            # A press closes the notice: the picture changes. The list behind it has one row, so the
+            # turns are read in the Manager's log. The first turn report gives the knob's position,
+            # each later one a step.
+            base = settled("phase2a_manager_notice.png")
             ssh_ok(sup, "sim-most ctl push")
-            time.sleep(1.5)
-            pushed_png = os.path.join(shot_dir, "phase2a_manager_pushed.png")
-            sup.gpu.screenshot(pushed_png)
-            check(open(pushed_png, "rb").read() != turned_bytes, "and its press (sim-most ctl push)")
+            closed = settled("phase2a_manager_pushed.png", base)
+            if closed == base:
+                knob_diag()
+            check(closed != base and gui_inputs("select") >= 1,
+                  "the Manager's screen answers the controller's press (sim-most ctl push)")
+            downs = gui_inputs("down")
+            ssh_ok(sup, "sim-most ctl turn 1 && sim-most ctl turn 1 && sim-most ctl turn 1")
+            steps = 0
+            for _ in range(20):
+                steps = gui_inputs("down") - downs
+                if steps >= 2:
+                    break
+                time.sleep(0.5)
+            if steps < 2:
+                knob_diag()
+            check(steps >= 2, f"and reads its turns as steps down: {steps} (sim-most ctl turn)")
 
             # Send real iDrive aside signal so Manager restores standby 256 and exits cleanly.
             ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",
