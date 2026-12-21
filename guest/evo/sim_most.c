@@ -515,7 +515,7 @@ static int car_wanted(const struct car_value *v, const struct most_msg *m) {
  * A command to an FBlock the car holds values of: a Get gives the value, a notification
  * request (function 001, Set: what to do, the device, the functions; 0 = all of them,
  * 1 = these) gives each one asked for, as the FBlock would. A Set of another function
- * is kept as its value (and reported when it is a SetGet). Anything else the node takes and leaves unanswered.
+ * is kept as its value, and reported when the car had it or it is a SetGet. Anything else the node takes and leaves unanswered.
  */
 static int car_command(dsi_server *s, const struct client *from, const struct most_msg *m) {
     char text[160];
@@ -536,7 +536,11 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
     S.routed++;
     if (set) {
         struct car_value *v = NULL;
-        if (car_store(m->fblock, m->inst, m->fn, m->data, m->len, &v) >= 0 && m->op == 2) car_report(s, v);
+        int known = 0;
+        for (i = 0; i < S.nvalues; i++)
+            if (S.values[i].fblock == m->fblock && S.values[i].inst == m->inst && S.values[i].fn == m->fn) known = 1;
+        /* A value the car has reports its change; one a client alone names is only kept. */
+        if (car_store(m->fblock, m->inst, m->fn, m->data, m->len, &v) >= 0 && (known || m->op == 2)) car_report(s, v);
         return 1;
     }
     for (i = 0; i < S.nvalues; i++)
@@ -981,7 +985,11 @@ int main(int argc, char **argv) {
         static const uint8_t kFullOn[] = { 0x63 };
         static const uint8_t kRest[7] = { 0, 0, 0, 0, 0, 0, 0 };
         static const uint8_t kKnob[8] = { 0, 0, 100, 0, 0, 0, 0, 0 };
+        static const uint8_t kMonitorOn[] = { 0x01 };
         car_store(0xd1, 0x02, 0x434, kFullOn, sizeof kFullOn, NULL);
+        /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
+         * is and a key only asks for the display. */
+        car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
         /* The controller at rest: its knob (C46) and its keys (C47). */
         car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
         car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);

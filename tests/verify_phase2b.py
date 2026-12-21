@@ -85,6 +85,14 @@ def main() -> int:
                     print(f"  (no answer yet: {type(exc).__name__})", flush=True)
         running = "rc=" not in log
         drawn = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_drawn.png"))
+        # The controller: two turns to the right and a press open a menu of the main menu.
+        menu_before = open(os.path.join(shot_dir, "phase2b_drawn.png"), "rb").read()
+        for step in ("turn 1", "turn 1", "push"):
+            ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
+            time.sleep(8.0)
+        time.sleep(10.0)
+        sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_menu.png"))
+        menu_after = open(os.path.join(shot_dir, "phase2b_menu.png"), "rb").read()
         shaders = ssh_ok(sup, "cat /tmp/sim-shaders.log", timeout=120.0)
         gl_stats = ssh_rc(sup, "cat /tmp/sim-gl.*.log", timeout=120.0)[1]
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
@@ -182,7 +190,18 @@ def main() -> int:
         glyphs = int(text_drawn.group(2)) // 6 if text_drawn else 0
         check(bool(text_program) and glyphs >= 30,
               f"it draws its texts with the text shader written for it: {glyphs} glyphs (NBT_SIM_GL_STATS)")
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, and draws its main menu with its texts)", flush=True)
+
+        print("\n=== Gate 8: the display and the controller ===", flush=True)
+        check("value D1.02 fn 432: 01" in most_values and "hideBlackscreen" in trace and "m_bDisplayEnabled=1" in trace,
+              "the car node reports its display (D1.02 UserMonitorControl) and iDrive enables its picture")
+        events = [line for line in trace.splitlines() if "[CCS]35 Sending CHmiControllerEvent" in line]
+        check("MsgTooShort" not in trace and len(events) >= 3,
+              f"iDrive decodes the controller's reports (E5.03) into events: {len(events)}")
+        states = re.findall(r"GraphicalContext: StateID=(\d+)", trace)
+        check(bool(states) and states[-1] != "3" and menu_after != menu_before,
+              f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts and "
+              "follows the controller)", flush=True)
         return 0
     except Exception:
         # What the guest printed and what the panel shows, for a run that stopped answering.

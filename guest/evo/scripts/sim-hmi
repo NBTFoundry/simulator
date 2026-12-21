@@ -17,6 +17,35 @@ if test "${NBT_SIM_HMI_TRACE:-1}" != 0; then
     rm -f /tmp/hmi-trace.log
     export LD_PRELOAD=/proc/boot/hmi/libhmitrace.so
 fi
+# What an installed NBT Manager adds to iDrive's start: starter.cfg names an environment
+# file for HmiMain3D (<EnvFile>), the starter reads NAME=VALUE lines from it. Its
+# LD_PRELOAD repeats the unit's three wrappers, left out here, and adds the capture shim.
+envfile=
+while read -r line; do
+    case "$line" in
+    *"<EnvFile>"*"</EnvFile>"*) envfile=${line#*<EnvFile>}; envfile=${envfile%%</EnvFile>*} ;;
+    esac
+done < /opt/sys/etc/starter.cfg
+if test -n "$envfile" -a -r "$envfile"; then
+    while IFS= read -r line; do
+        name=${line%%=*}
+        value=${line#*=}
+        case "$line" in
+        LD_PRELOAD=*)
+            rest=$value:
+            while test -n "$rest"; do
+                one=${rest%%:*}
+                rest=${rest#*:}
+                case "$one" in
+                ""|libEGL_X.gpp.so|libGLESv2_X_FORWARD.gpp.so|libKD_X.gpp.so) ;;
+                *) LD_PRELOAD=${LD_PRELOAD:+$LD_PRELOAD:}$one; export LD_PRELOAD ;;
+                esac
+            done ;;
+        [A-Za-z_]*=*) export "$name=$value" ;;
+        esac
+    done < "$envfile"
+    echo "sim-hmi: $envfile: LD_PRELOAD=$LD_PRELOAD"
+fi
 exec ./HmiMain3D -c=DSI,MOSTSubSystem -ro=/opt/hmi/data/ro/ -rw=/var/opt/hmi/data/rw/ \
     -sp=/var/opt/hmi/data/rw/ -vp=/opt/hmi/data/ro/ -cp=/opt/hmi/data/ro/ \
     -iba1=/mnt/data/iba/swe1/ -iba2=/mnt/data/iba/anim-all/swe2/ -h=10000 -z=4 "$@"

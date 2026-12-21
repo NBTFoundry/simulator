@@ -81,7 +81,9 @@ becomes a client of the MOST service (`sim-most`), reads the car's coding (`sim-
 gets the car's power mode from it, reads the car's coding (`sim-coding`), starts its
 applications, stays in its main loop and draws its ID6 main menu (Media/Radio, ConnectedDrive,
 My Vehicle, with their texts in the coded language) with shaders the simulator makes from the
-unit's shader binaries. Colours and effects are approximate (glows, highlights).
+unit's shader binaries, and follows the controller (`sim-most ctl turn 1`, `push`, `key back`).
+With NBT Manager installed it loads the manager's plugin and, through `sim-hmi`, its capture shim
+(the environment file the set-up names in `starter.cfg`). Colours and effects are approximate (glows, highlights).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
@@ -133,7 +135,9 @@ and keeps the 1.1 GB disk.
   `ctl set <fblock> <inst> <function> [<bytes>...]` changes one and reports it. At start it
   holds the power mode "full on" (`D1.02` function `434` = `63`): iDrive restores its settings
   only once the car is on, its language among them, and draws no text before
-  (`sim-most ctl set d1 02 434 0`: off). The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
+  (`sim-most ctl set d1 02 434 0`: off). It also reports the display as there (`D1.02`
+  function `432` = `01`): without it iDrive leaves its picture as it is and a key only asks
+  for the display. The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
