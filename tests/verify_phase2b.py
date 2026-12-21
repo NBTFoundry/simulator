@@ -78,6 +78,8 @@ def main() -> int:
                 except Exception as exc:  # the guest is busy loading iDrive
                     print(f"  (no answer yet: {type(exc).__name__})", flush=True)
         running = "rc=" not in log
+        drawn = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_drawn.png"))
+        shaders = ssh_ok(sup, "cat /tmp/sim-shaders.log", timeout=120.0)
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
         most_log = ssh_ok(sup, "cat /tmp/sim-most.log", timeout=120.0)
         trace = ssh_ok(sup, "cat /tmp/hmi-trace.log", timeout=300.0)
@@ -136,12 +138,17 @@ def main() -> int:
         most = ssh_ok(sup, "sim-most ctl status")
         check("client " not in most, "sim-most dropped the client that died")
 
-        # Where it stops today: the unit holds its shaders as binaries for its own GPU, so
-        # its frames are its clear colour. This check turns when the simulator has GLSL for them.
-        check(window_center is not None, f"it presents frames on the panel: centre {window_center}")
-        check("glShaderBinary failed" in trace,
-              "known limit: nothing drawn in them, its shaders are binaries for the unit's GPU")
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs its main loop as a MOST client; empty frames)", flush=True)
+        print("\n=== Gate 5: shaders and picture ===", flush=True)
+        programs = [line for line in shaders.splitlines() if line.startswith("program ")]
+        failed = [line for line in shaders.splitlines() if "does not" in line]
+        check(len(programs) >= 20 and not failed and "glShaderBinary failed" not in trace,
+              f"its binary shaders became GLSL programs that link: {len(programs)}, failures {failed[:2]}")
+        check(drawn.get("center") != drawn.get("corner") and drawn.get("center") != standby,
+              f"iDrive draws on the panel: centre {drawn.get('center')}, corner {drawn.get('corner')}")
+        generic = sum(line.count("(interface)") for line in programs)
+        print(f"  {generic} of {2 * len(programs)} shader stages are made from the binary's interface alone: "
+              "shapes and textures are right, colours and effects approximate", flush=True)
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client and draws its screen)", flush=True)
         return 0
     finally:
         sup.stop()

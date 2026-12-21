@@ -102,7 +102,7 @@ $(BUILD_DIR)/sim-most: guest/evo/sim_most.c | $(BUILD_DIR)
 $(BUILD_DIR)/libscreen.so.1: guest/common/libscreen.c common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libscreen.so.1 -Icommon -o "$@" "$<"'
 
-$(BUILD_DIR)/libGLESv2.so.1: guest/common/libglesv2.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp common/sim_gpu_proto.h | $(BUILD_DIR)
+$(BUILD_DIR)/libGLESv2.so.1: guest/common/libglesv2.c guest/common/gles_shader_binary.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libGLESv2.so.1 -I$(GL_INC_DIR) -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/guest -I$(GL_GEN_DIR) -o "$@" guest/common/libglesv2.c $(SDK_DIR)/guest/gl_stream.c'
 
 $(BUILD_DIR)/libEGL.so.1: guest/common/libegl.c common/sim_gpu_proto.h $(BUILD_DIR)/libscreen.so.1 $(BUILD_DIR)/libGLESv2.so.1 | $(BUILD_DIR)

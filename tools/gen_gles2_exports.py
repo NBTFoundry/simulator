@@ -13,6 +13,10 @@ import os
 import sys
 
 
+# Written by hand in guest/common/gles_shader_binary.c: the unit's binary shaders.
+BY_HAND = {"glShaderBinary", "glAttachShader", "glDetachShader", "glDeleteShader", "glLinkProgram"}
+
+
 def main() -> int:
     if len(sys.argv) != 4:
         sys.exit("Usage: gen_gles2_exports.py <sdk_tools_dir> <gl.xml> <out_c>")
@@ -30,6 +34,8 @@ def main() -> int:
     ]
 
     for cmd in commands:
+        if cmd.name in BY_HAND:
+            continue
         target = f"nbtgl_special_{cmd.name}" if cmd.name in SPECIAL else f"enc_{cmd.name}"
         call = f"{target}({cmd.args()})"
         body = f"  return {call};" if cmd.ret != "void" else f"  {call};"

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * Clean-room GLES 2.0 client library (`libGLESv2.so.1`) forwarding all 142
- * GLES 2.0 commands through NBTFoundry SDK's wire stream to /dev/sim-screen.
+ * Clean-room GLES 2.0 client library (`libGLESv2.so.1`) forwarding the 142
+ * GLES 2.0 commands through NBTFoundry SDK's wire stream to /dev/sim-screen;
+ * binary shaders are turned into GLSL on the way (gles_shader_binary.c).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +15,7 @@
 
 #include "gl_encode.c"
 #include "gles2_exports.c"
+#include "gles_shader_binary.c"
 #include "sim_gpu_proto.h"
 
 typedef int (*sim_gl_run_fn)(void *win_ctx, const char *shm_name, uint32_t cmd_bytes,

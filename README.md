@@ -77,9 +77,10 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 `HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it reads
 the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
 client, makes its window on surface 256, gets a GLES 2 context and starts its render device,
-becomes a client of the MOST service (`sim-most`), starts its applications and stays in its main
-loop. Its frames reach the panel empty: the unit holds its shaders as binaries for its own GPU
-(the next piece).
+becomes a client of the MOST service (`sim-most`), starts its applications, stays in its main
+loop and draws its screen (status bar, background, list panel) with shaders the simulator makes
+from the unit's shader binaries. Colours and effects are approximate, and its menus are empty
+(the next piece: the coding and state data it starts from).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
@@ -130,6 +131,16 @@ and keeps the 1.1 GB disk.
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
+- **Shaders** (`guest/common/gles_shader_binary.c`, in `libGLESv2.so.1`): the unit holds its
+  shaders only as binaries for its own GPU (PowerVR SGX, 1422 of them, no source). A binary
+  names its attributes, uniforms and varyings, so `glShaderBinary` keeps that interface and
+  `glLinkProgram` gives the host GLSL: a replacement written for that binary if one exists
+  (`<hash>.glsl` in `$NBT_SIM_SHADER_DIR`, default `/tmp/shaders`, then `/proc/boot/hmi/shaders`),
+  else a shader made from the interface alone (position through the matrices it names, its
+  first texture, what it calls colour and opacity). The machine code is never read.
+  `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
+  `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
+  the binaries of a dump by hash and prints their interfaces.
 - When iDrive ends, the standby picture takes surface 256 back.
 - iDrive takes about 100 s to reach its first trace line under emulation.
 
