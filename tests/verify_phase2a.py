@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Live end-to-end Phase 2A verification gates for NBTFoundry simulator."""
+"""Live end-to-end Phase 2A verification gates for NBTFoundry simulator.
+
+The manager: NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr
+(tools/manager_gate.py --build-only makes one of a manager checkout).
+"""
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +24,9 @@ from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import run_ssh, wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
-MANAGER_RELEASE = "../manager/build/kit-release/manager.nbtr"
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from simtest import evo_release  # noqa: E402
+
 MANAGER_PUBKEY = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
 
 
@@ -194,9 +200,11 @@ def main() -> int:
             ssh_ok(sup, "/opt/sys/bin/LayerManagerControl set layer 0x80000000 render order 0x100 && /opt/sys/bin/LayerManagerControl set surface 256 visibility 1")
 
             print("\n=== Gate 3: Real ARMv7 NBT Manager LVGL UI on Surface 1290 ===", flush=True)
-            launcher_bytes, compat, rel_sha = extract_release_info(MANAGER_RELEASE)
+            release = evo_release()
+            print(f"  release: {release}", flush=True)
+            launcher_bytes, compat, rel_sha = extract_release_info(release)
             key_bytes = open(MANAGER_PUBKEY, "rb").read()
-            rel_bytes = open(MANAGER_RELEASE, "rb").read()
+            rel_bytes = open(release, "rb").read()
             staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
             ssh_ok(sup, "mount -uw /net/hu-omap/fs/sda0 && echo OK")
             ssh_ok(sup, f"umask 077; mkdir {staging} && cat > {staging}/launcher && chmod 700 {staging}/launcher",
@@ -299,6 +307,30 @@ def main() -> int:
                 knob_diag()
             check(closed != base and gui_inputs("select") >= 1,
                   "the Manager's screen answers the controller's press (sim-most ctl push)")
+
+            def screen_log(change: str) -> bool:
+                """The Manager logged a screen change ("screen apps -> settings-sections"), 10 s at most."""
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if change in ssh_rc(sup, "cat /var/opt/nbt-manager/manager/debug.log")[1]:
+                        return True
+                    time.sleep(0.5)
+                return False
+
+            # The header's gear has the focus once the notice is closed: a press opens
+            # Settings, BACK gives the applications back.
+            ssh_ok(sup, "sim-most ctl push")
+            opened = screen_log("-> settings")
+            settings_shot = settled("phase2a_manager_settings.png", closed)
+            if not opened:
+                knob_diag()
+            check(opened and settings_shot != closed, "a press on the gear opens Settings (screen -> settings)")
+            ssh_ok(sup, "sim-most ctl key back")
+            back = screen_log("screen settings")
+            back_shot = settled("phase2a_manager_back.png", settings_shot)
+            if not back:
+                knob_diag()
+            check(back and back_shot != settings_shot, "and BACK closes it (sim-most ctl key back)")
             downs = gui_inputs("down")
             ssh_ok(sup, "sim-most ctl turn 1 && sim-most ctl turn 1 && sim-most ctl turn 1")
             steps = 0

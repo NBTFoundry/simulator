@@ -68,7 +68,7 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 - **Measured Phase 2A results (`tests/verify_phase2a.py` — 5/5 gates, 23 s)**:
   1. `LayerManagerControl` shadow + standby surface `256` BMP (`3,110,454` bytes) + host PNG valid.
   2. `gl-smoke --show --hold 5`: guest `glReadPixels` (`r=255 g=115 b=13 corner=10,20,51`) matches host compositor PNG bit-for-bit on AMD RadeonSI; clean unbind of `1291` on exit.
-  3. Real unmodified ARMv7 NBT Manager (`dev148` `manager.nbtr`) binds `1290` (`RGBX8888`) and Volume OSD `1292` (`RGBA8888`), accepts real plugin focus signal (`1 show` → `/dev/shmem/nbt-manager-hmi`), displays `1292(0x50c), 1290(0x50a),` with verified non-blank upright LVGL UI, and `2 aside` cleanly restores `256(0x100)`.
+  3. Real unmodified ARMv7 NBT Manager (`NBT_SIM_EVO_RELEASE`, else the newest release in `~/.cache/nbt-sim/releases`) binds `1290`, accepts the plugin's focus signal (`1 show` → `/dev/shmem/nbt-manager-hmi`), shows its LVGL UI, takes the controller from `sim-most` (a press on the gear opens Settings, BACK closes it, turns step down), and `2 aside` restores `256(0x100)`.
   4. Real `slots/0/runner` dynamic linkage passes cleanly with zero missing libraries/symbols (`/opt/hmi/otf/libBMWOTFapi.so.3` present).
   5. QMP snapshots with `nbt-sim-gpu` live: `savevm phase2a-clean` in **89.2 ms**, `loadvm phase2a-clean` in **45.1 ms**, and `gl-smoke` passes again afterward.
 
@@ -251,7 +251,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
 python3 tests/verify_phase1.py
 
-# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 31 checks, 25 s)
+# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 35 checks, 40 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 
 # Phase 2B gate (the unit's iDrive; needs the full image above)

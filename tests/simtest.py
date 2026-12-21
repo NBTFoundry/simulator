@@ -2,8 +2,10 @@
 """Shared by the live gate scripts: checks, SSH commands, a manager release."""
 from __future__ import annotations
 
+import glob
 import hashlib
 import os
+import re
 import secrets
 import struct
 import sys
@@ -98,6 +100,23 @@ def release_info(nbtr_path: str) -> tuple[bytes, dict[str, str], str]:
     if hashlib.sha256(launcher).hexdigest() != fields["launcher_sha256"]:
         raise RuntimeError("Embedded launcher SHA-256 mismatch")
     return launcher, fields, hashlib.sha256(raw).hexdigest()
+
+
+def evo_release() -> str:
+    """NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr."""
+    path = os.environ.get("NBT_SIM_EVO_RELEASE")
+    if path:
+        return path
+
+    def version(p: str) -> tuple[int, ...]:
+        found = re.search(r"nbt-manager-([0-9.]+)\.nbtr$", p)
+        return tuple(int(x) for x in found.group(1).split(".")) if found else ()
+
+    found = [p for p in glob.glob(os.path.expanduser("~/.cache/nbt-sim/releases/nbt-manager-*.nbtr"))
+             if not p.endswith("-x86.nbtr") and version(p)]
+    if not found:
+        raise SystemExit("No Evo release: set NBT_SIM_EVO_RELEASE or put one in ~/.cache/nbt-sim/releases")
+    return max(found, key=version)
 
 
 def bootstrap_manager(

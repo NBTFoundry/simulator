@@ -21,7 +21,6 @@ temporary folder.
 """
 from __future__ import annotations
 
-import glob
 import os
 import re
 import sys
@@ -36,27 +35,11 @@ from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
-from simtest import LAUNCHER, bootstrap_manager, check, release_info, ssh_ok, ssh_rc  # noqa: E402
+from simtest import LAUNCHER, bootstrap_manager, check, evo_release, release_info, ssh_ok, ssh_rc  # noqa: E402
 
 STATE = "/var/opt/nbt-manager/state/manager"
 DEBUG_LOG = "/var/opt/nbt-manager/manager/debug.log"
 CONTEXT = re.compile(r"StateID=(\d+), FocusIndex=(\d+), ListIndex=(\d+)")
-
-
-def evo_release() -> str:
-    path = os.environ.get("NBT_SIM_EVO_RELEASE")
-    if path:
-        return path
-
-    def version(p: str) -> tuple[int, ...]:
-        found = re.search(r"nbt-manager-([0-9.]+)\.nbtr$", p)
-        return tuple(int(x) for x in found.group(1).split(".")) if found else ()
-
-    found = [p for p in glob.glob(os.path.expanduser("~/.cache/nbt-sim/releases/nbt-manager-*.nbtr"))
-             if not p.endswith("-x86.nbtr") and version(p)]
-    if not found:
-        raise SystemExit("No Evo release: set NBT_SIM_EVO_RELEASE or put one in ~/.cache/nbt-sim/releases")
-    return max(found, key=version)
 
 
 def main() -> int:
