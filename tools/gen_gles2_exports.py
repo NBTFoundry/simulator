@@ -15,6 +15,13 @@ import sys
 
 # Written by hand in guest/common/gles_shader_binary.c: the unit's binary shaders.
 BY_HAND = {"glShaderBinary", "glAttachShader", "glDetachShader", "glDeleteShader", "glLinkProgram"}
+# Exported by guest/common/gles_stats.c, which notes the call and goes on to sim_raw_<name> here.
+HOOKED = {
+    "glUseProgram", "glGetUniformLocation", "glDrawArrays", "glDrawElements", "glActiveTexture",
+    "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glEnable", "glDisable", "glBlendFunc",
+    "glBlendFuncSeparate", "glUniform1f", "glUniform1i", "glUniform2f", "glUniform3f", "glUniform4f",
+    "glUniform1fv", "glUniform2fv", "glUniform3fv", "glUniform4fv", "glUniformMatrix4fv",
+}
 
 
 def main() -> int:
@@ -39,7 +46,10 @@ def main() -> int:
         target = f"nbtgl_special_{cmd.name}" if cmd.name in SPECIAL else f"enc_{cmd.name}"
         call = f"{target}({cmd.args()})"
         body = f"  return {call};" if cmd.ret != "void" else f"  {call};"
-        lines.append(f"GL_APICALL {cmd.ret} GL_APIENTRY {cmd.name}({cmd.decl()}) {{")
+        if cmd.name in HOOKED:
+            lines.append(f"static {cmd.ret} sim_raw_{cmd.name}({cmd.decl()}) {{")
+        else:
+            lines.append(f"GL_APICALL {cmd.ret} GL_APIENTRY {cmd.name}({cmd.decl()}) {{")
         lines.append(body)
         lines.append("}")
         lines.append("")

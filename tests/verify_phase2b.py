@@ -15,6 +15,7 @@ temporary folder).
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -56,7 +57,7 @@ def main() -> int:
         # `exec` moves the subshell's own files: one that keeps the session's pipes (a
         # redirection around the commands leaves it copies) holds the SSH command open
         # until iDrive ends.
-        ssh_ok(sup, "rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
+        ssh_ok(sup, "rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; NBT_SIM_GL_STATS=1 sim-hmi; echo rc=$? ) & ); echo STARTED")
         log = most = ""
         window_center = None
         registered_at = None
@@ -85,7 +86,9 @@ def main() -> int:
         running = "rc=" not in log
         drawn = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_drawn.png"))
         shaders = ssh_ok(sup, "cat /tmp/sim-shaders.log", timeout=120.0)
+        gl_stats = ssh_rc(sup, "cat /tmp/sim-gl.*.log", timeout=120.0)[1]
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
+        most_values = most
         most_log = ssh_ok(sup, "cat /tmp/sim-most.log", timeout=120.0)
         trace = ssh_ok(sup, "cat /tmp/hmi-trace.log", timeout=300.0)
         slog = ssh_ok(sup, "sloginfo", timeout=120.0)
@@ -167,7 +170,19 @@ def main() -> int:
                                      "Unknown BORDNET coding", "No main menu defined for your coding")
                    if text in trace]
         check(not refused, f"iDrive takes its main menu, screen size, language and car line from the coding: {refused}")
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, and draws its main menu)", flush=True)
+
+        print("\n=== Gate 7: the car's power mode, the language and the texts ===", flush=True)
+        check("value D1.02 fn 434: 63" in most_values and "fn 434 op C len 1: 63 from ring -> 1 client(s)" in most_log,
+              "sim-most's car node holds the power mode and gave it to iDrive (D1.02 PowerStateDetailed)")
+        check("PMD_Fullon_useron" in trace and "Set display language to 2" in trace,
+              "iDrive restored its settings: full on, the coded master language (English UK)")
+        # Text_fragment.shd, by its hash: the program that draws the labels, and what it drew.
+        text_program = re.search(r"^program (\d+): .*fragment 1d33d248c6ed2c60 \(replacement\)", shaders, re.M)
+        text_drawn = text_program and re.search(rf"^program {text_program.group(1)}: (\d+) draws, (\d+) vertices", gl_stats, re.M)
+        glyphs = int(text_drawn.group(2)) // 6 if text_drawn else 0
+        check(bool(text_program) and glyphs >= 30,
+              f"it draws its texts with the text shader written for it: {glyphs} glyphs (NBT_SIM_GL_STATS)")
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, and draws its main menu with its texts)", flush=True)
         return 0
     except Exception:
         # What the guest printed and what the panel shows, for a run that stopped answering.

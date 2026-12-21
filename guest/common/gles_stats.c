@@ -1,0 +1,344 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * What a program draws, as text: with NBT_SIM_GL_STATS=1 the library writes
+ * /tmp/sim-gl.<pid>.log when a frame is presented, once a second at most. One
+ * line per GL program that drew since the start: draw calls, vertices, those of
+ * the last frame it drew in, the blend state, the texture of unit 0 with its
+ * format and size, and the values last given to its uniforms. Answers "is it drawn at all, with which
+ * colour, from which picture" when something is missing on the panel.
+ *
+ * Included by libglesv2.c. The entry points below replace the generated ones
+ * (tools/gen_gles2_exports.py, HOOKED), which they call as sim_raw_<name>.
+ */
+
+#define ST_PROGRAMS 160
+#define ST_UNIFORMS 24
+#define ST_TEXTURES 1024
+#define ST_NAME 40
+
+struct st_uniform {
+    GLint location;
+    char name[ST_NAME];
+    int count;          /* values held: 0 = never set */
+    int integer;
+    float v[16];
+};
+
+struct st_program {
+    GLuint id;
+    unsigned draws, vertices;
+    unsigned frame, frame_draws;  /* the last frame it drew in, and its draws there */
+    GLuint texture;     /* unit 0 at its last draw */
+    int blend;
+    GLenum src, dst;
+    struct st_uniform u[ST_UNIFORMS];
+    int nu;
+};
+
+struct st_texture {
+    GLuint id;
+    GLenum format;
+    int w, h;
+};
+
+static int st_every = -1;           /* 0 = off */
+static unsigned st_frames;
+static time_t st_written;
+static struct st_program st_prog[ST_PROGRAMS];
+static int st_nprog;
+static struct st_texture st_tex[ST_TEXTURES];
+static int st_ntex;
+static struct st_program *st_cur;
+static GLuint st_bound[8];
+static unsigned st_unit;
+static int st_blend;
+static GLenum st_src = 1, st_dst = 0;
+
+static int st_on(void)
+{
+    if (st_every < 0) {
+        const char *e = getenv("NBT_SIM_GL_STATS");
+        st_every = e && *e && *e != '0';
+    }
+    return st_every;
+}
+
+static struct st_program *st_program(GLuint id)
+{
+    int i;
+    for (i = 0; i < st_nprog; i++) {
+        if (st_prog[i].id == id) return &st_prog[i];
+    }
+    if (!id || st_nprog == ST_PROGRAMS) return NULL;
+    memset(&st_prog[st_nprog], 0, sizeof st_prog[0]);
+    st_prog[st_nprog].id = id;
+    return &st_prog[st_nprog++];
+}
+
+static struct st_texture *st_texture(GLuint id, int make)
+{
+    int i;
+    for (i = 0; i < st_ntex; i++) {
+        if (st_tex[i].id == id) return &st_tex[i];
+    }
+    if (!make || !id || st_ntex == ST_TEXTURES) return NULL;
+    memset(&st_tex[st_ntex], 0, sizeof st_tex[0]);
+    st_tex[st_ntex].id = id;
+    return &st_tex[st_ntex++];
+}
+
+static const char *st_format(GLenum f)
+{
+    static char other[16];
+    switch (f) {
+    case 0x1906: return "ALPHA";
+    case 0x1907: return "RGB";
+    case 0x1908: return "RGBA";
+    case 0x1909: return "LUMINANCE";
+    case 0x190A: return "LUMINANCE_ALPHA";
+    case 0: return "no picture";
+    default: snprintf(other, sizeof other, "0x%04x", (unsigned)f); return other;
+    }
+}
+
+static void st_set(GLint location, int count, const GLfloat *f, const GLint *n)
+{
+    int i, k;
+    if (!st_on() || !st_cur || location < 0) return;
+    for (i = 0; i < st_cur->nu; i++) {
+        struct st_uniform *u = &st_cur->u[i];
+        if (u->location != location) continue;
+        u->count = count > 16 ? 16 : count;
+        u->integer = n != NULL;
+        for (k = 0; k < u->count; k++) u->v[k] = f ? f[k] : (float)n[k];
+        return;
+    }
+}
+
+static void st_draw(GLsizei count)
+{
+    if (!st_on() || !st_cur) return;
+    st_cur->draws++;
+    if (st_cur->frame != st_frames) {
+        st_cur->frame = st_frames;
+        st_cur->frame_draws = 0;
+    }
+    st_cur->frame_draws++;
+    st_cur->vertices += count > 0 ? (unsigned)count : 0u;
+    st_cur->texture = st_bound[0];
+    st_cur->blend = st_blend;
+    st_cur->src = st_src;
+    st_cur->dst = st_dst;
+}
+
+/* Called for each presented frame (sim_gles_flush_swap). */
+static void st_frame(void)
+{
+    char path[64];
+    FILE *f;
+    int i, k, j;
+    time_t now;
+    if (!st_on()) return;
+    st_frames++;
+    now = time(NULL);
+    if (now == st_written) return;
+    st_written = now;
+    snprintf(path, sizeof path, "/tmp/sim-gl.%d.log", (int)getpid());
+    f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "frames %u\n", st_frames);
+    for (i = 0; i < st_nprog; i++) {
+        struct st_program *p = &st_prog[i];
+        const struct st_texture *t = st_texture(p->texture, 0);
+        if (!p->draws) continue;
+        fprintf(f, "program %u: %u draws, %u vertices, last in frame %u (%u draws), blend %s", (unsigned)p->id,
+                p->draws, p->vertices, p->frame + 1u, p->frame_draws, p->blend ? "on" : "off");
+        if (p->blend) fprintf(f, " 0x%04x 0x%04x", (unsigned)p->src, (unsigned)p->dst);
+        if (p->texture) fprintf(f, ", texture %u (%s %dx%d)", (unsigned)p->texture, st_format(t ? t->format : 0),
+                                t ? t->w : 0, t ? t->h : 0);
+        fprintf(f, "\n");
+        for (k = 0; k < p->nu; k++) {
+            const struct st_uniform *u = &p->u[k];
+            if (!u->count) continue;
+            fprintf(f, "  %s =", u->name);
+            for (j = 0; j < u->count; j++) {
+                if (u->integer) fprintf(f, " %d", (int)u->v[j]);
+                else fprintf(f, " %.4g", (double)u->v[j]);
+            }
+            fprintf(f, "\n");
+        }
+    }
+    fclose(f);
+}
+
+/* ---- the GL calls ---- */
+
+GL_APICALL void GL_APIENTRY glUseProgram(GLuint program)
+{
+    if (st_on()) st_cur = st_program(program);
+    sim_raw_glUseProgram(program);
+}
+
+GL_APICALL GLint GL_APIENTRY glGetUniformLocation(GLuint program, const GLchar *name)
+{
+    GLint location = sim_raw_glGetUniformLocation(program, name);
+    if (st_on() && location >= 0 && name) {
+        struct st_program *p = st_program(program);
+        int i;
+        for (i = 0; p && i < p->nu; i++) {
+            if (p->u[i].location == location) return location;
+        }
+        if (p && p->nu < ST_UNIFORMS) {
+            struct st_uniform *u = &p->u[p->nu++];
+            memset(u, 0, sizeof *u);
+            u->location = location;
+            snprintf(u->name, sizeof u->name, "%s", name);
+        }
+    }
+    return location;
+}
+
+GL_APICALL void GL_APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    st_draw(count);
+    sim_raw_glDrawArrays(mode, first, count);
+}
+
+GL_APICALL void GL_APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
+{
+    st_draw(count);
+    sim_raw_glDrawElements(mode, count, type, indices);
+}
+
+GL_APICALL void GL_APIENTRY glActiveTexture(GLenum texture)
+{
+    st_unit = texture - 0x84C0u /* GL_TEXTURE0 */;
+    sim_raw_glActiveTexture(texture);
+}
+
+GL_APICALL void GL_APIENTRY glBindTexture(GLenum target, GLuint texture)
+{
+    if (st_unit < 8u) st_bound[st_unit] = texture;
+    sim_raw_glBindTexture(target, texture);
+}
+
+GL_APICALL void GL_APIENTRY glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width,
+                                         GLsizei height, GLint border, GLenum format, GLenum type,
+                                         const void *pixels)
+{
+    if (st_on() && level == 0 && st_unit < 8u) {
+        struct st_texture *t = st_texture(st_bound[st_unit], 1);
+        if (t) {
+            t->format = format;
+            t->w = width;
+            t->h = height;
+        }
+    }
+    sim_raw_glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+}
+
+GL_APICALL void GL_APIENTRY glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat,
+                                                   GLsizei width, GLsizei height, GLint border,
+                                                   GLsizei imageSize, const void *data)
+{
+    if (st_on() && level == 0 && st_unit < 8u) {
+        struct st_texture *t = st_texture(st_bound[st_unit], 1);
+        if (t) {
+            t->format = internalformat;
+            t->w = width;
+            t->h = height;
+        }
+    }
+    sim_raw_glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data);
+}
+
+GL_APICALL void GL_APIENTRY glEnable(GLenum cap)
+{
+    if (cap == 0x0BE2 /* GL_BLEND */) st_blend = 1;
+    sim_raw_glEnable(cap);
+}
+
+GL_APICALL void GL_APIENTRY glDisable(GLenum cap)
+{
+    if (cap == 0x0BE2) st_blend = 0;
+    sim_raw_glDisable(cap);
+}
+
+GL_APICALL void GL_APIENTRY glBlendFunc(GLenum sfactor, GLenum dfactor)
+{
+    st_src = sfactor;
+    st_dst = dfactor;
+    sim_raw_glBlendFunc(sfactor, dfactor);
+}
+
+GL_APICALL void GL_APIENTRY glBlendFuncSeparate(GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha,
+                                                GLenum dfactorAlpha)
+{
+    st_src = sfactorRGB;
+    st_dst = dfactorRGB;
+    sim_raw_glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha);
+}
+
+GL_APICALL void GL_APIENTRY glUniform1f(GLint location, GLfloat v0)
+{
+    st_set(location, 1, &v0, NULL);
+    sim_raw_glUniform1f(location, v0);
+}
+
+GL_APICALL void GL_APIENTRY glUniform1i(GLint location, GLint v0)
+{
+    st_set(location, 1, NULL, &v0);
+    sim_raw_glUniform1i(location, v0);
+}
+
+GL_APICALL void GL_APIENTRY glUniform2f(GLint location, GLfloat v0, GLfloat v1)
+{
+    GLfloat v[2] = { v0, v1 };
+    st_set(location, 2, v, NULL);
+    sim_raw_glUniform2f(location, v0, v1);
+}
+
+GL_APICALL void GL_APIENTRY glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
+{
+    GLfloat v[3] = { v0, v1, v2 };
+    st_set(location, 3, v, NULL);
+    sim_raw_glUniform3f(location, v0, v1, v2);
+}
+
+GL_APICALL void GL_APIENTRY glUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3)
+{
+    GLfloat v[4] = { v0, v1, v2, v3 };
+    st_set(location, 4, v, NULL);
+    sim_raw_glUniform4f(location, v0, v1, v2, v3);
+}
+
+GL_APICALL void GL_APIENTRY glUniform1fv(GLint location, GLsizei count, const GLfloat *value)
+{
+    if (count > 0 && value) st_set(location, 1, value, NULL);
+    sim_raw_glUniform1fv(location, count, value);
+}
+
+GL_APICALL void GL_APIENTRY glUniform2fv(GLint location, GLsizei count, const GLfloat *value)
+{
+    if (count > 0 && value) st_set(location, 2, value, NULL);
+    sim_raw_glUniform2fv(location, count, value);
+}
+
+GL_APICALL void GL_APIENTRY glUniform3fv(GLint location, GLsizei count, const GLfloat *value)
+{
+    if (count > 0 && value) st_set(location, 3, value, NULL);
+    sim_raw_glUniform3fv(location, count, value);
+}
+
+GL_APICALL void GL_APIENTRY glUniform4fv(GLint location, GLsizei count, const GLfloat *value)
+{
+    if (count > 0 && value) st_set(location, 4, value, NULL);
+    sim_raw_glUniform4fv(location, count, value);
+}
+
+GL_APICALL void GL_APIENTRY glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose,
+                                               const GLfloat *value)
+{
+    if (count > 0 && value) st_set(location, 16, value, NULL);
+    sim_raw_glUniformMatrix4fv(location, count, transpose, value);
+}

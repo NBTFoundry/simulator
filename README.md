@@ -78,9 +78,10 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
 client, makes its window on surface 256, gets a GLES 2 context and starts its render device,
 becomes a client of the MOST service (`sim-most`), reads the car's coding (`sim-coding`),
-starts its applications, stays in its main loop and draws its ID6 main menu (Media, Connected,
-My Vehicle) with shaders the simulator makes from the unit's shader binaries. Colours and
-effects are approximate (glows, highlights), and the tiles have no text yet.
+gets the car's power mode from it, reads the car's coding (`sim-coding`), starts its
+applications, stays in its main loop and draws its ID6 main menu (Media/Radio, ConnectedDrive,
+My Vehicle, with their texts in the coded language) with shaders the simulator makes from the
+unit's shader binaries. Colours and effects are approximate (glows, highlights).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
@@ -127,7 +128,12 @@ and keeps the 1.1 GB disk.
   it). Log: `/tmp/sim-most.log`. By hand: `sim-most ctl status`,
   `sim-most ctl send <src> <dst> <fblock> <inst> <function> <op> [<bytes>...]` (hex; a message
   from the ring), `ctl node <address> <fblock> <inst>` (a ring node's FBlock in the registry),
-  `ctl comm <state>`, `ctl quiet 1`. The controller, as the manager reads it (FBlock E5.03):
+  `ctl comm <state>`, `ctl quiet 1`. The car is ring node 0101 holding values (an FBlock's
+  function with its status bytes): it answers a Get and a notification request, and
+  `ctl set <fblock> <inst> <function> [<bytes>...]` changes one and reports it. At start it
+  holds the power mode "full on" (`D1.02` function `434` = `63`): iDrive restores its settings
+  only once the car is on, its language among them, and draws no text before
+  (`sim-most ctl set d1 02 434 0`: off). The controller, as the manager reads it (FBlock E5.03):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
@@ -138,10 +144,15 @@ and keeps the 1.1 GB disk.
   (`<hash>.glsl` in `$NBT_SIM_SHADER_DIR`, default `/tmp/shaders`, then `/proc/boot/hmi/shaders`),
   else a shader made from the interface alone (position through the matrices it names, its
   first texture, what it calls colour and opacity; a shape with neither picture nor colour
-  known is not drawn). The machine code is never read.
+  known is not drawn). The machine code is never read. `guest/evo/hmi/shaders/` holds the
+  replacements the image ships: text (the glyph picture's value is the coverage).
   `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
   `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
   the binaries of a dump by hash and prints their interfaces.
+- **Draw log** (`guest/common/gles_stats.c`, in `libGLESv2.so.1`): with `NBT_SIM_GL_STATS=1`
+  a program writes `/tmp/sim-gl.<pid>.log` as it presents frames (once a second at most): per
+  GL program its draw calls and vertices, the blend state, the texture of unit 0 with format
+  and size, and the last values of its uniforms. For "is it drawn at all, in which colour".
 - **Coding** (`guest/evo/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
   the car's coding from the shared memory object `/sysetpage` at its start; without it there
   is no main menu. `sim-coding make` writes the page at boot. The repository holds only the

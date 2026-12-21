@@ -9,6 +9,11 @@
  * to the clients registered for its FBlock. `sim-most ctl ...` puts messages on that
  * ring by hand, the controller's among them.
  *
+ * The car is one ring node (0101) holding values: a function of an FBlock with its
+ * status bytes. It answers a Get and a notification request for them, and reports a
+ * value when it changes (`sim-most ctl set`). At start it holds the power mode iDrive
+ * waits for before it restores its settings, its language among them.
+ *
  * It speaks through the unit's own DSI library (libsys_dsi_base.gpp.so.4, loaded at
  * run time from /opt/sys/lib: the simulator holds none of it), which registers the
  * service at servicebroker and carries the connections.
@@ -19,6 +24,8 @@
  *                                        a message from the ring (hex words)
  *   sim-most ctl node <address> <fblock> <inst>     a ring node's FBlock in the registry
  *   sim-most ctl unnode <fblock> <inst>
+ *   sim-most ctl set <fblock> <inst> <function> [<data bytes>...]
+ *                                        a value of the car (hex), reported to its controls
  *   sim-most ctl comm <state>            communication state (1 = up)
  *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
  *   sim-most ctl push                    its press
@@ -154,6 +161,8 @@ static const char *const kReqNames[] = {
 #define MAX_KEYS    256
 #define MAX_NODES   256
 #define MAX_DATA    65535
+#define MAX_VALUES  64
+#define CAR_NODE    0x0101
 
 struct keyset { int n; uint16_t k[MAX_KEYS]; };
 
@@ -181,6 +190,7 @@ struct most_msg {
 };
 
 struct node { uint16_t address, key; };
+struct car_value { uint8_t fblock, inst; uint16_t fn; int len; uint8_t data[32]; };
 
 static struct {
     dsi_server dsi;                    /* first: the library's part */
@@ -188,6 +198,8 @@ static struct {
     uint32_t next_client;
     struct node nodes[MAX_NODES];      /* ring nodes named by hand */
     int      nnodes;
+    struct car_value values[MAX_VALUES];   /* what the car's node answers with */
+    int      nvalues;
     uint32_t comm_state, comm_ctrl;
     uint16_t device_id;
     int      quiet;
@@ -452,6 +464,77 @@ static int route(dsi_server *s, struct client *from, const struct most_msg *in) 
     return targets;
 }
 
+/* ---- the car's values ---- */
+
+static void car_report(dsi_server *s, const struct car_value *v) {
+    struct most_msg m;
+    memset(&m, 0, sizeof m);
+    m.src = CAR_NODE; m.dst = S.device_id; m.fblock = v->fblock; m.inst = v->inst; m.fn = v->fn; m.op = 0xc;
+    m.len = v->len; m.data = (uint8_t *)v->data;
+    route(s, NULL, &m);
+}
+
+/* Stores a value; 1 when its FBlock is new in the registry. */
+static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *data, int len, struct car_value **out) {
+    uint16_t key = (uint16_t)(fblock << 8 | inst);
+    struct car_value *v = NULL;
+    int i, added = 0;
+    for (i = 0; i < S.nvalues && !v; i++)
+        if (S.values[i].fblock == fblock && S.values[i].inst == inst && S.values[i].fn == fn) v = &S.values[i];
+    if (!v) {
+        if (S.nvalues == MAX_VALUES) return -1;
+        v = &S.values[S.nvalues++];
+        v->fblock = fblock; v->inst = inst; v->fn = fn;
+    }
+    v->len = len > (int)sizeof v->data ? (int)sizeof v->data : len;
+    memcpy(v->data, data, (size_t)v->len);
+    for (i = 0; i < S.nnodes && S.nodes[i].key != key; i++) {}
+    if (i == S.nnodes && S.nnodes < MAX_NODES) {
+        S.nodes[S.nnodes].address = CAR_NODE;
+        S.nodes[S.nnodes++].key = key;
+        added = 1;
+    }
+    if (out) *out = v;
+    return added;
+}
+
+/* Whether a command asks for this value. */
+static int car_wanted(const struct car_value *v, const struct most_msg *m) {
+    int j;
+    if (v->fblock != m->fblock || v->inst != m->inst) return 0;
+    if (m->fn == v->fn && m->op == 1) return 1;
+    if (m->fn != 0x001 || (m->op != 0 && m->op != 2) || m->len < 3) return 0;
+    if (m->data[0] == 0) return 1;
+    for (j = 3; m->data[0] == 1 && j + 1 < m->len; j += 2)
+        if (((m->data[j] << 8 | m->data[j + 1]) & 0xfff) == v->fn) return 1;
+    return 0;
+}
+
+/*
+ * A command to an FBlock the car holds values of: a Get gives the value, a notification
+ * request (function 001, Set: what to do, the device, the functions; 0 = all of them,
+ * 1 = these) gives each one asked for, as the FBlock would. Anything else the node
+ * takes and leaves unanswered.
+ */
+static int car_command(dsi_server *s, const struct client *from, const struct most_msg *m) {
+    char text[160];
+    int i, mine = 0, sent = 0;
+    if (m->op >= 9) return 0;
+    for (i = 0; i < S.nvalues; i++) {
+        if (S.values[i].fblock == m->fblock && S.values[i].inst == m->inst) mine = 1;
+        sent += car_wanted(&S.values[i], m);
+    }
+    if (!mine) return 0;
+    if (!S.quiet) {
+        describe(text, sizeof text, m);
+        logf_("msg %s from %s -> the car%s", text, from ? from->name : "ring", sent ? "" : " (no value to give)");
+    }
+    S.routed++;
+    for (i = 0; i < S.nvalues; i++)
+        if (car_wanted(&S.values[i], m)) car_report(s, &S.values[i]);
+    return 1;
+}
+
 /* ---- the library's callbacks: all on the server's thread ---- */
 
 static int most_get_response(dsi_server *s, unsigned request) {
@@ -567,7 +650,7 @@ static void most_process_request(dsi_server *s, dsi_stream *in, unsigned id) {
         if (!rd(in, &cid, 4, 4) || !read_message(in, &m)) { logf_("req ProcessMessage: bad payload"); break; }
         c = client_of(s, cid);
         if (c) c->sent++;
-        route(s, c, &m);
+        if (!car_command(s, c, &m)) route(s, c, &m);
         free(m.data);
         break;
     case REQ_PROCESS_MESSAGE_VECTOR:
@@ -576,7 +659,7 @@ static void most_process_request(dsi_server *s, dsi_stream *in, unsigned id) {
         for (i = 0; i < n; i++) {
             if (!read_message(in, &m)) { logf_("req ProcessMessageVector: message %d of %d unreadable", i, (int)n); break; }
             if (c) c->sent++;
-            route(s, c, &m);
+            if (!car_command(s, c, &m)) route(s, c, &m);
             free(m.data);
         }
         break;
@@ -653,6 +736,12 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
         out_add(r, "\n");
     }
     for (i = 0; i < S.nnodes; i++) out_add(r, "node %04X holds %04X\n", S.nodes[i].address, S.nodes[i].key);
+    for (i = 0; i < S.nvalues; i++) {
+        const struct car_value *v = &S.values[i];
+        out_add(r, "value %02X.%02X fn %03X:", v->fblock, v->inst, v->fn);
+        for (j = 0; j < v->len; j++) out_add(r, " %02X", v->data[j]);
+        out_add(r, "\n");
+    }
 }
 
 /*
@@ -735,6 +824,19 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         for (i = 6; i < n; i++) data[i - 6] = (uint8_t)v[i];
         m.len = n - 6; m.data = data;
         out_add(r, "%d client(s)\n", route(s, NULL, &m));
+    } else if (!strcmp(r->cmd, "set") && n >= 3) {
+        struct car_value *value = NULL;
+        uint8_t data[32];
+        int i, added;
+        for (i = 3; i < n && i - 3 < (int)sizeof data; i++) data[i - 3] = (uint8_t)v[i];
+        added = car_store((uint8_t)v[0], (uint8_t)v[1], (uint16_t)(v[2] & 0xfff), data, i - 3, &value);
+        if (added < 0) {
+            out_add(r, "sim-most: no room for another value\n");
+        } else {
+            if (added) registry_changed(s);
+            car_report(s, value);
+            out_add(r, "ok\n");
+        }
     } else if (!strcmp(r->cmd, "node") && n == 3 && S.nnodes < MAX_NODES) {
         S.nodes[S.nnodes].address = (uint16_t)v[0];
         S.nodes[S.nnodes++].key = (uint16_t)(v[1] << 8 | (v[2] & 0xff));
@@ -865,6 +967,11 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: sim-most [-d <device id>] [-q] | sim-most ctl <command>\n"); return 2; }
     }
     if (!load_dsi()) return 1;
+    {
+        /* SystemFunctions (D1.02) PowerStateDetailed: full on, the driver in the car. */
+        static const uint8_t kFullOn[] = { 0x63 };
+        car_store(0xd1, 0x02, 0x434, kFullOn, sizeof kFullOn, NULL);
+    }
 
     D.Init();
     D.ServerInit(&S.dsi, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);

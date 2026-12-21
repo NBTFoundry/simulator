@@ -2,7 +2,8 @@
 /*
  * Clean-room GLES 2.0 client library (`libGLESv2.so.1`) forwarding the 142
  * GLES 2.0 commands through NBTFoundry SDK's wire stream to /dev/sim-screen;
- * binary shaders are turned into GLSL on the way (gles_shader_binary.c).
+ * binary shaders are turned into GLSL on the way (gles_shader_binary.c), and
+ * what each program draws can be logged (gles_stats.c).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -11,11 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "gl_encode.c"
 #include "gles2_exports.c"
 #include "gles_shader_binary.c"
+#include "gles_stats.c"
 #include "sim_gpu_proto.h"
 
 typedef int (*sim_gl_run_fn)(void *win_ctx, const char *shm_name, uint32_t cmd_bytes,
@@ -87,6 +90,7 @@ int sim_gles_flush_swap(int swap_interval)
     if (!g_run_fn || !g_win_ctx || !g_arena) {
         return -1;
     }
+    st_frame();
     uint32_t pending = nbtgl_take();
     uint32_t res_bytes = 0;
     int32_t st = 0;
