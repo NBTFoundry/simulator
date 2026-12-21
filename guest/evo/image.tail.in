@@ -2,7 +2,8 @@
 # NBT Evo only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
 # QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
 # MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf);
-# the clock from QEMU's RTC (sim-rtc); the audio router's stand-in (sim-ioamp).
+# the clock from QEMU's RTC (sim-rtc); the audio router's stand-in (sim-ioamp); the packet
+# filter the manager opens its phone and application ports in (io-pkt's pf, an open ruleset).
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
@@ -12,6 +13,8 @@
 [type=link] /bin/sim-rtc=/proc/boot/sim-rtc
 [type=link] /bin/sim-ioamp=/proc/boot/sim-ioamp
 [type=link] /bin/audio-smoke=/proc/boot/audio-smoke
+[type=link] /lib/dll/lsm-pf-v6.so=/proc/boot/lsm-pf-v6.so
+[type=link] /sbin/pfctl=/proc/boot/pfctl
 # On the unit's own path too: its DSI class library (the manager's way to the MOST
 # service) needs it.
 [type=link] /usr/lib/libbacktrace.so.1=/proc/boot/hmi/libbacktrace.so.1
@@ -33,6 +36,8 @@
 [perms=+r,+x data=copy]
 devc-serdebug
 tar
+lsm-pf-v6.so
+pfctl
 pci-virt=@WORK@/pci-virt
 sim-lmc=@WORK@/sim-lmc
 ilm-smoke=@WORK@/ilm-smoke

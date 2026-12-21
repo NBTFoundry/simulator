@@ -36,6 +36,9 @@ nbt)
     CAR_IP=169.254.199.119
     INTERNAL_IP=160.48.199.119
     INTERNAL_MASK=255.255.255.0
+    # The Wi-Fi Direct group, where the phone reaches the manager: a second card.
+    PHONE_IF=wfd
+    PHONE_IP=172.16.222.1
     ;;
 esac
 HOST="${NBT_HOSTNAME:-$DEFAULT_HOST}"
@@ -154,7 +157,7 @@ fi
 
 # 2. Start stock QNX io-pkt-v6-hc with stock devnp-e1000.so + lsm-qnet.so
 if test -n "$PHONE_IF"; then
-    io-pkt-v6-hc -d e1000 pci=0 -d e1000 pci=1,name=$PHONE_IF
+    io-pkt-v6-hc -d e1000 pci=0,name=en -d e1000 pci=1,name=$PHONE_IF
 else
     io-pkt-v6-hc -d e1000
 fi
@@ -184,6 +187,15 @@ fi
 mount -T io-pkt -o "${QNET_BIND},host=${HOST}.nbtevo" lsm-qnet.so
 waitfor /net/$HOST 5
 echo "[boot] network up: en0 + /net/$HOST"
+# The packet filter, where the image has it: on, everything passing; NBT Manager adds
+# its own rules for the ports it opens (/dev/pf).
+if test -e /proc/boot/lsm-pf-v6.so; then
+    mount -T io-pkt /proc/boot/lsm-pf-v6.so
+    waitfor /dev/pf 5
+    echo "pass all" >/dev/shmem/pf.conf
+    pfctl -f /dev/shmem/pf.conf -e >/dev/shmem/pfctl.log 2>&1
+    echo "[boot] packet filter on (pass all)"
+fi
 
 # 3. Start stock USB EHCI + devb-umass and mount real qnx6 partitions
 if start_usb boot; then

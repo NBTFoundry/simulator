@@ -14,8 +14,9 @@ are the iDrive controller:
   O                           OPTION
 
 A release (.nbtr) dropped on the window is installed and iDrive started again with it.
-An application package (.nbt) dropped on the original NBT's window comes from a phone
-paired earlier: confirm Install on the screen (Up, then Enter), as in a car.
+An application package (.nbt) dropped on the window comes from a phone paired earlier
+(the manager on the screen; NBT Evo: opened from iDrive's menu): confirm Install on the
+screen (Up, then Enter), as in a car.
 Closing the window stops the simulator. Each start is a clean unit (--keep: the
 previous run's disk).
 

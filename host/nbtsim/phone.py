@@ -79,7 +79,15 @@ class SimPhone:
             conn.close()
 
     def request(self, method: str, path: str, body: bytes = b"", timeout: float = 30.0) -> tuple[int, bytes]:
-        """A signed request: (HTTP status, body)."""
+        """A signed request: (HTTP status, body). Refused once with a nonce the manager no
+        longer knows (it started again since): sent again with a new one."""
+        status, data = self._request(method, path, body, timeout)
+        if status == 403:
+            self._nonce = None
+            status, data = self._request(method, path, body, timeout)
+        return status, data
+
+    def _request(self, method: str, path: str, body: bytes, timeout: float) -> tuple[int, bytes]:
         nonce, self._nonce = self._nonce, None
         if nonce is None:
             status, _, _ = self._http("GET", "/v1/nonce")
@@ -152,14 +160,21 @@ def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: 
     wait_for(settled, timeout)
     if last[0][1:2] != ["verified"]:
         return last[0]
-    if confirm:
-        time.sleep(1.0)  # the review on the screen
-        ctl(phone.sup, "turn -1")
-        ctl(phone.sup, "push")
-
     def done() -> bool:
         last[0] = phone.status()
         return last[0][1] in ("installed", "failed", "cancelled") if len(last[0]) > 1 else False
 
+    def moved() -> bool:
+        return done() or (len(last[0]) > 1 and last[0][1] != "verified")
+
+    if confirm:
+        # A press on a review drawn before the package was verified only redraws it (focus back
+        # on Cancel): pressed again then, as a driver would.
+        for _ in range(3):
+            time.sleep(1.0)  # the review on the screen
+            ctl(phone.sup, "turn -1")
+            ctl(phone.sup, "push")
+            if wait_for(moved, 5.0):
+                break
     wait_for(done, timeout)
     return last[0]

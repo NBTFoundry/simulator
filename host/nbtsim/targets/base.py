@@ -35,7 +35,7 @@ class TargetSpec:
     internal_ip: str                 # "160.48.199.119"
     sda0_mbr_type: int               # 179 (0xb3)
     sda1_mbr_type: int               # 178 (0xb2)
-    sda1_size_mb: int                # 256
+    sda1_size_mb: int                # 1024
     ivshmem_size_mb: int             # 32
     pci_addrs: Dict[str, str] = field(default_factory=dict)
     use_kvm: bool = False            # x86 guests: KVM when /dev/kvm is usable, else TCG

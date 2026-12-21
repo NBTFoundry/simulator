@@ -35,7 +35,7 @@ NBT_TARGET = TargetSpec(
     internal_ip="160.48.199.99",
     sda0_mbr_type=179,
     sda1_mbr_type=178,
-    sda1_size_mb=256,
+    sda1_size_mb=1024,  # room for applications and their files (the manager keeps 256 MiB free)
     ivshmem_size_mb=32,
     pci_addrs={
         # Slots 0x1 (PIIX3) and 0x2 (VGA) are the PC's own.

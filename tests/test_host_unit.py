@@ -18,6 +18,7 @@ from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon  # noqa: E402
 from nbtsim import multiboot  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
+from nbtsim.qemu import build_qemu_cmd  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 from nbtsim.uboot import IH_MAGIC, build_boot_scr_uimg, build_uboot_env_sector  # noqa: E402
 
@@ -66,6 +67,22 @@ class TestTargets(unittest.TestCase):
         self.assertEqual(boot[boot.index("-kernel") + 1], "/fat/ifs.bin")
         self.assertNotIn("-bios", boot)
         self.assertIn("-bios", boot_args(evo, "/q", "/env", "/fat", "/fat/ifs.bin"))
+
+    def test_phone_wifi_card(self) -> None:
+        for name in ("evo", "nbt"):
+            target = get_target(name)
+            self.assertEqual(target.phone_ip, "172.16.222.1")
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, "fat"))
+                open(os.path.join(tmp, "fat", "ifs.bin"), "wb").close()
+                cmd = " ".join(build_qemu_cmd(target, tmp, os.path.join(tmp, "run"), "/u-boot.bin", 2222,
+                                              "/o.qcow2", phone_port=8223))
+            self.assertIn(f"e1000,netdev=wifi,addr={target.pci_addrs['wifi']}", cmd)
+            self.assertIn("restrict=on,hostfwd=tcp:127.0.0.1:8223-172.16.222.1:8080", cmd)
+        # NBT Evo's pci-virt: INTx (slot + pin - 1) % 4; the phone's card shares no line
+        slots = get_target("evo").pci_addrs
+        lines = {(int(slots["usb_ehci"], 16) + 3) % 4, int(slots["e1000"], 16) % 4}
+        self.assertNotIn(int(slots["wifi"], 16) % 4, lines)
 
 
 class TestMultiboot(unittest.TestCase):

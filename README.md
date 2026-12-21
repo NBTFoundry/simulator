@@ -38,8 +38,9 @@ without iDrive, or on the original NBT, the manager shows on its own. Each start
 Drop a release (`.nbtr`) on the window: installed as the installer does (Install, or Update
 over one installed; a lower release sequence is refused as on a car), then iDrive starts again
 with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. On the
-original NBT an application package (`.nbt`) dropped on the window comes from a phone paired
-earlier: confirm Install on the screen (Up, Enter), then Open. Closing the window stops the
+application package (`.nbt`) dropped on the window comes from a phone paired earlier, the
+manager on the screen (NBT Evo: the full image, opened from iDrive's menu): confirm Install on
+the screen (Up, Enter), then Open. Closing the window stops the
 simulator. The unit's sound plays on the host's default output (NBT Evo's
 full image; the original NBT through QEMU's PipeWire, PulseAudio or SDL output). The window runs
 the guest on the host's clock, the gates count instructions (`NBT_SIM_ICOUNT`): under load a
@@ -201,7 +202,9 @@ and keeps the 1.1 GB disk.
   function `432` = `01`): without it iDrive leaves its picture as it is and a key only asks
   for the display. The terminal is 15 (Vehicle `05.00` TerminalStatus `21F` = `0A 00 00`): with
   none My Vehicle's screens say "Function currently not available". The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
-  `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
+  `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`
+  (`key back down`, then `key back up`: held between). The manager counts turns from the
+  first position it sees: `turn 0` gives it one without a step.
   The instrument cluster (KombiInterface `E0.00`) gives iDrive the time of day (`515`
   ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
   shows the cluster's) and the trip computer's averages (`509`: 7.4 l/100 km, 48.5 km/h on the
@@ -306,7 +309,10 @@ display side below is the manager's own reading of the firmware, not a capture f
   their logs; Install and Open are pressed with the controller, as in a car.
 - **Applications**: they draw through the same KD/EGL stand-ins as the manager (SDK 0.23.0
   and later: by the CPU, no GL) and play through `io-audio`.
-- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader.
+- **Packet filter**: io-pkt's `pf` (`lsm-pf-v6.so`, `pfctl`), an open ruleset, as the unit
+  has one: the manager opens its phone and application ports in it (both targets).
+- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader. Android Auto, which
+  holds iDrive itself, is not stopped by the forced escape (BACK held 5 s): no plugin hold.
 
 Measured by `tests/verify_nbt.py` (14 gates, 86 checks, manager 0.51.0, Doom 1.4.0 x86):
 
@@ -326,10 +332,36 @@ Measured by `tests/verify_nbt.py` (14 gates, 86 checks, manager 0.51.0, Doom 1.4
     in front of iDrive, its picture, its sound, its log read back.
 14. `appreset` restart keeps the install; snapshot reset returns to stock.
 
+On NBT Evo the phone reaches the manager on the Wi-Fi Direct group `wfd0` (172.16.222.1), a
+second card forwarded the same way; the manager takes the controller only through its shim
+in iDrive, so applications need the full image.
+
+## Every application
+
+`tools/app_sweep.py` installs each application on one clean unit from the phone, opens it with
+the controller, leaves it running `--seconds` (15), takes its picture, sound, log and crash
+reports, times a fixed piece of work at priority 10 (below applications and iDrive: "starved"
+when an application keeps the CPU), then leaves it with BACK (held until it goes, at most the 5 s
+of the forced escape).
+Without packages: the newest release of every application in the public catalog for the
+target, downloaded (SHA-256 checked) to `~/.cache/nbt-sim/apps/catalog`. Report and pictures
+in `~/.cache/nbt-sim/sweep/<time>/`; exit 0 when every application installed, started, ran and
+starved nothing. An application still running after the forced escape (Android Auto, which holds
+iDrive itself) is ended from the shell so the next starts clean ("ended by the sweep"); a row
+that fails keeps the unit's threads (`<app>.threads.txt`). The sweep's own SSH runs at priority
+30 for the probe.
+
+```sh
+python3 tools/app_sweep.py                       # original NBT, 9 apps in 4.5 min
+python3 tools/app_sweep.py --target evo --cache-root ~/.cache/nbt-sim-full   # iDrive, ~20 min
+python3 tools/app_sweep.py --only doom,gauges --release nbt-manager-0.51.0-x86.nbtr
+python3 tools/app_sweep.py my-app-1.0.0-x86.nbt
+```
+
 ## Tests
 
 ```sh
-# Pure host unit tests (17, including GpuDaemon IPC, window input, the sound ring and CLI flags)
+# Pure host unit tests (18, including GpuDaemon IPC, window input, the sound ring, the phone card and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)

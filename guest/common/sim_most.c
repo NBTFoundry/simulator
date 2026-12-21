@@ -41,7 +41,7 @@
  *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
  *   sim-most ctl push                    its press
  *   sim-most ctl tilt up|down|left|right
- *   sim-most ctl key menu|back|option    its keys
+ *   sim-most ctl key menu|back|option [down|up]  its keys (down, up: held until up)
  *   sim-most ctl quiet <0|1>             log every message, or not
  */
 #include <ctype.h>
@@ -888,6 +888,20 @@ static void controller_report(dsi_server *s, uint8_t inst, uint16_t fn, const ui
     if (car_store(0xe5, inst, fn, data, len, &v) >= 0) car_report(s, v);
 }
 
+/* `key <name> [down|up]`: the key's index in kKeys, and whether it is pressed (1),
+ * released (0) or both, a press then a release (-1); -1 for no such key. */
+static int key_arg(const char *arg, int *state) {
+    static const char *const kKeys[] = { "menu", "back", "option" };
+    size_t n = strcspn(arg, " \t");
+    const char *rest = arg + n + strspn(arg + n, " \t");
+    int i;
+    *state = !*rest ? -1 : !strcmp(rest, "down") ? 1 : !strcmp(rest, "up") ? 0 : -2;
+    if (*state == -2) return -1;
+    for (i = 0; i < 3; i++)
+        if (strlen(kKeys[i]) == n && !strncmp(arg, kKeys[i], n)) return i;
+    return -1;
+}
+
 #ifdef __X86__
 /*
  * The original NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
@@ -921,9 +935,15 @@ static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
         if (!d) return -1;
         ccs_button(s, &counter, d, 0x1d, 0);
     } else if (!strcmp(cmd, "key")) {
-        uint8_t k = !strcmp(arg, "menu") ? 1 : !strcmp(arg, "back") ? 2 : !strcmp(arg, "option") ? 4 : 0;
-        if (!k) return -1;
-        ccs_button(s, &counter, 0, 0, k);
+        int state, k = key_arg(arg, &state);
+        uint8_t b[7] = { 0, 0, 0, 0, 0, 0, 0 };
+        if (k < 0) return -1;
+        if (state < 0) {
+            ccs_button(s, &counter, 0, 0, (uint8_t)(1u << k));
+        } else {  /* held: down now, up by a later command */
+            b[0] = counter++; b[3] = (uint8_t)state; b[6] = (uint8_t)(1u << k);
+            controller_report(s, 0x01, 0xc20, b, sizeof b);
+        }
     } else return 0;
     return 1;
 }
@@ -932,7 +952,7 @@ static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
     static uint16_t position = 100;
     static uint8_t counter;
     uint8_t knob[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
-    int press = 0, tilt = 0, key = -1;
+    int press = 0, tilt = 0, key = -1, state = -1;
 
     if (!strcmp(cmd, "turn")) position = (uint16_t)(position + atoi(arg));
     else if (!strcmp(cmd, "push")) press = 1;
@@ -940,15 +960,19 @@ static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
         tilt = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 4 : !strcmp(arg, "down") ? 7 : !strcmp(arg, "left") ? 10 : 0;
         if (!tilt) return -1;
     } else if (!strcmp(cmd, "key")) {
-        key = !strcmp(arg, "menu") ? 0 : !strcmp(arg, "back") ? 1 : !strcmp(arg, "option") ? 2 : -1;
+        key = key_arg(arg, &state);
         if (key < 0) return -1;
     } else return 0;
 
     if (key >= 0) {
-        keys[key] = 1;
-        controller_report(s, 0x03, 0xc47, keys, sizeof keys);
-        keys[key] = 0;
-        controller_report(s, 0x03, 0xc47, keys, sizeof keys);
+        if (state != 0) {
+            keys[key] = 1;
+            controller_report(s, 0x03, 0xc47, keys, sizeof keys);
+        }
+        if (state != 1) {  /* held: up by a later command */
+            keys[key] = 0;
+            controller_report(s, 0x03, 0xc47, keys, sizeof keys);
+        }
         return 1;
     }
     knob[0] = counter++; knob[1] = (uint8_t)(position >> 8); knob[2] = (uint8_t)position;

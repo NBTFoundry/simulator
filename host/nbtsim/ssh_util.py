@@ -37,14 +37,17 @@ def wait_for_ssh(
             return False
         if not wait_for_tcp(host, port, timeout=min(5.0, rem)):
             continue
-        res = run_ssh(
-            host=host,
-            port=port,
-            user=user,
-            password=password,
-            command="echo NBT_SSH_OK",
-            timeout=min(10.0, max(3.0, deadline - time.monotonic())),
-        )
+        try:
+            res = run_ssh(
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                command="echo NBT_SSH_OK",
+                timeout=min(10.0, max(3.0, deadline - time.monotonic())),
+            )
+        except subprocess.TimeoutExpired:  # sshd up but slow to answer (a busy emulated guest): again
+            continue
         if res.returncode == 0 and b"NBT_SSH_OK" in res.stdout:
             return True
         time.sleep(1.0)
