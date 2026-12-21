@@ -65,6 +65,9 @@ class TargetSpec:
     target_bins: Tuple[str, ...] = ()
     default_skip_opt_prefixes: Tuple[str, ...] = ()
     extra_qemu_args: List[str] = field(default_factory=list)
+    # A sound card QEMU plays through its own audio back end (qemu_audiodev), e.g.
+    # "AC97,addr=0x6"; empty: the guest plays into the shared-memory ring instead.
+    qemu_sound: str = ""
 
     @property
     def plugins_dir(self) -> str:

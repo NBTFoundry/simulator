@@ -3,8 +3,10 @@
 """Live gates for the original NBT target (`--target nbt`, qnx6.5-x86).
 
 A published x86 NBT Manager release installed as the installer installs it, its
-display probe and its menu on the simulator's WAL compositor, a camera window
-taking the screen, display failures, a restart, a snapshot reset.
+display probe and its menu on the simulator's WAL compositor, the controller through
+the MOST service (the unit's own DSI files from tools/nbt_unit_opt.py), sound through
+io-audio, a camera window taking the screen, display failures, a restart, a snapshot
+reset.
 
   NBT_SIM_X86_RELEASE  the x86 release (default: the newest
                        ~/.cache/nbt-sim/releases/nbt-manager-*-x86.nbtr)
@@ -70,6 +72,19 @@ def wal(sup: SimSupervisor) -> dict[int, dict[str, int]]:
 def shot(sup: SimSupervisor, shots: str, name: str) -> dict:
     assert sup.gpu is not None
     return sup.gpu.screenshot(os.path.join(shots, name))
+
+
+def wav_tone(path: str) -> tuple[int, int, int]:
+    """QEMU's WAV of the sound card so far (44-byte header, then s16 stereo): frames,
+    frames louder than 64, peak."""
+    data = open(path, "rb").read()[44:] if os.path.exists(path) else b""
+    samples = memoryview(data[: len(data) // 4 * 4]).cast("h")
+    loud = peak = 0
+    for i in range(0, len(samples), 2):
+        level = max(abs(samples[i]), abs(samples[i + 1]))
+        loud += level > 64
+        peak = max(peak, level)
+    return len(samples) // 2, loud, peak
 
 
 def hmi_signal(sup: SimSupervisor, text: bytes) -> None:
@@ -153,7 +168,22 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
             mm.close()
         check("IVSHMEM: PASS" in out and gmagic == 0x4E425447 and greply == (seq ^ 0xA5A55A5A), f"ivshmem-probe -> {out.strip()}")
 
-        print("\n=== Gate 4: snapshots ===", flush=True)
+        print("\n=== Gate 4: sound ===", flush=True)
+        check(ssh_rc(sup, "test -e /dev/snd/pcmPreferredp")[0] == 0, "io-audio serves the sound card (/dev/snd/pcmPreferredp)")
+        wav = os.path.join(sup.run_dir, "sound.wav")
+        before = wav_tone(wav)[1]
+        out = ssh_ok(sup, "audio-smoke 1 1000")
+        check("AUDIO_SMOKE: PASS" in out, f"a libasound program plays through io-audio: {out.strip()}")
+        loud = 0
+        for _ in range(20):
+            frames, loud, peak = wav_tone(wav)
+            loud -= before
+            if loud >= 40000:
+                break
+            time.sleep(0.25)
+        check(loud >= 40000 and peak >= 6000, f"the host got its sound (QEMU's AC97): {loud} loud frames, peak {peak}")
+
+        print("\n=== Gate 5: snapshots ===", flush=True)
         with sup.qmp() as q:
             save_ms = q.savevm("clean-boot")
         ssh_ok(sup, "echo marker > /var/opt/nbt_sim_marker")
@@ -163,7 +193,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
               f"SSH live after loadvm (savevm {save_ms:.1f} ms, loadvm {load_ms:.1f} ms)")
         check(ssh_rc(sup, "test ! -e /var/opt/nbt_sim_marker")[0] == 0, "loadvm rolled the disk back")
 
-        print("\n=== Gate 5: the x86 release installed as the installer does ===", flush=True)
+        print("\n=== Gate 6: the x86 release installed as the installer does ===", flush=True)
         if os.path.exists(evo_release):
             rc, out, err = bootstrap_manager(sup, release, evo_release)
             check(rc != 0 and "INSTALLED" not in out and ssh_rc(sup, f"test -e {LAUNCHER}")[0] != 0,
@@ -184,7 +214,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         status = ssh_ok(sup, f"{LAUNCHER} --display-status").strip()
         check(status == "DISPLAY on", f"--display-status -> {status!r}")
 
-        print("\n=== Gate 6: the manager's display probe ===", flush=True)
+        print("\n=== Gate 7: the manager's display probe ===", flush=True)
         rc, out, _ = ssh_rc(sup, f"{LAUNCHER} --display-probe")
         check(rc == 0 and "RESULT OK" in out and "DESKTOP 1280x480" in out and "EGL lock_surface yes" in out,
               "probe without a window: 1280x480 desktop, lock surface, RESULT OK")
@@ -213,7 +243,8 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         fps = [line for line in out.splitlines() if line.startswith("GRADIENT")]
         check(rc == 0 and fps and "32-bit pixels" in fps[0] and "RED lock" in out, f"32-bit config through the lock: {fps}")
 
-        print("\n=== Gate 7: the manager's menu on the car screen ===", flush=True)
+        print("\n=== Gate 8: the manager's menu on the car screen ===", flush=True)
+        ssh_ok(sup, "touch /var/opt/nbt-manager/manager/debug.log && chmod 600 /var/opt/nbt-manager/manager/debug.log")
         start_gui(sup)
         check(wait_until(lambda: OURS in wal(sup), 10.0), "the GUI opened its window 0x1290")
         opened = wal(sup)
@@ -230,7 +261,49 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         log = ssh_ok(sup, "sloginfo")
         check(f"WAL: 0x{OURS:x} shown at z" in log or True, "(the manager logs its placement)")
 
-        print("\n=== Gate 8: the camera takes the screen ===", flush=True)
+        print("\n=== Gate 9: the controller through the MOST service ===", flush=True)
+        most = ""
+        for _ in range(20):
+            most = ssh_ok(sup, "sim-most ctl status")
+            if '"NBTMGR_INPUT"' in most and "E501" in most:
+                break
+            time.sleep(0.5)
+        if '"NBTMGR_INPUT"' not in most:
+            print(ssh_rc(sup, "cat /tmp/servicebroker.log /tmp/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1][-6000:], flush=True)
+        check("MOSTSubSystemIntel.DSYSMOSTServer 4.4" in most, "sim-most serves MOSTSubSystemIntel.DSYSMOSTServer 4.4 (the unit's DSI library)")
+        check('"NBTMGR_INPUT"' in most and "E501" in most,
+              f"the manager is its client and controls the older controller (E5.01): {most.strip().splitlines()[1:3]}")
+
+        def gui_inputs(kind: str) -> int:
+            log = ssh_rc(sup, "cat /var/opt/nbt-manager/manager/debug.log")[1]
+            return sum(1 for line in log.splitlines() if line.rstrip().endswith(f"input {kind}"))
+
+        def inputs_after(command: str, kind: str, before: int, want: int) -> int:
+            ssh_ok(sup, command)
+            got = 0
+            for _ in range(20):
+                got = gui_inputs(kind) - before
+                if got >= want:
+                    break
+                time.sleep(0.5)
+            return got
+
+        downs = gui_inputs("down")
+        steps = inputs_after("sim-most ctl turn 1 && sim-most ctl turn 1 && sim-most ctl turn 1", "down", downs, 3)
+        check(steps >= 3, f"turns (C10) reach the manager as steps down: {steps}")
+        ups = gui_inputs("up")
+        steps = inputs_after("sim-most ctl turn -2", "up", ups, 2)
+        check(steps >= 2, f"and back as steps up: {steps}")
+        presses = inputs_after("sim-most ctl push", "select", gui_inputs("select"), 1)
+        check(presses >= 1, f"a press (C20, cluster 1E) as select: {presses}")
+        backs = inputs_after("sim-most ctl key back", "back", gui_inputs("back"), 1)
+        check(backs >= 1, f"the BACK key (C20, sensor 2) as back: {backs}")
+        if ssh_rc(sup, f"test -e /dev/shmem/nbt-manager-gui-live")[0] != 0:
+            start_gui(sup)
+        hmi_signal(sup, b"1 show\n")
+        check(wait_until(lambda: wal(sup)[OURS]["visible"] == 1, 10.0), "shown again for the camera's gate")
+
+        print("\n=== Gate 10: the camera takes the screen ===", flush=True)
         ssh_ok(sup, f"sim-wal sim window {VIDEO} 3 1")
         check(wait_until(lambda: wal(sup)[OURS]["visible"] == 0, 5.0), "a video window shown: the manager hides its window")
         ssh_ok(sup, f"sim-wal sim window {VIDEO} 3 0")
@@ -250,7 +323,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         stop_gui(sup)
         check(wait_until(lambda: OURS not in wal(sup), 10.0), "GUI stopped: its window is gone")
 
-        print("\n=== Gate 9: display failures leave the manager running without a screen ===", flush=True)
+        print("\n=== Gate 11: display failures leave the manager running without a screen ===", flush=True)
         ssh_ok(sup, "echo fail=lock > /dev/shmem/sim-kd.conf")
         rc, out, _ = ssh_rc(sup, f"{LAUNCHER} --display-probe --window --config 2 --hold 0")
         check(rc == 1 and "RESULT FAILED" in out, f"probe with the lock refused -> rc={rc} {out.strip().splitlines()[-1]!r}")
@@ -270,10 +343,11 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         check(wait_until(lambda: OURS in wal(sup), 10.0), "with the display working again the GUI opens its window")
         stop_gui(sup)
 
-        print("\n=== Gate 10: nbt-runner's libraries ===", flush=True)
+        print("\n=== Gate 12: nbt-runner's libraries ===", flush=True)
         rc, out, err = ssh_rc(sup, "DL_DEBUG=libs /var/opt/nbt-manager/manager/slots/0/runner 2>&1; echo EXIT_RC=$?", timeout=20.0)
         text = out + err
-        check("libscreen.so.1" in text, f"the runner asks for the unit's Screen libraries: {text.strip().splitlines()[-3:]}")
+        check("libscreen.so.1" in text or "no application payload" in text,
+              f"the runner asks for the unit's Screen libraries (SDK before 0.23.0) or starts without them: {text.strip().splitlines()[-3:]}")
         rc, out, err = ssh_rc(
             sup,
             "LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/lib/graphics:/lib/graphics/tunnelcreek "
@@ -282,7 +356,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         )
         check("no application payload" in out + err, "with the unit's graphics folders on its path the runner starts")
 
-        print("\n=== Gate 11: restart, then back to stock ===", flush=True)
+        print("\n=== Gate 13: restart, then back to stock ===", flush=True)
         boots = sup.boot_count()
         try:
             ssh_rc(sup, "OnOffDSICommander appreset", timeout=5.0)

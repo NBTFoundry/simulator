@@ -33,6 +33,7 @@ def build_qemu_cmd(
     ssh_port: int,
     overlay_qcow2: str,
     autostart_ssh: bool = True,
+    audiodev: str = "none",
 ) -> list[str]:
     fat_dir = os.path.join(run_dir, "fat")
     os.makedirs(fat_dir, exist_ok=True)
@@ -70,8 +71,33 @@ def build_qemu_cmd(
         "-qmp",
         f"unix:{qmp_sock},server=on,wait=off",
     ]
+    if target.qemu_sound:
+        cmd += ["-audiodev", f"{audiodev},id=snd0", "-device", f"{target.qemu_sound},audiodev=snd0"]
     cmd += target.extra_qemu_args
     return cmd
+
+
+def qemu_audiodev(run_dir: str, headless: bool) -> str:
+    """QEMU's audio back end for a target with a sound card (TargetSpec.qemu_sound).
+
+    As the compositor's ring: played in a window, kept headless (here in
+    <run_dir>/sound.wav, for the gates); NBT_SIM_AUDIO=on|off overrides, NBT_SIM_AUDIODEV
+    names QEMU's back end outright (e.g. "alsa").
+    """
+    forced = os.environ.get("NBT_SIM_AUDIODEV", "")
+    if forced:
+        return forced
+    audio = os.environ.get("NBT_SIM_AUDIO", "")
+    if audio == "off":
+        return "none"
+    if headless and audio != "on":
+        return f"wav,path={os.path.join(run_dir, 'sound.wav')}"
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and os.path.exists(os.path.join(runtime, "pipewire-0")):
+        return "pipewire"
+    if runtime and os.path.exists(os.path.join(runtime, "pulse", "native")):
+        return "pa"
+    return "sdl"
 
 
 class SimSupervisor:
@@ -162,6 +188,7 @@ class SimSupervisor:
             ssh_port=self.ssh_port,
             overlay_qcow2=self.overlay_path,
             autostart_ssh=self.autostart_ssh,
+            audiodev=qemu_audiodev(self.run_dir, self.headless_gpu or not self.enable_gpu),
         )
         self._stop_evt.clear()
         self._boot_evt.clear()

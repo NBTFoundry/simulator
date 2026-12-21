@@ -1,14 +1,29 @@
 # SPDX-License-Identifier: MPL-2.0
 # Original NBT only: the PC's PCI server and serial driver; pax (QNX 6.5's
-# x86 target has no tar).
+# x86 target has no tar); the MOST service's stand-in (sim-most, on the unit's own
+# DSI library from /opt); sound as on the unit's x86 node, io-audio with libasound
+# (here QNX's AC97 driver for QEMU's card).
 [type=link] /sbin/pci-bios=/proc/boot/pci-bios
 [type=link] /bin/pax=/proc/boot/pax
 [type=link] /bin/sim-wal=/proc/boot/sim-wal
+[type=link] /bin/sim-most=/proc/boot/sim-most
+[type=link] /bin/audio-smoke=/proc/boot/audio-smoke
+[type=link] /bin/io-audio=/proc/boot/io-audio
+[type=link] /lib/dll/deva-ctrl-i8x0.so=/proc/boot/deva-ctrl-i8x0.so
+[type=link] /lib/dll/deva-mixer-ac97.so=/proc/boot/deva-mixer-ac97.so
+[type=link] /lib/libasound.so.2=/proc/boot/libasound.so.2
+[type=link] /lib/libasound.so=/proc/boot/libasound.so.2
 [perms=+r,+x data=copy]
 devc-ser8250
 pci-bios
 pax
+io-audio
+deva-ctrl-i8x0.so
+deva-mixer-ac97.so
+libasound.so.2
 sim-wal=@WORK@/sim-wal
+sim-most=@WORK@/sim-most
+audio-smoke=@WORK@/audio-smoke
 # The unit's NVIDIA stack, where the manager opens it (/lib): OpenKODE windows,
 # EGL with lock surface, glClear.
 /lib/libKD.so=@WORK@/kd/libKD.so

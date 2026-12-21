@@ -42,8 +42,12 @@ NBT_TARGET = TargetSpec(
         "e1000": "0x3",
         "ivshmem": "0x4",
         "usb_ehci": "0x5",
+        "sound": "0x6",
     },
-    target_bins=("sim-wal", "kd/libKD.so", "kd/libEGL.so", "kd/libGLESv2_CM.so"),
+    # The unit's x86 node plays through io-audio (USB to the amplifier); here the SDK's
+    # io-audio drives an AC97 card, so libasound programs work as on the unit.
+    qemu_sound="AC97,addr=0x6",
+    target_bins=("sim-wal", "kd/libKD.so", "kd/libEGL.so", "kd/libGLESv2_CM.so", "sim-most", "audio-smoke"),
     opt_layout_dirs=("hmi/data/ro/Plugins", "sys/etc", "sys/bin"),
     opt_layout_links=(),
     opt_minimal_prefixes=("sys/", "hmi/lib/", "hmi/data/ro/Plugins/", "conn/bin/"),

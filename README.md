@@ -38,10 +38,11 @@ without iDrive, or on the original NBT, the manager shows on its own. Each start
 Drop a release (`.nbtr`) on the window: installed as the installer does (Install, or Update
 over one installed; a lower release sequence is refused as on a car), then iDrive starts again
 with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. Closing the
-window stops the simulator. The unit's sound plays on the host's default output (NBT Evo,
-full image). The window runs the guest on the host's clock, the gates count instructions
-(`NBT_SIM_ICOUNT`): under load a counted clock runs slow, and sound with it. Needs X11 or
-XWayland; the original NBT image has no controller or sound yet. Log of a menu start:
+window stops the simulator. The unit's sound plays on the host's default output (NBT Evo's
+full image; the original NBT through QEMU's PipeWire, PulseAudio or SDL output). The window runs
+the guest on the host's clock, the gates count instructions (`NBT_SIM_ICOUNT`): under load a
+counted clock runs slow, and sound with it. Needs X11 or XWayland. The original NBT's controller
+needs the unit's `/opt/sys` files (below). Log of a menu start:
 `~/.cache/nbt-sim/app-<target>.log`.
 
 ## What you need
@@ -52,6 +53,7 @@ None of these are in this repository; `nbt-sim init` reads them where they are.
 | --- | --- | --- |
 | QNX 6.5 SP1 toolchain (`env.sh`, `qcc`, `mkifs`) | `~/src/tools/qnx-6.5sp1-tools` (`--qnx-env`) | both targets |
 | An NBT Evo firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
+| The original NBT's servicebroker and DSI libraries (`opt/sys`), for MOST and the controller: `tools/nbt_unit_opt.py <psdzdata>/swe <dir>` takes them from BMW's flash data | `~/src/reverse/nbt-original/opt` (`--opt`) | original NBT |
 | QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3 | the system | host |
 | `arm-linux-gnueabihf-gcc` and what U-Boot's build needs (its `doc/build/gcc.rst`) | the system (`UBOOT_CROSS`) | Evo |
 
@@ -178,7 +180,7 @@ and keeps the 1.1 GB disk.
   for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
   `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
   the manager's included.
-- **MOST service** (`guest/evo/sim_most.c` → `sim-most`, started at boot):
+- **MOST service** (`guest/common/sim_most.c` → `sim-most`, started at boot; the original NBT's below):
   `MOSTSubSystem.DSYSMOSTServer` 4.5, the service iDrive waits for and NBT Manager takes its
   controller input from. It runs on the unit's own DSI library, loaded from `/opt/sys/lib` at
   run time, and registers at the unit's servicebroker. No ring exists, so it is the ring: client
@@ -285,22 +287,33 @@ display side below is the manager's own reading of the firmware, not a capture f
   and shadows `/opt/sys/bin/WalControl` (`info`, `zorder <id> <z>`, `<id> visible 0|1`).
   `/lib/libKD.so`, `libEGL.so` (with `EGL_KHR_lock_surface`) and `libGLESv2_CM.so` give the
   manager its KD window. Details and the test controls: [guest/nbt/README.md](guest/nbt/README.md).
-- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader, MOST, audio, apps on
-  screen (the runner's `libscreen` under `/lib/graphics/tunnelcreek` is a link-only stub).
+- **MOST service** (`sim-most`, with the unit's `opt/sys` from `--opt`): the unit's servicebroker
+  and `libsys_dsi_base.so.2`, serving `MOSTSubSystemIntel.DSYSMOSTServer` 4.4. The controller is
+  the older CentralControlSystem (`E5.01`): turns in `C10` (the knob's position, sent once as
+  the base when a client registers the controller), keys in `C20`. Same `sim-most ctl` commands
+  as Evo; the window's keys drive it. Without the unit's files no MOST service starts.
+- **Sound**: QEMU's AC'97 card with the SDK's `io-audio -d i8x0`, as the unit's `io-audio`
+  serves `libasound.so.2` programs (`/dev/snd/pcmPreferredp`). Headless the card writes
+  `<run dir>/sound.wav`; in a window it plays on the host (`NBT_SIM_AUDIO=off`: none,
+  `NBT_SIM_AUDIODEV`: QEMU's back end). `audio-smoke [s] [Hz]` plays a sine.
+- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader, apps on screen (the
+  runner's `libscreen` under `/lib/graphics/tunnelcreek` is a link-only stub).
 
-Measured by `tests/verify_nbt.py` (11 gates, 64 checks, manager 0.50.2):
+Measured by `tests/verify_nbt.py` (13 gates, 76 checks, manager 0.50.2):
 
 1. SSH closed until `OPT_DEBUG` runs.
 2. Boot, the installer's probes, the unit's folders.
 3. Shared memory to the host.
-4. Snapshots: `savevm` 70 ms, `loadvm` 36 ms.
-5. The x86 release installed as the installer does (`INSTALLED`, `REFRESHED`); the Evo release refused.
-6. `--display-probe`: red by `glClear`, a gradient through the locked surface, seen on the host.
-7. The manager's menu at 1280×480 after the plugin's focus signal, one z in front of iDrive.
-8. A camera window hides the manager and it comes back; it follows iDrive's z; hidden when no z is left.
-9. A refused lock and a swap that never returns: `DISPLAY failed`, the GUI restarted without a window, `--display-retry`.
-10. `nbt-runner` asks for the unit's Screen libraries; it starts with their folder on its path.
-11. `appreset` restart keeps the install; snapshot reset returns to stock.
+4. Sound: `audio-smoke` through `io-audio`, the tone in QEMU's WAV.
+5. Snapshots: `savevm` 70 ms, `loadvm` 36 ms.
+6. The x86 release installed as the installer does (`INSTALLED`, `REFRESHED`); the Evo release refused.
+7. `--display-probe`: red by `glClear`, a gradient through the locked surface, seen on the host.
+8. The manager's menu at 1280×480 after the plugin's focus signal, one z in front of iDrive.
+9. The controller through the MOST service: the manager registers `E5.01`; turns, a press and BACK reach it.
+10. A camera window hides the manager and it comes back; it follows iDrive's z; hidden when no z is left.
+11. A refused lock and a swap that never returns: `DISPLAY failed`, the GUI restarted without a window, `--display-retry`.
+12. `nbt-runner` asks for the unit's Screen libraries (SDK before 0.23.0) or needs none; it starts.
+13. `appreset` restart keeps the install; snapshot reset returns to stock.
 
 ## Tests
 
@@ -325,7 +338,7 @@ NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
 # the first build. --release FILE gates a release, --build-only builds one.
 QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
 
-# Original NBT gates (11/11, 65 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
+# Original NBT gates (13/13); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
 # else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_nbt.py
 ```

@@ -2,7 +2,8 @@
 /*
  * audio-smoke [seconds] [hz]: plays a sine (default 1 s, 1000 Hz, 44100 Hz stereo) the way
  * an application does on the unit: QNX's PCM API from the unit's own libasound
- * (/opt/mm/lib/libasound), so through dev-libasound and A2I into sim-ioamp, then the host.
+ * (NBT Evo: /opt/mm/lib/libasound, so through dev-libasound and A2I into sim-ioamp, then
+ * the host), else libasound.so.2 (the original NBT: io-audio).
  * Prints "AUDIO_SMOKE: PASS <frames>" once everything was written and played out.
  */
 #include <dlfcn.h>

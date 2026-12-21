@@ -217,15 +217,28 @@ fi
 # 5. Start real servicebroker (verified clean) + clean-room /dev/starter.
 # Unmodified BMW starter stays blocked on Interface 36 (OMAP5 NET / WAIT_VARIANT),
 # so starter-sim serves /dev/starter/start and OPT_DEBUG until Phase 2/3 adds variant stubs.
-if test -x /opt/sys/bin/servicebroker -a -r /etc/servicebroker.cfg; then
-    /opt/sys/bin/servicebroker -i1000 -t -f/etc/servicebroker.cfg >/tmp/servicebroker.log 2>&1 &
+# Its configuration: NBT Evo's in /etc, the original NBT's in /opt/sys/etc.
+SB_CFG=/etc/servicebroker.cfg
+test -r $SB_CFG || SB_CFG=/opt/sys/etc/servicebroker.cfg
+if test -x /opt/sys/bin/servicebroker -a -r $SB_CFG; then
+    /opt/sys/bin/servicebroker -i1000 -t -f$SB_CFG >/tmp/servicebroker.log 2>&1 &
+    waitfor /srv/servicebroker 5
     echo "[boot] started real servicebroker"
 fi
-# The MOST service iDrive and NBT Manager are clients of (NBT Evo; it speaks through
-# the unit's own DSI library, so only where /opt holds it).
+# The MOST service iDrive and NBT Manager are clients of (it speaks through the unit's own
+# DSI library, so only where /opt holds it: NBT Evo's gpp library, the original NBT's C one).
 if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
     sim-most >/tmp/sim-most.log 2>&1 &
-    echo "[boot] started sim-most (MOSTSubSystem.DSYSMOSTServer)"
+    echo "[boot] started sim-most (DSYSMOSTServer)"
+elif test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.so.2; then
+    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-most >/tmp/sim-most.log 2>&1 &
+    echo "[boot] started sim-most (DSYSMOSTServer)"
+fi
+# Sound on the original NBT: io-audio on the PC's AC97 card (libasound programs).
+if test -x /proc/boot/io-audio -a -e /proc/boot/deva-ctrl-i8x0.so; then
+    io-audio -d i8x0 >/tmp/io-audio.log 2>&1 &
+    waitfor /dev/snd/pcmPreferredp 5
+    echo "[boot] started io-audio (i8x0)"
 fi
 # The audio router's stand-in (NBT Evo: A2I inputs under /dev/io-amp, played to the host)
 # and the unit's own dev-libasound on it, as the car starts it (libasound programs).

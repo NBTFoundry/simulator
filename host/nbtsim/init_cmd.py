@@ -19,6 +19,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 DEFAULT_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim")
 DEFAULT_QNX_TOOLS = os.path.expanduser("~/src/tools/qnx-6.5sp1-tools")
 DEFAULT_OPT_DIR = os.path.expanduser("~/src/reverse/opt")
+# The original NBT's few /opt files (tools/nbt_unit_opt.py), taken when there.
+DEFAULT_NBT_OPT_DIR = os.path.expanduser("~/src/reverse/nbt-original/opt")
 
 
 def target_cache_dir(target: TargetSpec, cache_root: str = DEFAULT_CACHE_ROOT) -> str:
@@ -202,6 +204,8 @@ def run_init(
     os.makedirs(cache, exist_ok=True)
     if opt_dir is None and target.opt_required:
         opt_dir = DEFAULT_OPT_DIR
+    elif opt_dir is None and target.id == "nbt" and os.path.isdir(DEFAULT_NBT_OPT_DIR):
+        opt_dir = DEFAULT_NBT_OPT_DIR
     keys_dir = os.path.join(cache, "ssh_keys")
     _generate_ssh_host_keys(keys_dir)
 

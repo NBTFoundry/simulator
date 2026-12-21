@@ -13,6 +13,7 @@ from .app import add_parsers as add_app_parsers
 from .gpu import gpu_rpc
 from .init_cmd import (
     DEFAULT_CACHE_ROOT,
+    DEFAULT_NBT_OPT_DIR,
     DEFAULT_OPT_DIR,
     DEFAULT_QNX_TOOLS,
     run_init,
@@ -219,7 +220,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument(
         "--opt",
         default=None,
-        help=f"The unit's /opt dump (evo: {DEFAULT_OPT_DIR}; nbt: none, a skeleton /opt)",
+        help=f"The unit's /opt dump (evo: {DEFAULT_OPT_DIR}; nbt: {DEFAULT_NBT_OPT_DIR} if there, "
+        "from tools/nbt_unit_opt.py, else a skeleton /opt without the MOST service)",
     )
     pi.add_argument(
         "--etc",

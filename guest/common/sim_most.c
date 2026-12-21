@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
- * sim-most: the unit's MOST service (MOSTSubSystem.DSYSMOSTServer 4.5) for the simulator.
+ * sim-most: the unit's MOST service (DSYSMOSTServer) for the simulator: NBT Evo's
+ * MOSTSubSystem 4.5, the original NBT's MOSTSubSystemIntel 4.4 (x86 build).
  *
  * iDrive and NBT Manager are clients of that service: iDrive waits for it during its
  * start, the manager takes its controller input and its MOST bridge from it. No ring
@@ -18,9 +19,14 @@
  * (iDrive's clock, coded "no automatic time", takes it from there), and trip computer
  * averages (My Vehicle's consumption and speed).
  *
- * It speaks through the unit's own DSI library (libsys_dsi_base.gpp.so.4, loaded at
- * run time from /opt/sys/lib: the simulator holds none of it), which registers the
- * service at servicebroker and carries the connections.
+ * It speaks through the unit's own DSI library (NBT Evo's libsys_dsi_base.gpp.so.4, the
+ * original NBT's libsys_dsi_base.so.2, loaded at run time from /opt/sys/lib: the
+ * simulator holds none of it), which registers the service at servicebroker and carries
+ * the connections. Both libraries lay out their server alike (the asserts below).
+ *
+ * The controller: NBT Evo's iDrive reads CentralControlSystem35up (E5.03 C46/C47), the
+ * original NBT's only the older CentralControlSystem (E5.01 C10/C20); each build reports
+ * its unit's.
  *
  *   sim-most [-d <device id>] [-q]       the server
  *   sim-most ctl status                  clients, registrations, registry
@@ -138,7 +144,17 @@ static struct {
 
 enum { RES_OK = 0x200, RES_DATA_OK = 0x202, CMD_DATA_RESPONSE = 8 };
 
-/* ---- DSYSMOSTServer 4.5 ---- */
+/* ---- DSYSMOSTServer ---- */
+
+#ifdef __X86__
+#define DSI_LIBRARY  "libsys_dsi_base.so.2"
+#define MOST_ROLE    "MOSTSubSystemIntel"
+#define MOST_MINOR   4
+#else
+#define DSI_LIBRARY  "libsys_dsi_base.gpp.so.4"
+#define MOST_ROLE    "MOSTSubSystem"
+#define MOST_MINOR   5
+#endif
 
 enum {
     REQ_REGISTER_DEVICES = 0x0, REQ_REGISTER_DEVCTRLS = 0x1, REQ_PROCESS_MESSAGE = 0x2,
@@ -269,6 +285,46 @@ static void *sender_thread(void *arg) {
     return NULL;
 }
 
+static void out_queue(struct out_item *it) {
+    pthread_mutex_lock(&g_out_lock);
+    if (g_out_tail) g_out_tail->next = it; else g_out_head = it;
+    g_out_tail = it;
+    pthread_cond_signal(&g_out_cond);
+    pthread_mutex_unlock(&g_out_lock);
+}
+
+/*
+ * The answer to the request being served, to its client alone, queued as the rest: the
+ * original NBT's client library sends its next request from the thread that takes our
+ * answers (the manager registers its controllers as soon as it is registered), so an
+ * answer sent from here would stop both. Sequence number: the client's subscription to
+ * the answer, else its request's.
+ */
+static int respond(dsi_server *s, unsigned result, unsigned id, const dsi_stream *payload) {
+    const struct dsi_notif_table *t = s->notifs;
+    uint32_t len = payload->size > 16 ? payload->size - 16 : 0;
+    struct out_item *it;
+    int i, j;
+    for (j = 0; s->clients && j < s->clients->count && s->clients->c[j].client != s->cur_client; j++) {}
+    if (!s->clients || j == s->clients->count) {
+        logf_("answer %08x: no connection %llx", id, (unsigned long long)s->cur_client);
+        return 0;
+    }
+    it = malloc(sizeof *it + len);
+    if (!it) return 0;
+    it->next = NULL;
+    it->channel[0] = s->clients->c[j].to_client[0];
+    it->channel[1] = s->clients->c[j].to_client[1];
+    it->client = s->cur_client;
+    it->event[0] = 0; it->event[1] = result; it->event[2] = id; it->event[3] = (uint32_t)s->cur_seq;
+    for (i = 0; t && i < t->count; i++)
+        if (t->e[i].client == s->cur_client && t->e[i].id == id) it->event[3] = t->e[i].seq;
+    it->len = len;
+    if (len) memcpy(it->data, (const uint8_t *)payload->buffer + 16, len);
+    out_queue(it);
+    return 1;
+}
+
 /* On the server's thread. `sessions`: of the clients that registered their notifications
  * and are to get this one; NULL for an attribute, which every subscriber gets. */
 static int post(dsi_server *s, unsigned result, unsigned id, const dsi_stream *payload, const int *sessions, int nsessions) {
@@ -294,11 +350,7 @@ static int post(dsi_server *s, unsigned result, unsigned id, const dsi_stream *p
         it->event[0] = 0; it->event[1] = result; it->event[2] = id; it->event[3] = e->seq;
         it->len = len;
         if (len) memcpy(it->data, (const uint8_t *)payload->buffer + 16, len);
-        pthread_mutex_lock(&g_out_lock);
-        if (g_out_tail) g_out_tail->next = it; else g_out_head = it;
-        g_out_tail = it;
-        pthread_cond_signal(&g_out_cond);
-        pthread_mutex_unlock(&g_out_lock);
+        out_queue(it);
         posted++;
     }
     return posted;
@@ -596,6 +648,22 @@ static void *clock_thread(void *arg) {
 
 /* ---- the library's callbacks: all on the server's thread ---- */
 
+/*
+ * The library's writer: it asks for an attribute's value when a client subscribes and
+ * sends it from this thread when we return 1, which stops the original NBT's client as an
+ * answer would (see respond). The value is queued to the subscriber instead and 0 tells
+ * the library there is nothing to send.
+ */
+static int lib_write_attribute(dsi_server *s, dsi_stream *out, unsigned id, int update, int pos, int count) {
+    dsi_stream v;
+    (void)out;
+    D.Open(&v);
+    if (most_write_attribute(s, &v, id, update, pos, count) && !respond(s, RES_DATA_OK, id, &v))
+        post(s, RES_DATA_OK, id, &v, NULL, 0);
+    D.Close(&v);
+    return 0;
+}
+
 static int most_get_response(dsi_server *s, unsigned request) {
     (void)s;
     if (request == REQ_REGISTER_CLIENT || request == REQ_REGISTER_CLIENT_EXT) return (int)RSP_MOST_CLIENT;
@@ -652,8 +720,7 @@ static void register_client(dsi_server *s, dsi_stream *in, unsigned id) {
     D.Open(&out);
     wr(&out, &cid, 4, 4);
     wr(&out, &S.device_id, 2, 2);
-    D.ServerClearActiveSessions(s);      /* the answer is this client's alone */
-    D.ServerSendResponse(s, RES_OK, RSP_MOST_CLIENT, &out);
+    respond(s, RES_OK, RSP_MOST_CLIENT, &out);
     D.Close(&out);
 }
 
@@ -685,6 +752,12 @@ static void keys_request(dsi_server *s, dsi_stream *in, unsigned id) {
     }
     logf_("req %s client %u \"%s\":%s", kReqNames[id], (unsigned)cid, c ? c->name : "?", text);
     if (changed) registry_changed(s);
+#ifdef __X86__
+    /* The knob's position as the controller reports it on start-up: the client's base. */
+    if (c && id == REQ_REGISTER_DEVCTRLS && strstr(text, " E501"))
+        for (i = 0; i < S.nvalues; i++)
+            if (S.values[i].fblock == 0xe5 && S.values[i].inst == 0x01 && S.values[i].fn == 0xc10) car_report(s, &S.values[i]);
+#endif
 }
 
 static void most_process_request(dsi_server *s, dsi_stream *in, unsigned id) {
@@ -741,8 +814,7 @@ static void most_process_request(dsi_server *s, dsi_stream *in, unsigned id) {
         logf_("req registerMOSTSubnet %04X \"%s\"", subnet, c ? c->name : "?");
         D.Open(&out);
         wr(&out, &u, 4, 4);
-        D.ServerClearActiveSessions(s);
-        D.ServerSendResponse(s, RES_OK, RSP_MOST_SUBNET, &out);
+        respond(s, RES_OK, RSP_MOST_SUBNET, &out);
         D.Close(&out);
         break;
     }
@@ -804,18 +876,58 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
 }
 
 /*
- * The controller as iDrive and NBT Manager read it: CentralControlSystem35up, FBlock E5
- * instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,
+ * The controller as NBT Evo's iDrive and NBT Manager read it: CentralControlSystem35up,
+ * FBlock E5 instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,
  * position (2, absolute), press, tilt (0 centred, 1 up, 4 right, 7 down, 10 left), 3 unused;
  * iDrive drops a shorter one and keeps asking) and PushButtonsState (C47: one byte a key,
  * MENU, BACK, OPTION first). Both are values of the car, so a notification request gets
  * the state.
  */
-static void controller_report(dsi_server *s, uint16_t fn, const uint8_t *data, int len) {
+static void controller_report(dsi_server *s, uint8_t inst, uint16_t fn, const uint8_t *data, int len) {
     struct car_value *v = NULL;
-    if (car_store(0xe5, 0x03, fn, data, len, &v) >= 0) car_report(s, v);
+    if (car_store(0xe5, inst, fn, data, len, &v) >= 0) car_report(s, v);
 }
 
+#ifdef __X86__
+/*
+ * The original NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
+ * the knob's position in ccsRotaryEncoder (C10, 7 bytes: counter, 0, 0 (FF: no value),
+ * position (2), 1E, 0 (else a new base)) and each key in ccsPushButton (C20, 7 bytes:
+ * counter, 0, 0, state (1 pressed, 0 released), direction (tilt: 1 up, 2 right, 4 down,
+ * 8 left), cluster (1E the press, sensor 1; 1D the tilt; 00 the hard keys, sensor bit
+ * 1 MENU, 2 BACK, 4 OPTION), sensor).
+ */
+static void ccs_button(dsi_server *s, uint8_t *counter, uint8_t direction, uint8_t cluster, uint8_t sensor) {
+    uint8_t b[7] = { 0, 0, 0, 1, 0, 0, 0 };
+    b[0] = (*counter)++; b[4] = direction; b[5] = cluster; b[6] = sensor;
+    controller_report(s, 0x01, 0xc20, b, sizeof b);
+    b[0] = (*counter)++; b[3] = 0; b[4] = 0;
+    controller_report(s, 0x01, 0xc20, b, sizeof b);
+}
+
+static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
+    static uint16_t position = 100;
+    static uint8_t counter;
+    uint8_t knob[7] = { 0, 0, 0, 0, 0, 0x1e, 0 };
+
+    if (!strcmp(cmd, "turn")) {
+        position = (uint16_t)(position + atoi(arg));
+        knob[0] = counter++; knob[3] = (uint8_t)(position >> 8); knob[4] = (uint8_t)position;
+        controller_report(s, 0x01, 0xc10, knob, sizeof knob);
+    } else if (!strcmp(cmd, "push")) {
+        ccs_button(s, &counter, 0, 0x1e, 0x01);
+    } else if (!strcmp(cmd, "tilt")) {
+        uint8_t d = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 2 : !strcmp(arg, "down") ? 4 : !strcmp(arg, "left") ? 8 : 0;
+        if (!d) return -1;
+        ccs_button(s, &counter, d, 0x1d, 0);
+    } else if (!strcmp(cmd, "key")) {
+        uint8_t k = !strcmp(arg, "menu") ? 1 : !strcmp(arg, "back") ? 2 : !strcmp(arg, "option") ? 4 : 0;
+        if (!k) return -1;
+        ccs_button(s, &counter, 0, 0, k);
+    } else return 0;
+    return 1;
+}
+#else
 static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
     static uint16_t position = 100;
     static uint8_t counter;
@@ -834,20 +946,21 @@ static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
 
     if (key >= 0) {
         keys[key] = 1;
-        controller_report(s, 0xc47, keys, sizeof keys);
+        controller_report(s, 0x03, 0xc47, keys, sizeof keys);
         keys[key] = 0;
-        controller_report(s, 0xc47, keys, sizeof keys);
+        controller_report(s, 0x03, 0xc47, keys, sizeof keys);
         return 1;
     }
     knob[0] = counter++; knob[1] = (uint8_t)(position >> 8); knob[2] = (uint8_t)position;
     knob[3] = (uint8_t)press; knob[4] = (uint8_t)tilt;
-    controller_report(s, 0xc46, knob, sizeof knob);
+    controller_report(s, 0x03, 0xc46, knob, sizeof knob);
     if (press || tilt) {
         knob[0] = counter++; knob[3] = knob[4] = 0;
-        controller_report(s, 0xc46, knob, sizeof knob);
+        controller_report(s, 0x03, 0xc46, knob, sizeof knob);
     }
     return 1;
 }
+#endif
 
 static void most_internal_event(dsi_server *s, int a, int b) {
     struct ctl_req *r = (struct ctl_req *)(intptr_t)a;
@@ -991,7 +1104,7 @@ static void on_term(int sig) {
 }
 
 static int load_dsi(void) {
-    static const char *const kPaths[] = { "libsys_dsi_base.gpp.so.4", "/opt/sys/lib/libsys_dsi_base.gpp.so.4" };
+    static const char *const kPaths[] = { DSI_LIBRARY, "/opt/sys/lib/" DSI_LIBRARY };
     static const struct { const char *name; size_t at; } kSyms[] = {
 #define SYM(field, name) { name, offsetof(__typeof__(D), field) }
         SYM(Init, "DSIInit"), SYM(ServerInit, "DSIServerInit"), SYM(ServerRun, "DSIServerRun"),
@@ -1047,9 +1160,17 @@ int main(int argc, char **argv) {
         /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
          * is and a key only asks for the display. */
         car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
-        /* The controller at rest: its knob (C46) and its keys (C47). */
+        /* The controller at rest: its knob (C46) and its keys (C47); the older one's
+         * (C10, C20). */
+#ifdef __X86__
+        static const uint8_t kCcsKnob[7] = { 0, 0, 0, 0, 100, 0x1e, 0 };
+        (void)kKnob; (void)kRest;
+        car_store(0xe5, 0x01, 0xc10, kCcsKnob, sizeof kCcsKnob, NULL);
+        car_store(0xe5, 0x01, 0xc20, kRest, 7, NULL);
+#else
         car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
         car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
+#endif
     }
     {
         /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's
@@ -1064,8 +1185,8 @@ int main(int argc, char **argv) {
     }
 
     D.Init();
-    D.ServerInit(&S.dsi, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
-    S.dsi.write_attribute = most_write_attribute;
+    D.ServerInit(&S.dsi, "DSYSMOSTServer", MOST_ROLE, 4, MOST_MINOR);
+    S.dsi.write_attribute = lib_write_attribute;
     S.dsi.process_request = most_process_request;
     S.dsi.internal_event = most_internal_event;
     S.dsi.get_response = most_get_response;
