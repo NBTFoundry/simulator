@@ -14,6 +14,8 @@ are the iDrive controller:
   O                           OPTION
 
 A release (.nbtr) dropped on the window is installed and iDrive started again with it.
+An application package (.nbt) dropped on the original NBT's window comes from a phone
+paired earlier: confirm Install on the screen (Up, then Enter), as in a car.
 Closing the window stops the simulator. Each start is a clean unit (--keep: the
 previous run's disk).
 
@@ -27,14 +29,17 @@ import argparse
 import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Optional
 
 from .init_cmd import DEFAULT_CACHE_ROOT
 from .manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc, update_manager
+from .phone import SimPhone, install_package
 from .qemu import SimSupervisor
 from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
 from .targets import get_target
@@ -94,6 +99,8 @@ class App:
         self.release: Optional[str] = None if args.release == "none" else (
             os.path.abspath(args.release) if args.release else newest_release(x86=self.target.id == "nbt"))
         self.idrive = False
+        self.phone: Optional[SimPhone] = None
+        self.uploading = False
         self.version: Optional[str] = None
         self.shell: Optional[GuestShell] = None
 
@@ -157,9 +164,36 @@ class App:
         time.sleep(3.0)
         self.sh("slay -s KILL HmiMain3D 2>/dev/null; true")
 
+    def upload(self, path: str) -> None:
+        """An application package from the phone, on a thread of its own: the keys go on
+        to the guest meanwhile, for Install on the review."""
+        name = os.path.basename(path)
+        try:
+            if self.phone is None:
+                self.phone = SimPhone(self.sup)
+                self.phone.trust()
+            result = install_package(self.phone, path, timeout=600.0,
+                                     log=lambda text: self.title(f"{name}: confirm Install on the screen"),
+                                     confirm=False)
+            state = result[1] if len(result) > 1 else "?"
+            self.title(f"{name}: {state}" + (f" ({result[2]})" if len(result) > 2 and state != "installed" else ""))
+        except Exception as exc:
+            self.title(f"{name}: not installed ({exc})")
+        finally:
+            self.uploading = False
+
     def dropped(self, path: str) -> Optional[str]:
+        if path.endswith(".nbt") and os.path.isfile(path):
+            if not self.target.phone_ip:
+                self.title(f"{os.path.basename(path)}: this target has no phone Wi-Fi yet; install apps on the original NBT")
+            elif self.uploading:
+                self.title(f"{os.path.basename(path)}: one package at a time")
+            else:
+                self.uploading = True
+                threading.Thread(target=self.upload, args=(path,), daemon=True).start()
+            return None
         if not path.endswith(".nbtr") or not os.path.isfile(path):
-            self.title(f"not a manager release (.nbtr): {os.path.basename(path)}")
+            self.title(f"not a manager release (.nbtr) or an application (.nbt): {os.path.basename(path)}")
             return None
         self.stop_screen()
         try:
@@ -172,6 +206,8 @@ class App:
         return self.version
 
     def run(self) -> int:
+        # Stopped from outside (a logout, kill): the emulator stops with it, as on closing.
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
         self.sup.start()
         try:
             self.title("booting")
@@ -214,6 +250,8 @@ class App:
         finally:
             if self.shell is not None:
                 self.shell.close()
+            if self.phone is not None:
+                self.phone.close()
             self.sup.stop()
 
 

@@ -21,6 +21,9 @@ nbt)
     CAR_IP=169.254.199.99
     INTERNAL_IP=160.48.199.99
     INTERNAL_MASK=255.255.255.128
+    # iDrive's Wi-Fi access point, where the phone reaches the manager: a second card.
+    PHONE_IF=uap
+    PHONE_IP=172.16.222.1
     # Its screen: NVIDIA's WAL compositor, 1280x480 (sim-screen's WAL mode).
     export NBT_SIM_COMPOSITOR=wal
     export NBT_SIM_PANEL=1280x480
@@ -150,7 +153,11 @@ if test "$MODE" = "provision"; then
 fi
 
 # 2. Start stock QNX io-pkt-v6-hc with stock devnp-e1000.so + lsm-qnet.so
-io-pkt-v6-hc -d e1000
+if test -n "$PHONE_IF"; then
+    io-pkt-v6-hc -d e1000 pci=0 -d e1000 pci=1,name=$PHONE_IF
+else
+    io-pkt-v6-hc -d e1000
+fi
 waitfor /dev/socket 5
 i=0
 while test "$i" -lt 10; do
@@ -165,6 +172,10 @@ ifconfig en0 10.0.2.15 netmask 255.255.255.0 up
 ifconfig en0 alias $CAR_IP netmask 255.255.0.0
 ifconfig en0 alias $INTERNAL_IP netmask $INTERNAL_MASK
 route add default 10.0.2.2
+if test -n "$PHONE_IF" && ifconfig ${PHONE_IF}0 >/dev/null 2>&1; then
+    ifconfig ${PHONE_IF}0 $PHONE_IP netmask 255.255.255.0 up
+    echo "[boot] phone Wi-Fi: ${PHONE_IF}0 $PHONE_IP"
+fi
 if ifconfig wm0 >/dev/null 2>&1; then
     QNET_BIND="bind=wm0"
 else

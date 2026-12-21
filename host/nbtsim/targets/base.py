@@ -68,6 +68,9 @@ class TargetSpec:
     # A sound card QEMU plays through its own audio back end (qemu_audiodev), e.g.
     # "AC97,addr=0x6"; empty: the guest plays into the shared-memory ring instead.
     qemu_sound: str = ""
+    # The address on which the phone reaches the manager (the unit's Wi-Fi, a second
+    # card in pci_addrs["wifi"]); its port 8080 is forwarded to SimSupervisor.phone_port.
+    phone_ip: str = ""
 
     @property
     def plugins_dir(self) -> str:

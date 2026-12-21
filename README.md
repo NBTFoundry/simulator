@@ -37,8 +37,10 @@ without iDrive, or on the original NBT, the manager shows on its own. Each start
 
 Drop a release (`.nbtr`) on the window: installed as the installer does (Install, or Update
 over one installed; a lower release sequence is refused as on a car), then iDrive starts again
-with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. Closing the
-window stops the simulator. The unit's sound plays on the host's default output (NBT Evo's
+with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. On the
+original NBT an application package (`.nbt`) dropped on the window comes from a phone paired
+earlier: confirm Install on the screen (Up, Enter), then Open. Closing the window stops the
+simulator. The unit's sound plays on the host's default output (NBT Evo's
 full image; the original NBT through QEMU's PipeWire, PulseAudio or SDL output). The window runs
 the guest on the host's clock, the gates count instructions (`NBT_SIM_ICOUNT`): under load a
 counted clock runs slow, and sound with it. Needs X11 or XWayland. The original NBT's controller
@@ -54,7 +56,8 @@ None of these are in this repository; `nbt-sim init` reads them where they are.
 | QNX 6.5 SP1 toolchain (`env.sh`, `qcc`, `mkifs`) | `~/src/tools/qnx-6.5sp1-tools` (`--qnx-env`) | both targets |
 | An NBT Evo firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
 | The original NBT's servicebroker and DSI libraries (`opt/sys`), for MOST and the controller: `tools/nbt_unit_opt.py <psdzdata>/swe <dir>` takes them from BMW's flash data | `~/src/reverse/nbt-original/opt` (`--opt`) | original NBT |
-| QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3 | the system | host |
+| QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3, `openssl` | the system | host |
+| An x86 application package (`*-x86.nbt`, e.g. a release's `doom-<version>-x86.nbt`), for the application gate | `~/.cache/nbt-sim/apps` (`NBT_SIM_X86_APP`) | original NBT |
 | `arm-linux-gnueabihf-gcc` and what U-Boot's build needs (its `doc/build/gcc.rst`) | the system (`UBOOT_CROSS`) | Evo |
 
 NBT Evo's boot pieces are built from the submodules (`git submodule update --init`):
@@ -296,10 +299,16 @@ display side below is the manager's own reading of the firmware, not a capture f
   serves `libasound.so.2` programs (`/dev/snd/pcmPreferredp`). Headless the card writes
   `<run dir>/sound.wav`; in a window it plays on the host (`NBT_SIM_AUDIO=off`: none,
   `NBT_SIM_AUDIODEV`: QEMU's back end). `audio-smoke [s] [Hz]` plays a sine.
-- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader, apps on screen (the
-  runner's `libscreen` under `/lib/graphics/tunnelcreek` is a link-only stub).
+- **Phone**: iDrive's Wi-Fi access point `uap0` (172.16.222.1) is a second card, its port
+  8080 forwarded to the host (`SimSupervisor.phone_port`: the SSH port + 6000, 8223 by
+  default). `host/nbtsim/phone.py` is a phone paired earlier (its trust record written in the
+  guest) speaking the manager's signed phone protocol: it uploads packages, reads the apps and
+  their logs; Install and Open are pressed with the controller, as in a car.
+- **Applications**: they draw through the same KD/EGL stand-ins as the manager (SDK 0.23.0
+  and later: by the CPU, no GL) and play through `io-audio`.
+- **Not there yet**: the unit's iDrive (`HmiMain`) and its plugin loader.
 
-Measured by `tests/verify_nbt.py` (13 gates, 76 checks, manager 0.50.2):
+Measured by `tests/verify_nbt.py` (14 gates, 86 checks, manager 0.51.0, Doom 1.4.0 x86):
 
 1. SSH closed until `OPT_DEBUG` runs.
 2. Boot, the installer's probes, the unit's folders.
@@ -313,7 +322,9 @@ Measured by `tests/verify_nbt.py` (13 gates, 76 checks, manager 0.50.2):
 10. A camera window hides the manager and it comes back; it follows iDrive's z; hidden when no z is left.
 11. A refused lock and a swap that never returns: `DISPLAY failed`, the GUI restarted without a window, `--display-retry`.
 12. `nbt-runner` asks for the unit's Screen libraries (SDK before 0.23.0) or needs none; it starts.
-13. `appreset` restart keeps the install; snapshot reset returns to stock.
+13. An x86 application from the phone: uploaded, Install and Open with the controller, its window
+    in front of iDrive, its picture, its sound, its log read back.
+14. `appreset` restart keeps the install; snapshot reset returns to stock.
 
 ## Tests
 
@@ -334,11 +345,14 @@ NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
 # (full image; NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr)
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
 # The same on a build of ../manager's HEAD (the commit to tag): built as the release workflow
-# does, signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>/; 2 min after
-# the first build. --release FILE gates a release, --build-only builds one.
+# does, signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/; 2 min
+# after the first build. --release FILE gates a release, --build-only builds one.
 QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
+# The original NBT's release of it, through tests/verify_nbt.py (under the QEMU lock)
+QNX_ENV=... QNX_SCREEN_LIBDIR_X86=... RHMI_LIBDIR_X86=... python3 tools/manager_gate.py --target nbt
 
-# Original NBT gates (13/13); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
-# else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr
+# Original NBT gates (14/14, 75 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
+# else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr; the application from
+# NBT_SIM_X86_APP, else the newest ~/.cache/nbt-sim/apps/*-x86.nbt
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_nbt.py
 ```

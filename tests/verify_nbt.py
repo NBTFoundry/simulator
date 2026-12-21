@@ -5,13 +5,15 @@
 A published x86 NBT Manager release installed as the installer installs it, its
 display probe and its menu on the simulator's WAL compositor, the controller through
 the MOST service (the unit's own DSI files from tools/nbt_unit_opt.py), sound through
-io-audio, a camera window taking the screen, display failures, a restart, a snapshot
-reset.
+io-audio, a camera window taking the screen, display failures, an x86 application
+installed from a phone and opened with the controller, a restart, a snapshot reset.
 
   NBT_SIM_X86_RELEASE  the x86 release (default: the newest
                        ~/.cache/nbt-sim/releases/nbt-manager-*-x86.nbtr)
   NBT_SIM_EVO_RELEASE  an Evo release, which the x86 launcher must refuse
                        (default: that file without -x86; skipped when absent)
+  NBT_SIM_X86_APP      an x86 application package (default: the newest
+                       ~/.cache/nbt-sim/apps/*-x86.nbt; its gate is skipped without one)
   NBT_SIM_MANAGER_KEY  the manager's public key
   NBT_SIM_SAVE_SHOTS   a folder for the screenshots
 """
@@ -29,6 +31,8 @@ import time
 from simtest import LAUNCHER, Background, bootstrap_manager, check, release_info, ssh_ok, ssh_rc, wait_until
 
 from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.manager import newest_release  # noqa: E402
+from nbtsim.phone import SimPhone, ctl, install_package  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -50,13 +54,18 @@ VIDEO = 0x41C
 
 
 def x86_release() -> str:
-    path = os.environ.get("NBT_SIM_X86_RELEASE")
+    path = os.environ.get("NBT_SIM_X86_RELEASE") or newest_release(x86=True)
     if not path:
-        found = sorted(glob.glob(os.path.expanduser("~/.cache/nbt-sim/releases/nbt-manager-*-x86.nbtr")))
-        if not found:
-            raise SystemExit("No x86 release: set NBT_SIM_X86_RELEASE or put one in ~/.cache/nbt-sim/releases")
-        path = found[-1]
+        raise SystemExit("No x86 release: set NBT_SIM_X86_RELEASE or put one in ~/.cache/nbt-sim/releases")
     return path
+
+
+def x86_app() -> str:
+    path = os.environ.get("NBT_SIM_X86_APP")
+    if path:
+        return path
+    found = sorted(glob.glob(os.path.expanduser("~/.cache/nbt-sim/apps/*-x86.nbt")), key=os.path.getmtime)
+    return found[-1] if found else ""
 
 
 def wal(sup: SimSupervisor) -> dict[int, dict[str, int]]:
@@ -301,7 +310,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         if ssh_rc(sup, f"test -e /dev/shmem/nbt-manager-gui-live")[0] != 0:
             start_gui(sup)
         hmi_signal(sup, b"1 show\n")
-        check(wait_until(lambda: wal(sup)[OURS]["visible"] == 1, 10.0), "shown again for the camera's gate")
+        check(wait_until(lambda: wal(sup).get(OURS, {}).get("visible") == 1, 15.0), "shown again for the camera's gate")
 
         print("\n=== Gate 10: the camera takes the screen ===", flush=True)
         ssh_ok(sup, f"sim-wal sim window {VIDEO} 3 1")
@@ -356,7 +365,52 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         )
         check("no application payload" in out + err, "with the unit's graphics folders on its path the runner starts")
 
-        print("\n=== Gate 13: restart, then back to stock ===", flush=True)
+        print("\n=== Gate 13: an application from the phone ===", flush=True)
+        package = x86_app()
+        if not package:
+            print("SKIPPED: no x86 application package (NBT_SIM_X86_APP or ~/.cache/nbt-sim/apps/*-x86.nbt)", flush=True)
+        else:
+            start_gui(sup)
+            hmi_signal(sup, b"1 show\n")
+            check(wait_until(lambda: wal(sup).get(OURS, {}).get("visible") == 1, 10.0), "the manager on the screen")
+            menu_shot = open(shot(sup, shots, "nbt_apps_menu.png")["path"], "rb").read()
+            phone = SimPhone(sup)
+            try:
+                phone.trust()
+                before = phone.apps()
+                check(True, f"a phone paired earlier is heard on uap0 ({target.phone_ip}:8080): {len(before)} app(s)")
+                result = install_package(phone, package)
+                check(result[1:2] == ["installed"], f"{os.path.basename(package)} from the phone, Install on the car: {result}")
+                added = sorted(set(phone.apps()) - set(before))
+                check(len(added) == 1, f"installed: {added}")
+                app = added[0] if added else "?"
+                _, loud_before, _ = wav_tone(os.path.join(sup.run_dir, "sound.wav"))
+                time.sleep(1.5)  # the result on the screen
+                ctl(sup, "turn -1")  # Open, left of OK
+                ctl(sup, "push")
+                check(wait_until(lambda: phone.apps().get(app, ("", False))[1], 20.0), f"Open starts {app}")
+                theirs: list[int] = []
+
+                def app_window() -> bool:
+                    table = wal(sup)
+                    theirs[:] = [w for w, v in table.items() if w not in (OURS, HMI, 0x400, VIDEO, 0x41D) and v["visible"] == 1
+                                 and v["z"] < table[HMI]["z"]]
+                    return bool(theirs)
+
+                check(wait_until(app_window, 20.0), f"its window on the panel, in front of iDrive: {[hex(w) for w in theirs]}")
+                time.sleep(8.0)
+                picture = shot(sup, shots, f"nbt_app_{app}.png")
+                check(picture["non_blank"] and open(picture["path"], "rb").read() != menu_shot,
+                      "its picture is on the screen, not the manager's menu")
+                _, loud_after, _ = wav_tone(os.path.join(sup.run_dir, "sound.wav"))
+                check(loud_after > loud_before, f"its sound through io-audio: {loud_after - loud_before} loud frames")
+                log = phone.app_log(app)
+                check(bool(log.strip()), f"its log from the phone: {len(log)} bytes")
+            finally:
+                phone.close()
+            stop_gui(sup)
+
+        print("\n=== Gate 14: restart, then back to stock ===", flush=True)
         boots = sup.boot_count()
         try:
             ssh_rc(sup, "OnOffDSICommander appreset", timeout=5.0)

@@ -34,6 +34,7 @@ def build_qemu_cmd(
     overlay_qcow2: str,
     autostart_ssh: bool = True,
     audiodev: str = "none",
+    phone_port: int = 0,
 ) -> list[str]:
     fat_dir = os.path.join(run_dir, "fat")
     os.makedirs(fat_dir, exist_ok=True)
@@ -71,6 +72,15 @@ def build_qemu_cmd(
         "-qmp",
         f"unix:{qmp_sock},server=on,wait=off",
     ]
+    if target.phone_ip and phone_port:
+        net = target.phone_ip.rsplit(".", 1)[0]
+        cmd += [
+            "-device",
+            f"e1000,netdev=wifi,addr={target.pci_addrs['wifi']}",
+            "-netdev",
+            f"user,id=wifi,net={net}.0/24,host={net}.2,dhcpstart={net}.10,restrict=on,"
+            f"hostfwd=tcp:{target.default_ssh_host}:{phone_port}-{target.phone_ip}:8080",
+        ]
     if target.qemu_sound:
         cmd += ["-audiodev", f"{audiodev},id=snd0", "-device", f"{target.qemu_sound},audiodev=snd0"]
     cmd += target.extra_qemu_args
@@ -120,6 +130,8 @@ class SimSupervisor:
         self.cache_dir = target_cache_dir(target, cache_root)
         self.run_dir = _run_dir(self.cache_dir, profile)
         self.ssh_port = ssh_port or target.default_ssh_port
+        # The phone's way in (the manager's port 8080 on the unit's Wi-Fi), beside SSH's.
+        self.phone_port = self.ssh_port + 6000 if target.phone_ip else 0
         self.autostart_ssh = autostart_ssh
         self.fresh_overlay = fresh_overlay
         self.enable_gpu = enable_gpu
@@ -189,6 +201,7 @@ class SimSupervisor:
             overlay_qcow2=self.overlay_path,
             autostart_ssh=self.autostart_ssh,
             audiodev=qemu_audiodev(self.run_dir, self.headless_gpu or not self.enable_gpu),
+            phone_port=self.phone_port,
         )
         self._stop_evt.clear()
         self._boot_evt.clear()

@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MPL-2.0
+"""A phone for the simulator: NBT Manager's paired-phone protocol (the manager's
+PROTOCOL.md, "Paired-phone HTTP protocol 1") from the host, through the port QEMU
+forwards to the unit's Wi-Fi (TargetSpec.phone_ip, SimSupervisor.phone_port).
+
+The phone counts as paired earlier: its trust record is written in the guest, as the
+manager keeps one after a pairing. What a phone asks for is still confirmed on the car
+(install_package drives the review with the controller, through `sim-most ctl`)."""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import os
+import subprocess
+import tempfile
+import time
+from typing import Callable, Optional
+
+from .manager import ssh_rc
+from .qemu import SimSupervisor
+
+MANAGER_ROOT = "/var/opt/nbt-manager"
+DOMAIN = "NBT-REQ-1"
+
+
+def _openssl(*args: str, data: Optional[bytes] = None) -> bytes:
+    return subprocess.run(["openssl", *args], input=data, capture_output=True, check=True).stdout
+
+
+class SimPhone:
+    """One phone with its own P-256 key (a temporary file, removed by close())."""
+
+    def __init__(self, sup: SimSupervisor, name: str = "Simulator phone") -> None:
+        if not sup.phone_port:
+            raise RuntimeError(f"target {sup.target.id} has no phone Wi-Fi")
+        self.sup = sup
+        self.name = name
+        self.host = f"{sup.target.phone_ip}:8080"  # the Host header the manager expects
+        self._dir = tempfile.TemporaryDirectory(prefix="nbt-sim-phone-")
+        self.key = os.path.join(self._dir.name, "phone.pem")
+        _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", self.key)
+        self.public = _openssl("pkey", "-in", self.key, "-pubout", "-outform", "DER")[-65:]
+        self.id = hashlib.sha256(self.public).hexdigest()
+        self._nonce: Optional[str] = None
+
+    def close(self) -> None:
+        self._dir.cleanup()
+
+    def trust(self) -> None:
+        """The manager's record of this phone, as after a pairing (NBTPHONE1)."""
+        record = f"NBTPHONE1\nname={self.name}\nkey={self.public.hex()}\npaired={int(time.time())}\n"
+        folder = f"{MANAGER_ROOT}/trust/phones"
+        rc, out, err = ssh_rc(
+            self.sup,
+            f"mkdir -p {folder} && chmod 700 {MANAGER_ROOT}/trust {folder} && "
+            f"cat > {folder}/{self.id}.conf && chmod 600 {folder}/{self.id}.conf",
+            stdin_data=record.encode(),
+        )
+        if rc:
+            raise RuntimeError(f"phone record not written: {(out + err).strip()}")
+
+    def _http(self, method: str, path: str, body: bytes = b"", headers: Optional[dict] = None,
+              timeout: float = 30.0) -> tuple[int, bytes, dict]:
+        conn = http.client.HTTPConnection(self.sup.target.default_ssh_host, self.sup.phone_port, timeout=timeout)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            conn.putheader("Host", self.host)
+            for name, value in (headers or {}).items():
+                conn.putheader(name, value)
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body)
+            response = conn.getresponse()
+            data = response.read()
+            got = dict(response.getheaders())
+            if got.get("X-NBT-Nonce"):
+                self._nonce = got["X-NBT-Nonce"]
+            return response.status, data, got
+        finally:
+            conn.close()
+
+    def request(self, method: str, path: str, body: bytes = b"", timeout: float = 30.0) -> tuple[int, bytes]:
+        """A signed request: (HTTP status, body)."""
+        nonce, self._nonce = self._nonce, None
+        if nonce is None:
+            status, _, _ = self._http("GET", "/v1/nonce")
+            nonce, self._nonce = self._nonce, None
+            if status != 200 or not nonce:
+                raise RuntimeError(f"no nonce from the manager (HTTP {status})")
+        digest = hashlib.sha256(body).hexdigest()
+        canonical = f"{DOMAIN}\n{method}\n{path}\n{self.host}\n{nonce}\n{len(body)}\n{digest}\n".encode()
+        signature = _openssl("dgst", "-sha256", "-sign", self.key, data=canonical)
+        headers = {"X-NBT-Key": self.id, "X-NBT-Nonce": nonce, "X-NBT-Signature": signature.hex()}
+        if method == "POST":
+            headers["Content-Type"] = "application/octet-stream" if path in ("/v1/upload", "/v1/files/data") \
+                else "text/plain"
+        status, data, _ = self._http(method, path, body, headers, timeout)
+        return status, data
+
+    def status(self) -> list[str]:
+        """This phone's last action: ["STATUS", state, message]."""
+        _, data = self.request("GET", "/v1/status")
+        return data.decode("utf-8", "replace").rstrip("\n").split("\t")
+
+    def apps(self) -> dict[str, tuple[str, bool]]:
+        """Installed applications: id -> (version, running)."""
+        _, data = self.request("GET", "/v1/apps")
+        apps = {}
+        for line in data.decode("utf-8", "replace").splitlines()[1:]:
+            fields = line.split("\t")
+            if len(fields) >= 4:
+                apps[fields[0]] = (fields[1], fields[3] == "1")
+        return apps
+
+    def app_log(self, app: str) -> str:
+        _, data = self.request("POST", "/v1/logs/app", f"{app}\n".encode())
+        return data.decode("utf-8", "replace")
+
+
+def ctl(sup: SimSupervisor, command: str) -> None:
+    """The controller (sim-most), as a driver uses it."""
+    rc, out, err = ssh_rc(sup, f"sim-most ctl {command}")
+    if rc:
+        raise RuntimeError(f"sim-most ctl {command}: {(out + err).strip()}")
+
+
+def wait_for(probe: Callable[[], bool], timeout: float, step: float = 0.5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if probe():
+            return True
+        time.sleep(step)
+    return probe()
+
+
+def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: Callable[[str], None] = print,
+                    confirm: bool = True) -> list[str]:
+    """Upload an application package (.nbt) from the phone and confirm it on the car:
+    Install on the review (Cancel has the focus: one turn up, a press; confirm=False leaves
+    that to a person). The manager must be on the screen. The last status:
+    ["STATUS", "installed", ...] when it worked."""
+    body = open(package, "rb").read()
+    status, data = phone.request("POST", "/v1/upload", body, timeout=timeout)
+    log(f"upload {os.path.basename(package)}: HTTP {status} {data.decode('utf-8', 'replace').strip()}")
+    if status != 202:
+        return data.decode("utf-8", "replace").rstrip("\n").split("\t")
+    last = [""]
+
+    def settled() -> bool:
+        last[0] = phone.status()
+        return last[0][1] not in ("waiting", "receiving") if len(last[0]) > 1 else False
+
+    wait_for(settled, timeout)
+    if last[0][1:2] != ["verified"]:
+        return last[0]
+    if confirm:
+        time.sleep(1.0)  # the review on the screen
+        ctl(phone.sup, "turn -1")
+        ctl(phone.sup, "push")
+
+    def done() -> bool:
+        last[0] = phone.status()
+        return last[0][1] in ("installed", "failed", "cancelled") if len(last[0]) > 1 else False
+
+    wait_for(done, timeout)
+    return last[0]

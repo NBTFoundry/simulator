@@ -43,10 +43,13 @@ NBT_TARGET = TargetSpec(
         "ivshmem": "0x4",
         "usb_ehci": "0x5",
         "sound": "0x6",
+        "wifi": "0x7",
     },
     # The unit's x86 node plays through io-audio (USB to the amplifier); here the SDK's
     # io-audio drives an AC97 card, so libasound programs work as on the unit.
     qemu_sound="AC97,addr=0x6",
+    # iDrive's access point uap0, where the manager serves the phone (boot.sh names the card).
+    phone_ip="172.16.222.1",
     target_bins=("sim-wal", "kd/libKD.so", "kd/libEGL.so", "kd/libGLESv2_CM.so", "sim-most", "audio-smoke"),
     opt_layout_dirs=("hmi/data/ro/Plugins", "sys/etc", "sys/bin"),
     opt_layout_links=(),
