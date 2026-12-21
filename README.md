@@ -109,7 +109,8 @@ and keeps the 1.1 GB disk.
   `/tmp/hmi-trace.log` holds iDrive's own trace (on a unit it goes to the trace agent,
   `/dev/BMWOTFagent`), the files it asked for and did not get, its window and EGL set-up, a crash
   report (registers, code addresses on the stack) and how it ended.
-  `NBT_SIM_HMI_TRACE_MASK=0xff` turns every trace level on.
+  `NBT_SIM_HMI_TRACE_MASK=0xff` turns every trace level on; `NBT_SIM_HMI_TRACE_STACK=<text>`
+  adds the code addresses on the stack after each trace line holding the text (who wrote it).
 - All of it sits in `/proc/boot/hmi`, off the loader's path, and `sim-hmi` puts that folder first
   for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
   `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
