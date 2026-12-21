@@ -133,7 +133,7 @@ and keeps the 1.1 GB disk.
   `ctl set <fblock> <inst> <function> [<bytes>...]` changes one and reports it. At start it
   holds the power mode "full on" (`D1.02` function `434` = `63`): iDrive restores its settings
   only once the car is on, its language among them, and draws no text before
-  (`sim-most ctl set d1 02 434 0`: off). The controller, as the manager reads it (FBlock E5.03):
+  (`sim-most ctl set d1 02 434 0`: off). The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.

@@ -10,9 +10,10 @@
  * ring by hand, the controller's among them.
  *
  * The car is one ring node (0101) holding values: a function of an FBlock with its
- * status bytes. It answers a Get and a notification request for them, and reports a
- * value when it changes (`sim-most ctl set`). At start it holds the power mode iDrive
- * waits for before it restores its settings, its language among them.
+ * status bytes. It answers a Get and a notification request for them, takes a Set, and
+ * reports a value when it changes (`sim-most ctl set`). At start it holds the power
+ * mode iDrive waits for before it restores its settings, its language among them, and
+ * the controller (E5.03), which iDrive and NBT Manager both read.
  *
  * It speaks through the unit's own DSI library (libsys_dsi_base.gpp.so.4, loaded at
  * run time from /opt/sys/lib: the simulator holds none of it), which registers the
@@ -513,23 +514,31 @@ static int car_wanted(const struct car_value *v, const struct most_msg *m) {
 /*
  * A command to an FBlock the car holds values of: a Get gives the value, a notification
  * request (function 001, Set: what to do, the device, the functions; 0 = all of them,
- * 1 = these) gives each one asked for, as the FBlock would. Anything else the node
- * takes and leaves unanswered.
+ * 1 = these) gives each one asked for, as the FBlock would. A Set of another function
+ * is kept as its value (and reported when it is a SetGet). Anything else the node takes and leaves unanswered.
  */
 static int car_command(dsi_server *s, const struct client *from, const struct most_msg *m) {
     char text[160];
-    int i, mine = 0, sent = 0;
+    int i, mine = 0, sent = 0, set;
     if (m->op >= 9) return 0;
     for (i = 0; i < S.nvalues; i++) {
         if (S.values[i].fblock == m->fblock && S.values[i].inst == m->inst) mine = 1;
         sent += car_wanted(&S.values[i], m);
     }
     if (!mine) return 0;
+    /* A property set (not the notification matrix, not the function list): kept. */
+    set = (m->op == 0 || m->op == 2) && m->fn > 0x001 && m->len > 0;
     if (!S.quiet) {
         describe(text, sizeof text, m);
-        logf_("msg %s from %s -> the car%s", text, from ? from->name : "ring", sent ? "" : " (no value to give)");
+        logf_("msg %s from %s -> the car%s", text, from ? from->name : "ring",
+              set ? " (kept)" : sent ? "" : " (no value to give)");
     }
     S.routed++;
+    if (set) {
+        struct car_value *v = NULL;
+        if (car_store(m->fblock, m->inst, m->fn, m->data, m->len, &v) >= 0 && m->op == 2) car_report(s, v);
+        return 1;
+    }
     for (i = 0; i < S.nvalues; i++)
         if (car_wanted(&S.values[i], m)) car_report(s, &S.values[i]);
     return 1;
@@ -745,28 +754,28 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
 }
 
 /*
- * The controller as NBT Manager reads it: CentralControlSystem35up, FBlock E5 instance 03
- * on a ring node, reports RotaryEncoderState (C46: counter, position, press, tilt by the
- * clock) and PushButtonsState (C47: one byte a key, MENU, BACK, OPTION first).
+ * The controller as iDrive and NBT Manager read it: CentralControlSystem35up, FBlock E5
+ * instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,
+ * position (2, absolute), press, tilt (0 centred, 1 up, 4 right, 7 down, 10 left), 3 unused;
+ * iDrive drops a shorter one and keeps asking) and PushButtonsState (C47: one byte a key,
+ * MENU, BACK, OPTION first). Both are values of the car, so a notification request gets
+ * the state.
  */
 static void controller_report(dsi_server *s, uint16_t fn, const uint8_t *data, int len) {
-    struct most_msg m;
-    memset(&m, 0, sizeof m);
-    m.src = 0x0101; m.dst = S.device_id; m.fblock = 0xe5; m.inst = 0x03; m.fn = fn; m.op = 0xc;
-    m.len = len; m.data = (uint8_t *)data;
-    route(s, NULL, &m);
+    struct car_value *v = NULL;
+    if (car_store(0xe5, 0x03, fn, data, len, &v) >= 0) car_report(s, v);
 }
 
 static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
-    static uint16_t position;
+    static uint16_t position = 100;
     static uint8_t counter;
-    uint8_t knob[5] = { 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    uint8_t knob[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
     int press = 0, tilt = 0, key = -1;
 
     if (!strcmp(cmd, "turn")) position = (uint16_t)(position + atoi(arg));
     else if (!strcmp(cmd, "push")) press = 1;
     else if (!strcmp(cmd, "tilt")) {
-        tilt = !strcmp(arg, "up") ? 12 : !strcmp(arg, "right") ? 3 : !strcmp(arg, "down") ? 6 : !strcmp(arg, "left") ? 9 : 0;
+        tilt = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 4 : !strcmp(arg, "down") ? 7 : !strcmp(arg, "left") ? 10 : 0;
         if (!tilt) return -1;
     } else if (!strcmp(cmd, "key")) {
         key = !strcmp(arg, "menu") ? 0 : !strcmp(arg, "back") ? 1 : !strcmp(arg, "option") ? 2 : -1;
@@ -970,7 +979,12 @@ int main(int argc, char **argv) {
     {
         /* SystemFunctions (D1.02) PowerStateDetailed: full on, the driver in the car. */
         static const uint8_t kFullOn[] = { 0x63 };
+        static const uint8_t kRest[7] = { 0, 0, 0, 0, 0, 0, 0 };
+        static const uint8_t kKnob[8] = { 0, 0, 100, 0, 0, 0, 0, 0 };
         car_store(0xd1, 0x02, 0x434, kFullOn, sizeof kFullOn, NULL);
+        /* The controller at rest: its knob (C46) and its keys (C47). */
+        car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
+        car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
     }
 
     D.Init();
