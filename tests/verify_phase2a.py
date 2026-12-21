@@ -215,14 +215,21 @@ def main() -> int:
 
             # Launch real Manager UI in background, wait for gui-live, then send the
             # real plugin hold signal ("1 show\n" -> /dev/shmem/nbt-manager-hmi).
+            # The manager's debug log is on while this file exists.
+            ssh_ok(sup, "umask 077; : > /var/opt/nbt-manager/manager/debug.log; echo OK")
             ssh_ok(sup, "rm -f /tmp/mgr.log /dev/shmem/nbt-manager-hmi; (/var/opt/nbt-manager/manager/nbt-manager-launcher --open >/tmp/mgr.log 2>&1 &); echo LAUNCHED")
+            # Until the launcher calls the GUI ready: under emulation a first start can pass
+            # the launcher's 5 s limit, and it starts the GUI again (a show signal sent to
+            # the first one would be lost).
             live_ready = False
-            for _ in range(40):
-                rc_live, _, _ = ssh_rc(sup, "test -e /dev/shmem/nbt-manager-gui-live")
-                if rc_live == 0:
+            for _ in range(90):
+                rc_live, mgr_debug, _ = ssh_rc(sup, "cat /var/opt/nbt-manager/manager/debug.log; test -e /dev/shmem/nbt-manager-gui-live")
+                if rc_live == 0 and "GUI ready after" in mgr_debug:
                     live_ready = True
                     break
-                time.sleep(0.5)
+                time.sleep(1.0)
+            if "not ready within" in mgr_debug:
+                print("  (the launcher restarted the GUI once: first start slower than its limit)", flush=True)
             check(live_ready, "Real Manager gui created /dev/shmem/nbt-manager-gui-live")
             ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",
                    stdin_data=b"1 show\n")
@@ -235,7 +242,7 @@ def main() -> int:
                     break
                 time.sleep(0.5)
             if not mgr_shown:
-                mgr_log = ssh_rc(sup, "cat /tmp/mgr.log; echo ---SIM---; cat /tmp/sim-screen.log; echo ---SHMEM---; ls -la /dev/shmem; cat /dev/shmem/nbt-manager-hmi 2>/dev/null")[1]
+                mgr_log = ssh_rc(sup, "cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log; echo ---SIM---; cat /tmp/sim-screen.log /tmp/sim-most.log; echo ---SHMEM---; ls -la /dev/shmem; cat /dev/shmem/nbt-manager-hmi 2>/dev/null")[1]
                 print(f"DEBUG mgr diagnostics:\n{mgr_log}", flush=True)
             check(mgr_shown, f"Real Manager surface 1290(0x50a) on HMI layer -> {mgr_lay.strip()!r}")
 
@@ -247,6 +254,26 @@ def main() -> int:
             check(mgr_shot.get("ok") and mgr_shot.get("non_blank"), "Manager screenshot non-blank")
             check(mgr_bytes[:8] == b"\x89PNG\r\n\x1a\n" and mgr_bytes != standby_bytes,
                   "Manager screenshot distinct from standby surface 256")
+
+            # The controller, through the MOST service's stand-in: the manager is its client.
+            most = ssh_ok(sup, "sim-most ctl status")
+            if '"NBTMGR_INPUT"' not in most:
+                diag = ssh_rc(sup, "cat /tmp/sim-most.log; echo ---MGR---; cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log")[1]
+                print(f"DEBUG most diagnostics:\n{diag}", flush=True)
+            check('"NBTMGR_INPUT"' in most and "E503" in most,
+                  f"Manager is a client of sim-most and controls the controller's FBlock: {most.strip().splitlines()[1:4]}")
+            # The first report gives the knob's position, each later one a step.
+            ssh_ok(sup, "sim-most ctl turn 1 && sim-most ctl turn 1 && sim-most ctl turn 1")
+            time.sleep(1.5)
+            turned_png = os.path.join(shot_dir, "phase2a_manager_turned.png")
+            sup.gpu.screenshot(turned_png)
+            turned_bytes = open(turned_png, "rb").read()
+            check(turned_bytes != mgr_bytes, "the Manager's screen answers the knob (sim-most ctl turn)")
+            ssh_ok(sup, "sim-most ctl push")
+            time.sleep(1.5)
+            pushed_png = os.path.join(shot_dir, "phase2a_manager_pushed.png")
+            sup.gpu.screenshot(pushed_png)
+            check(open(pushed_png, "rb").read() != turned_bytes, "and its press (sim-most ctl push)")
 
             # Send real iDrive aside signal so Manager restores standby 256 and exits cleanly.
             ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",

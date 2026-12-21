@@ -47,7 +47,7 @@ ifeq ($(TARGET),evo)
   HMI_LIBS    := $(HMI_DIR)/libKD.so.1 $(HMI_DIR)/libheartbeat.so.3 $(HMI_DIR)/libdce.so.1 \
                  $(HMI_DIR)/libtilerusr.so.1 $(HMI_DIR)/libmemmgr.so.1 $(HMI_DIR)/libilmClient.gpp.so.1 \
                  $(HMI_DIR)/libhmitrace.so
-  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(HMI_LIBS)
+  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(HMI_LIBS)
 else
   # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
   KD_DIR      := $(BUILD_DIR)/kd
@@ -95,6 +95,9 @@ $(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DI
 
 $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
+
+$(BUILD_DIR)/sim-most: guest/evo/sim_most.c | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -o "$@" "$<"'
 
 $(BUILD_DIR)/libscreen.so.1: guest/common/libscreen.c common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libscreen.so.1 -Icommon -o "$@" "$<"'

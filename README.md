@@ -76,14 +76,16 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 
 `HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it reads
 the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
-client, makes its window on surface 256, gets a GLES 2 context and starts its render device. It
-leaves when its DSI platform connection fails (the next piece: the unit's DSI services).
+client, makes its window on surface 256, gets a GLES 2 context and starts its render device,
+becomes a client of the MOST service (`sim-most`), starts its applications and stays in its main
+loop. Its frames reach the panel empty: the unit holds its shaders as binaries for its own GPU
+(the next piece).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
   --opt ~/src/reverse/opt --etc ~/src/reverse/etc --qnx-env ~/src/tools/qnx-6.5sp1-tools
-NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 4 min
-./bin/nbt-sim ssh "sim-hmi"                                           # by hand
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 5 min
+./bin/nbt-sim ssh "(exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi) &"   # by hand; it stays
 ./bin/nbt-sim ssh "cat /tmp/hmi-trace.log"                            # what iDrive said
 ```
 
@@ -115,6 +117,19 @@ and keeps the 1.1 GB disk.
   for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
   `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
   the manager's included.
+- **MOST service** (`guest/evo/sim_most.c` → `sim-most`, started at boot):
+  `MOSTSubSystem.DSYSMOSTServer` 4.5, the service iDrive waits for and NBT Manager takes its
+  controller input from. It runs on the unit's own DSI library, loaded from `/opt/sys/lib` at
+  run time, and registers at the unit's servicebroker. No ring exists, so it is the ring: client
+  ids, the registry of the FBlocks the clients announce, and each message passed to the clients
+  registered for its FBlock (a command to those that hold it, a report to those that control
+  it). Log: `/tmp/sim-most.log`. By hand: `sim-most ctl status`,
+  `sim-most ctl send <src> <dst> <fblock> <inst> <function> <op> [<bytes>...]` (hex; a message
+  from the ring), `ctl node <address> <fblock> <inst>` (a ring node's FBlock in the registry),
+  `ctl comm <state>`, `ctl quiet 1`. The controller, as the manager reads it (FBlock E5.03):
+  `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
+  Messages leave on a thread of their own: a client's thread that takes them also sends its
+  requests, and a server that sent from the thread receiving those would stop both.
 - When iDrive ends, the standby picture takes surface 256 back.
 - iDrive takes about 100 s to reach its first trace line under emulation.
 
@@ -163,7 +178,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
 python3 tests/verify_phase1.py
 
-# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 28 checks, 25 s)
+# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 31 checks, 25 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 
 # Phase 2B gate (the unit's iDrive; needs the full image above)

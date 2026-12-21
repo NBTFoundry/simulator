@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: MPL-2.0
 # NBT Evo only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
-# QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in.
+# QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
+# MOST service's stand-in (sim-most).
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
 [type=link] /bin/ilm-smoke=/proc/boot/ilm-smoke
+[type=link] /bin/sim-most=/proc/boot/sim-most
+# On the unit's own path too: its DSI class library (the manager's way to the MOST
+# service) needs it.
+[type=link] /usr/lib/libbacktrace.so.1=/proc/boot/hmi/libbacktrace.so.1
 [type=link] /bin/gl-smoke=/proc/boot/gl-smoke
 [type=link] /bin/sim-hmi=/proc/boot/sim-hmi
 [type=link] /lib/libscreen.so.1=/proc/boot/libscreen.so.1
@@ -26,6 +31,7 @@ tar
 pci-virt=@WORK@/pci-virt
 sim-lmc=@WORK@/sim-lmc
 ilm-smoke=@WORK@/ilm-smoke
+sim-most=@WORK@/sim-most
 gl-smoke=@WORK@/gl-smoke
 sim-hmi=@WORK@/scripts/sim-hmi
 libscreen.so.1=@WORK@/libscreen.so.1

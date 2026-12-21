@@ -1,0 +1,885 @@
+// SPDX-License-Identifier: MPL-2.0
+/*
+ * sim-most: the unit's MOST service (MOSTSubSystem.DSYSMOSTServer 4.5) for the simulator.
+ *
+ * iDrive and NBT Manager are clients of that service: iDrive waits for it during its
+ * start, the manager takes its controller input and its MOST bridge from it. No ring
+ * exists here, so this server is the ring: it gives each client an id, keeps the
+ * registry of the FBlocks the clients announce, and passes a message from one client
+ * to the clients registered for its FBlock. `sim-most ctl ...` puts messages on that
+ * ring by hand, the controller's among them.
+ *
+ * It speaks through the unit's own DSI library (libsys_dsi_base.gpp.so.4, loaded at
+ * run time from /opt/sys/lib: the simulator holds none of it), which registers the
+ * service at servicebroker and carries the connections.
+ *
+ *   sim-most [-d <device id>] [-q]       the server
+ *   sim-most ctl status                  clients, registrations, registry
+ *   sim-most ctl send <src> <dst> <fblock> <inst> <function> <op> [<data bytes>...]
+ *                                        a message from the ring (hex words)
+ *   sim-most ctl node <address> <fblock> <inst>     a ring node's FBlock in the registry
+ *   sim-most ctl unnode <fblock> <inst>
+ *   sim-most ctl comm <state>            communication state (1 = up)
+ *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
+ *   sim-most ctl push                    its press
+ *   sim-most ctl tilt up|down|left|right
+ *   sim-most ctl key menu|back|option    its keys
+ *   sim-most ctl quiet <0|1>             log every message, or not
+ */
+#include <ctype.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/neutrino.h>
+
+/* ---- the DSI library's C interface, as the unit's programs use it ---- */
+
+typedef struct dsi_stream {
+    uint32_t capacity;
+    uint32_t size;       /* with the 16-byte event header */
+    int      channel;
+    uint32_t read_pos;
+    void    *buffer;
+    int      error;
+    uint8_t  msg[40];
+} dsi_stream;
+
+struct dsi_notif {
+    uint64_t client;
+    uint32_t id;
+    uint32_t seq;
+    int32_t  session;    /* -1: none */
+    int32_t  active;
+};
+struct dsi_notif_table { int32_t count; int32_t pad; struct dsi_notif e[1]; };
+struct dsi_client_conn {
+    int32_t  conn_id; int32_t pad;
+    uint64_t client;
+    uint64_t server;
+    int32_t  sb_notification;
+    int32_t  to_client[2];
+    int32_t  pad2;
+};
+struct dsi_client_table { int32_t count; int32_t pad; struct dsi_client_conn c[1]; };
+
+typedef struct dsi_server {
+    int      unk00, unk04;
+    int      id;
+    int      running;
+    uint64_t server_id;
+    char     name[128];
+    int      major, minor;
+    int      conn_chid;
+    int      unk_a4;
+    int      chid, chid2;
+    int      exit_code;
+    struct dsi_notif_table  *notifs;
+    struct dsi_client_table *clients;
+    void    *active;
+    uint64_t cur_client;
+    int      cur_seq;
+    int      cur_session;
+    int      cur_response;
+    int  (*write_attribute)(struct dsi_server *, dsi_stream *, unsigned id, int update, int pos, int count);
+    void (*process_request)(struct dsi_server *, dsi_stream *, unsigned id);
+    void (*internal_event)(struct dsi_server *, int a, int b);
+    void (*cleanup)(struct dsi_server *);
+    int  (*get_response)(struct dsi_server *, unsigned request);
+} dsi_server;
+
+typedef char dsi_stream_is_64[sizeof(dsi_stream) == 64 ? 1 : -1];
+typedef char dsi_server_is_232[sizeof(dsi_server) == 0xe8 ? 1 : -1];
+typedef char dsi_notifs_at_b4[offsetof(dsi_server, notifs) == 0xb4 ? 1 : -1];
+typedef char dsi_callbacks_at_d4[offsetof(dsi_server, write_attribute) == 0xd4 ? 1 : -1];
+typedef char dsi_notif_is_24[sizeof(struct dsi_notif) == 24 ? 1 : -1];
+typedef char dsi_conn_is_40[sizeof(struct dsi_client_conn) == 40 ? 1 : -1];
+
+static struct {
+    int  (*Init)(void);
+    int  (*ServerInit)(dsi_server *, const char *interface, const char *role, int major, int minor);
+    int  (*ServerRun)(dsi_server *);
+    int  (*ServerStop)(dsi_server *, int code);
+    void (*ServerFree)(dsi_server *);
+    void (*ServerSendResponse)(dsi_server *, int result, unsigned id, dsi_stream *);
+    void (*ServerClearActiveSessions)(dsi_server *);
+    void (*Open)(dsi_stream *);
+    void (*Close)(dsi_stream *);
+    int  (*Write)(dsi_stream *, const void *, unsigned size, unsigned align);
+    int  (*Read)(dsi_stream *, void *, unsigned size, unsigned align);
+    int  (*ReadString)(dsi_stream *, char **);
+    int  (*PostInternalEvent)(int chid, int id, int code, int a, int b);
+    int  (*TimedSend)(dsi_stream *, const int *channel, int command, uint64_t client, uint64_t server,
+                      const uint32_t *event, int timeout_ms);
+} D;
+
+enum { RES_OK = 0x200, RES_DATA_OK = 0x202, CMD_DATA_RESPONSE = 8 };
+
+/* ---- DSYSMOSTServer 4.5 ---- */
+
+enum {
+    REQ_REGISTER_DEVICES = 0x0, REQ_REGISTER_DEVCTRLS = 0x1, REQ_PROCESS_MESSAGE = 0x2,
+    REQ_REGISTER_CLIENT = 0x3, REQ_UNREGISTER_DEVICES = 0x4, REQ_UNREGISTER_DEVCTRLS = 0x5,
+    REQ_CHANGE_INST_ID = 0x6, REQ_CLEAN_UP = 0x7, REQ_UNREGISTER_CLIENT = 0x8,
+    REQ_REGISTER_SUBNET = 0x9, REQ_UNREGISTER_SUBNET = 0xA, REQ_SET_REGISTRY_FILTER = 0xB,
+    REQ_SET_COMM_CTRL = 0xC, REQ_REGISTER_EXT_DEVICES = 0xD, REQ_PROCESS_MESSAGE_VECTOR = 0xE,
+    REQ_REGISTER_CLIENT_EXT = 0xF, REQ_UNREGISTER_CLIENT_EXT = 0x10, REQ_ENABLE_NOTIFICATION_PROXY = 0x11,
+
+    RSP_MOST_CLIENT = 0x80000000u, INF_PROCESS_MESSAGE = 0x80000001u, RSP_MOST_SUBNET = 0x80000008u,
+
+    ATT_COMM_STATE = 0xC0000000u, ATT_REGISTRY = 0xC0000001u, ATT_DEVICE_ID = 0xC0000002u,
+    ATT_COMM_CTRL = 0xC0000003u, ATT_EXT_DEVICE_ID = 0xC0000004u,
+};
+
+static const char *const kReqNames[] = {
+    "RegisterDevices", "RegisterDevCtrls", "ProcessMessage", "registerMOSTClient",
+    "UnregisterDevices", "UnregisterDevCtrls", "ChangeInstID", "CleanUp", "unregisterMOSTClient",
+    "registerMOSTSubnet", "unregisterMOSTSubnet", "SetRegistryFilter", "SetCommunicationCtrl",
+    "RegisterExtDevices", "ProcessMessageVector", "registerMOSTClientExt",
+    "unregisterMOSTClientExt", "EnableNotificationProxy",
+};
+
+#define MAX_CLIENTS 32
+#define MAX_KEYS    256
+#define MAX_NODES   256
+#define MAX_DATA    65535
+
+struct keyset { int n; uint16_t k[MAX_KEYS]; };
+
+struct client {
+    int      used;
+    uint32_t id;
+    uint64_t dsi;        /* the DSI library's id of the connection */
+    int      session;    /* of its registered notifications, -1: plain subscriptions */
+    char     name[64];
+    struct keyset devices, ctrls;
+    unsigned sent, received;
+};
+
+struct most_msg {
+    uint32_t type;
+    int32_t  vtag;
+    uint32_t vval;
+    uint16_t dst, src;
+    uint8_t  fblock, inst;
+    uint16_t fn;
+    uint8_t  op;
+    uint32_t tag;
+    int32_t  len;
+    uint8_t *data;
+};
+
+struct node { uint16_t address, key; };
+
+static struct {
+    dsi_server dsi;                    /* first: the library's part */
+    struct client clients[MAX_CLIENTS];
+    uint32_t next_client;
+    struct node nodes[MAX_NODES];      /* ring nodes named by hand */
+    int      nnodes;
+    uint32_t comm_state, comm_ctrl;
+    uint16_t device_id;
+    int      quiet;
+    unsigned routed, unrouted, lines;
+} S;
+
+static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logf_(const char *fmt, ...) {
+    struct timespec ts;
+    va_list ap;
+    if (S.lines > 200000) return;      /* /tmp is memory */
+    S.lines++;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    printf("%5ld.%03ld ", (long)ts.tv_sec, ts.tv_nsec / 1000000);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
+    fflush(stdout);
+}
+
+/*
+ * ---- what goes to the clients ----
+ *
+ * Never from the server's thread: a client's thread that takes our messages also sends
+ * its requests (iDrive's does), so a server that sends while that thread sends to it
+ * stops both for good. The server's thread picks the receivers from the library's
+ * table of notifications and queues one copy each; this thread sends them, in order.
+ */
+struct out_item {
+    struct out_item *next;
+    int      channel[2];
+    uint64_t client;
+    uint32_t event[4];                 /* 0, result, id, the subscription's sequence number */
+    uint32_t len;
+    uint8_t  data[1];
+};
+static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_out_cond = PTHREAD_COND_INITIALIZER;
+static struct out_item *g_out_head, *g_out_tail;
+
+static void *sender_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        struct out_item *it;
+        dsi_stream st;
+        pthread_mutex_lock(&g_out_lock);
+        while (!g_out_head) pthread_cond_wait(&g_out_cond, &g_out_lock);
+        it = g_out_head;
+        g_out_head = it->next;
+        if (!g_out_head) g_out_tail = NULL;
+        pthread_mutex_unlock(&g_out_lock);
+        D.Open(&st);
+        if (it->len) D.Write(&st, it->data, it->len, 1);
+        if (D.TimedSend(&st, it->channel, CMD_DATA_RESPONSE, it->client, S.dsi.server_id, it->event, 5000) == -1)
+            logf_("send %08x to connection %llx failed: %s", (unsigned)it->event[2],
+                  (unsigned long long)it->client, strerror(errno));
+        D.Close(&st);
+        free(it);
+    }
+    return NULL;
+}
+
+/* On the server's thread. `sessions`: of the clients that registered their notifications
+ * and are to get this one; NULL for an attribute, which every subscriber gets. */
+static int post(dsi_server *s, unsigned result, unsigned id, const dsi_stream *payload, const int *sessions, int nsessions) {
+    const struct dsi_notif_table *t = s->notifs;
+    uint32_t len = payload->size > 16 ? payload->size - 16 : 0;
+    int i, j, k, posted = 0;
+    for (i = 0; t && i < t->count; i++) {
+        const struct dsi_notif *e = &t->e[i];
+        struct out_item *it;
+        if (!e->active || e->id != id) continue;
+        if (sessions && e->session != -1) {
+            for (k = 0; k < nsessions && sessions[k] != e->session; k++) {}
+            if (k == nsessions) continue;
+        }
+        for (j = 0; s->clients && j < s->clients->count && s->clients->c[j].client != e->client; j++) {}
+        if (!s->clients || j == s->clients->count) continue;
+        it = malloc(sizeof *it + len);
+        if (!it) continue;
+        it->next = NULL;
+        it->channel[0] = s->clients->c[j].to_client[0];
+        it->channel[1] = s->clients->c[j].to_client[1];
+        it->client = e->client;
+        it->event[0] = 0; it->event[1] = result; it->event[2] = id; it->event[3] = e->seq;
+        it->len = len;
+        if (len) memcpy(it->data, (const uint8_t *)payload->buffer + 16, len);
+        pthread_mutex_lock(&g_out_lock);
+        if (g_out_tail) g_out_tail->next = it; else g_out_head = it;
+        g_out_tail = it;
+        pthread_cond_signal(&g_out_cond);
+        pthread_mutex_unlock(&g_out_lock);
+        posted++;
+    }
+    return posted;
+}
+
+static int most_write_attribute(dsi_server *s, dsi_stream *out, unsigned id, int update, int pos, int count);
+
+static void notify_attribute(dsi_server *s, unsigned id) {
+    dsi_stream out;
+    D.Open(&out);
+    if (most_write_attribute(s, &out, id, 0, -1, -1)) post(s, RES_DATA_OK, id, &out, NULL, 0);
+    D.Close(&out);
+}
+
+/* ---- sets and clients ---- */
+
+static int key_find(const struct keyset *s, uint16_t key) {
+    int i;
+    for (i = 0; i < s->n; i++) if (s->k[i] == key) return i;
+    return -1;
+}
+static int key_add(struct keyset *s, uint16_t key) {
+    if (key_find(s, key) >= 0 || s->n >= MAX_KEYS) return 0;
+    s->k[s->n++] = key;
+    return 1;
+}
+static int key_del(struct keyset *s, uint16_t key) {
+    int i = key_find(s, key);
+    if (i < 0) return 0;
+    s->k[i] = s->k[--s->n];
+    return 1;
+}
+/* A command to instance 0 goes to whichever instance exists. */
+static int key_match(const struct keyset *s, uint8_t fblock, uint8_t inst) {
+    int i;
+    for (i = 0; i < s->n; i++)
+        if ((s->k[i] >> 8) == fblock && (inst == 0 || (s->k[i] & 0xff) == inst)) return 1;
+    return 0;
+}
+
+static struct client *client_by_id(uint32_t id) {
+    int i;
+    for (i = 0; i < MAX_CLIENTS; i++)
+        if (S.clients[i].used && S.clients[i].id == id) return &S.clients[i];
+    return NULL;
+}
+static struct client *client_by_dsi(uint64_t dsi) {
+    int i;
+    for (i = 0; i < MAX_CLIENTS; i++)
+        if (S.clients[i].used && S.clients[i].dsi == dsi) return &S.clients[i];
+    return NULL;
+}
+static struct client *client_of(dsi_server *s, uint32_t id) {
+    struct client *c = client_by_id(id);
+    return c ? c : client_by_dsi(s->cur_client);
+}
+
+static void registry_changed(dsi_server *s) {
+    notify_attribute(s, ATT_REGISTRY);
+}
+
+/* The library drops a client that died without telling the server: follow its table. */
+static void prune_clients(dsi_server *s) {
+    int i, j, changed = 0;
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &S.clients[i];
+        int alive = 0;
+        if (!c->used) continue;
+        for (j = 0; s->clients && j < s->clients->count; j++)
+            if (s->clients->c[j].client == c->dsi) { alive = 1; break; }
+        if (alive) continue;
+        logf_("client %u \"%s\" gone", (unsigned)c->id, c->name);
+        if (c->devices.n) changed = 1;
+        c->used = 0;
+    }
+    if (changed) registry_changed(s);
+}
+
+/* The session of the notifications a client registered with this request's sequence number. */
+static int find_session(dsi_server *s) {
+    struct dsi_notif_table *t = s->notifs;
+    int i;
+    for (i = 0; t && i < t->count; i++)
+        if (t->e[i].client == s->cur_client && t->e[i].seq == (uint32_t)s->cur_seq && t->e[i].session != -1)
+            return t->e[i].session;
+    return -1;
+}
+
+/* ---- payloads ---- */
+
+static int rd(dsi_stream *in, void *dst, unsigned size, unsigned align) {
+    return D.Read(in, dst, size, align) == (int)size;
+}
+static void wr(dsi_stream *out, const void *src, unsigned size, unsigned align) {
+    D.Write(out, src, size, align);
+}
+
+static int read_message(dsi_stream *in, struct most_msg *m) {
+    memset(m, 0, sizeof *m);
+    if (!rd(in, &m->type, 4, 4) || !rd(in, &m->vtag, 4, 4) || !rd(in, &m->vval, 4, 4) ||
+        !rd(in, &m->dst, 2, 2) || !rd(in, &m->src, 2, 2) || !rd(in, &m->fblock, 1, 1) ||
+        !rd(in, &m->inst, 1, 1) || !rd(in, &m->fn, 2, 2) || !rd(in, &m->op, 1, 1) ||
+        !rd(in, &m->tag, 4, 4) || !rd(in, &m->len, 4, 4))
+        return 0;
+    if (m->len < 0 || m->len > MAX_DATA || (uint32_t)m->len > in->size) return 0;
+    if (m->len) {
+        m->data = malloc((size_t)m->len);
+        if (!m->data || !rd(in, m->data, (unsigned)m->len, 1)) { free(m->data); m->data = NULL; return 0; }
+    }
+    return 1;
+}
+
+static void write_message(dsi_stream *out, const struct most_msg *m) {
+    wr(out, &m->type, 4, 4); wr(out, &m->vtag, 4, 4); wr(out, &m->vval, 4, 4);
+    wr(out, &m->dst, 2, 2);  wr(out, &m->src, 2, 2);
+    wr(out, &m->fblock, 1, 1); wr(out, &m->inst, 1, 1); wr(out, &m->fn, 2, 2); wr(out, &m->op, 1, 1);
+    wr(out, &m->tag, 4, 4);  wr(out, &m->len, 4, 4);
+    if (m->len) wr(out, m->data, (unsigned)m->len, 1);
+}
+
+static void describe(char *buf, size_t size, const struct most_msg *m) {
+    int i, n = snprintf(buf, size, "%04X>%04X %02X.%02X fn %03X op %X len %d", m->src, m->dst,
+                        m->fblock, m->inst, m->fn, m->op, (int)m->len);
+    for (i = 0; i < m->len && i < 24 && n > 0 && (size_t)n + 4 < size; i++)
+        n += snprintf(buf + n, size - (size_t)n, "%s%02X", i ? " " : ": ", m->data[i]);
+    if (i < m->len && n > 0 && (size_t)n + 4 < size) snprintf(buf + n, size - (size_t)n, " ..");
+}
+
+/*
+ * One message to the clients registered for its FBlock: a command (op 0..8) to those
+ * that hold the FBlock, a report (op 9..F) to those that control it. A client that
+ * subscribed plainly gets every message, as on the unit; one that registered its
+ * notifications gets those sent while its session is active.
+ */
+static int route(dsi_server *s, struct client *from, const struct most_msg *in) {
+    struct most_msg m = *in;
+    dsi_stream out;
+    char text[160];
+    int sessions[MAX_CLIENTS + 1];
+    int i, nsessions = 0, targets = 0, report = in->op >= 9;
+
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &S.clients[i];
+        if (!c->used) continue;        /* the sender too: iDrive controls FBlocks it holds */
+        if (!key_match(report ? &c->ctrls : &c->devices, in->fblock, in->inst)) continue;
+        targets++;
+        c->received++;
+        if (c->session != -1) sessions[nsessions++] = c->session;
+    }
+    /* A report nobody registered a control for, addressed to this unit: back to the
+     * client it came from, whose own proxies set the notification (iDrive does). */
+    if (!targets && report && from && in->dst == S.device_id) {
+        targets = 1;
+        from->received++;
+        if (from->session != -1) sessions[nsessions++] = from->session;
+    }
+    if (!S.quiet || !targets) {
+        describe(text, sizeof text, in);
+        logf_("%s %s from %s -> %d client(s)", targets ? "msg" : "msg unrouted", text,
+              from ? from->name : "ring", targets);
+    }
+    if (!targets) { S.unrouted++; return 0; }
+    S.routed++;
+    m.type = 0; m.vtag = 2; m.vval = 0;          /* a received message */
+    D.Open(&out);
+    write_message(&out, &m);
+    post(s, RES_OK, INF_PROCESS_MESSAGE, &out, sessions, nsessions);
+    D.Close(&out);
+    return targets;
+}
+
+/* ---- the library's callbacks: all on the server's thread ---- */
+
+static int most_get_response(dsi_server *s, unsigned request) {
+    (void)s;
+    if (request == REQ_REGISTER_CLIENT || request == REQ_REGISTER_CLIENT_EXT) return (int)RSP_MOST_CLIENT;
+    if (request == REQ_REGISTER_SUBNET) return (int)RSP_MOST_SUBNET;
+    return -1;
+}
+
+static int most_write_attribute(dsi_server *s, dsi_stream *out, unsigned id, int update, int pos, int count) {
+    (void)s; (void)update; (void)pos; (void)count;
+    switch (id) {
+    case ATT_COMM_STATE: wr(out, &S.comm_state, 4, 4); return 1;
+    case ATT_COMM_CTRL:  wr(out, &S.comm_ctrl, 4, 4);  return 1;
+    case ATT_DEVICE_ID:
+    case ATT_EXT_DEVICE_ID: wr(out, &S.device_id, 2, 2); return 1;
+    case ATT_REGISTRY: {
+        int32_t n = S.nnodes;
+        int i, j;
+        for (i = 0; i < MAX_CLIENTS; i++) if (S.clients[i].used) n += S.clients[i].devices.n;
+        wr(out, &n, 4, 4);
+        for (i = 0; i < S.nnodes; i++) { wr(out, &S.nodes[i].address, 2, 2); wr(out, &S.nodes[i].key, 2, 2); }
+        for (i = 0; i < MAX_CLIENTS; i++)
+            for (j = 0; S.clients[i].used && j < S.clients[i].devices.n; j++) {
+                wr(out, &S.device_id, 2, 2);
+                wr(out, &S.clients[i].devices.k[j], 2, 2);
+            }
+        return 1;
+    }
+    }
+    return 0;
+}
+
+static void register_client(dsi_server *s, dsi_stream *in, unsigned id) {
+    struct client *c = NULL;
+    uint32_t cid = 0xffffffffu;
+    char *name = NULL;
+    dsi_stream out;
+    int i;
+
+    if (id == REQ_REGISTER_CLIENT_EXT) D.ReadString(in, &name);
+    for (i = 0; i < MAX_CLIENTS && !c; i++) if (!S.clients[i].used) c = &S.clients[i];
+    if (c) {
+        memset(c, 0, sizeof *c);
+        c->used = 1;
+        c->id = cid = ++S.next_client;
+        c->dsi = s->cur_client;
+        c->session = find_session(s);
+        snprintf(c->name, sizeof c->name, "%s", name ? name : "(unnamed)");
+        logf_("client %u \"%s\" registered (connection %llx, session %d)", (unsigned)cid, c->name,
+              (unsigned long long)c->dsi, c->session);
+    } else {
+        logf_("client \"%s\" refused: table full", name ? name : "");
+    }
+    free(name);
+    D.Open(&out);
+    wr(&out, &cid, 4, 4);
+    wr(&out, &S.device_id, 2, 2);
+    D.ServerClearActiveSessions(s);      /* the answer is this client's alone */
+    D.ServerSendResponse(s, RES_OK, RSP_MOST_CLIENT, &out);
+    D.Close(&out);
+}
+
+static void keys_request(dsi_server *s, dsi_stream *in, unsigned id) {
+    uint32_t cid = 0;
+    int32_t n = 0;
+    struct client *c;
+    char text[200];
+    int i, len = 0, changed = 0;
+
+    if (!rd(in, &cid, 4, 4) || !rd(in, &n, 4, 4) || n < 0 || n > MAX_KEYS) {
+        logf_("req %s: short payload", kReqNames[id]);
+        return;
+    }
+    c = client_of(s, cid);
+    text[0] = 0;
+    for (i = 0; i < n; i++) {
+        uint16_t key = 0;
+        if (!rd(in, &key, 2, 2)) break;
+        if (len >= 0 && (size_t)len + 8 < sizeof text) len += snprintf(text + len, sizeof text - (size_t)len, " %04X", key);
+        if (!c) continue;
+        switch (id) {
+        case REQ_REGISTER_DEVICES:    changed |= key_add(&c->devices, key); break;
+        case REQ_UNREGISTER_DEVICES:  changed |= key_del(&c->devices, key); break;
+        case REQ_REGISTER_DEVCTRLS:   key_add(&c->ctrls, key); break;
+        case REQ_UNREGISTER_DEVCTRLS: key_del(&c->ctrls, key); break;
+        default: break;                /* registry filter: every client gets the whole registry */
+        }
+    }
+    logf_("req %s client %u \"%s\":%s", kReqNames[id], (unsigned)cid, c ? c->name : "?", text);
+    if (changed) registry_changed(s);
+}
+
+static void most_process_request(dsi_server *s, dsi_stream *in, unsigned id) {
+    struct client *c;
+    struct most_msg m;
+    uint32_t cid = 0, u = 0;
+    int32_t n = 0;
+    int i;
+
+    prune_clients(s);
+    switch (id) {
+    case REQ_REGISTER_CLIENT:
+    case REQ_REGISTER_CLIENT_EXT:
+        register_client(s, in, id);
+        break;
+    case REQ_REGISTER_DEVICES: case REQ_REGISTER_DEVCTRLS:
+    case REQ_UNREGISTER_DEVICES: case REQ_UNREGISTER_DEVCTRLS:
+    case REQ_SET_REGISTRY_FILTER:
+        keys_request(s, in, id);
+        break;
+    case REQ_PROCESS_MESSAGE:
+        if (!rd(in, &cid, 4, 4) || !read_message(in, &m)) { logf_("req ProcessMessage: bad payload"); break; }
+        c = client_of(s, cid);
+        if (c) c->sent++;
+        route(s, c, &m);
+        free(m.data);
+        break;
+    case REQ_PROCESS_MESSAGE_VECTOR:
+        if (!rd(in, &cid, 4, 4) || !rd(in, &n, 4, 4) || n < 0 || n > 1024) { logf_("req ProcessMessageVector: bad payload"); break; }
+        c = client_of(s, cid);
+        for (i = 0; i < n; i++) {
+            if (!read_message(in, &m)) { logf_("req ProcessMessageVector: message %d of %d unreadable", i, (int)n); break; }
+            if (c) c->sent++;
+            route(s, c, &m);
+            free(m.data);
+        }
+        break;
+    case REQ_UNREGISTER_CLIENT:
+    case REQ_UNREGISTER_CLIENT_EXT:
+        c = client_by_dsi(s->cur_client);
+        logf_("req %s \"%s\"", kReqNames[id], c ? c->name : "?");
+        if (c) {
+            int had = c->devices.n;
+            c->used = 0;
+            if (had) registry_changed(s);
+        }
+        break;
+    case REQ_REGISTER_SUBNET: {
+        uint16_t subnet = 0;
+        dsi_stream out;
+        rd(in, &subnet, 2, 2);
+        c = client_by_dsi(s->cur_client);
+        u = c ? c->id : 0;
+        logf_("req registerMOSTSubnet %04X \"%s\"", subnet, c ? c->name : "?");
+        D.Open(&out);
+        wr(&out, &u, 4, 4);
+        D.ServerClearActiveSessions(s);
+        D.ServerSendResponse(s, RES_OK, RSP_MOST_SUBNET, &out);
+        D.Close(&out);
+        break;
+    }
+    case REQ_SET_COMM_CTRL:
+        if (rd(in, &u, 4, 4)) {
+            logf_("req SetCommunicationCtrl %u", (unsigned)u);
+            S.comm_ctrl = u;
+            notify_attribute(s, ATT_COMM_CTRL);
+        }
+        break;
+    default:
+        rd(in, &u, 4, 4);
+        logf_("req %s (0x%x) first word %08x: nothing to do", id < sizeof kReqNames / sizeof kReqNames[0] ? kReqNames[id] : "?",
+              id, (unsigned)u);
+        break;
+    }
+}
+
+/* ---- commands by hand: `sim-most ctl ...`, run on the server's thread ---- */
+
+#define CTL_NAME "sim-most"
+#define CTL_TYPE (_IO_MAX + 0x51)
+
+struct ctl_msg { uint16_t type; uint16_t pad; char text[1024]; };
+struct ctl_req { char cmd[1024]; char out[6000]; sem_t done; };
+
+static void out_add(struct ctl_req *r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void out_add(struct ctl_req *r, const char *fmt, ...) {
+    size_t n = strlen(r->out);
+    va_list ap;
+    if (n + 2 >= sizeof r->out) return;
+    va_start(ap, fmt);
+    vsnprintf(r->out + n, sizeof r->out - n, fmt, ap);
+    va_end(ap);
+}
+
+static void ctl_status(dsi_server *s, struct ctl_req *r) {
+    int i, j;
+    out_add(r, "%s %d.%d device %04X comm %u routed %u unrouted %u\n", s->name, s->major, s->minor,
+            S.device_id, (unsigned)S.comm_state, S.routed, S.unrouted);
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &S.clients[i];
+        if (!c->used) continue;
+        out_add(r, "client %u \"%s\" session %d sent %u received %u\n", (unsigned)c->id, c->name, c->session,
+                c->sent, c->received);
+        out_add(r, "  holds:");
+        for (j = 0; j < c->devices.n; j++) out_add(r, " %04X", c->devices.k[j]);
+        out_add(r, "\n  controls:");
+        for (j = 0; j < c->ctrls.n; j++) out_add(r, " %04X", c->ctrls.k[j]);
+        out_add(r, "\n");
+    }
+    for (i = 0; i < S.nnodes; i++) out_add(r, "node %04X holds %04X\n", S.nodes[i].address, S.nodes[i].key);
+}
+
+/*
+ * The controller as NBT Manager reads it: CentralControlSystem35up, FBlock E5 instance 03
+ * on a ring node, reports RotaryEncoderState (C46: counter, position, press, tilt by the
+ * clock) and PushButtonsState (C47: one byte a key, MENU, BACK, OPTION first).
+ */
+static void controller_report(dsi_server *s, uint16_t fn, const uint8_t *data, int len) {
+    struct most_msg m;
+    memset(&m, 0, sizeof m);
+    m.src = 0x0101; m.dst = S.device_id; m.fblock = 0xe5; m.inst = 0x03; m.fn = fn; m.op = 0xc;
+    m.len = len; m.data = (uint8_t *)data;
+    route(s, NULL, &m);
+}
+
+static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
+    static uint16_t position;
+    static uint8_t counter;
+    uint8_t knob[5] = { 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    int press = 0, tilt = 0, key = -1;
+
+    if (!strcmp(cmd, "turn")) position = (uint16_t)(position + atoi(arg));
+    else if (!strcmp(cmd, "push")) press = 1;
+    else if (!strcmp(cmd, "tilt")) {
+        tilt = !strcmp(arg, "up") ? 12 : !strcmp(arg, "right") ? 3 : !strcmp(arg, "down") ? 6 : !strcmp(arg, "left") ? 9 : 0;
+        if (!tilt) return -1;
+    } else if (!strcmp(cmd, "key")) {
+        key = !strcmp(arg, "menu") ? 0 : !strcmp(arg, "back") ? 1 : !strcmp(arg, "option") ? 2 : -1;
+        if (key < 0) return -1;
+    } else return 0;
+
+    if (key >= 0) {
+        keys[key] = 1;
+        controller_report(s, 0xc47, keys, sizeof keys);
+        keys[key] = 0;
+        controller_report(s, 0xc47, keys, sizeof keys);
+        return 1;
+    }
+    knob[0] = counter++; knob[1] = (uint8_t)(position >> 8); knob[2] = (uint8_t)position;
+    knob[3] = (uint8_t)press; knob[4] = (uint8_t)tilt;
+    controller_report(s, 0xc46, knob, sizeof knob);
+    if (press || tilt) {
+        knob[0] = counter++; knob[3] = knob[4] = 0;
+        controller_report(s, 0xc46, knob, sizeof knob);
+    }
+    return 1;
+}
+
+static void most_internal_event(dsi_server *s, int a, int b) {
+    struct ctl_req *r = (struct ctl_req *)(intptr_t)a;
+    unsigned long v[6 + 64];
+    char *p, *end;
+    int n = 0;
+    (void)b;
+    if (!r) return;
+    prune_clients(s);
+    for (p = r->cmd; *p && !isspace((unsigned char)*p); p++) {}
+    if (*p) *p++ = 0;
+    while (isspace((unsigned char)*p)) p++;
+    n = controller_command(s, r->cmd, p);
+    if (n) {
+        out_add(r, n > 0 ? "ok\n" : "sim-most: wrong argument: %s\n", p);
+        sem_post(&r->done);
+        return;
+    }
+    for (; n < (int)(sizeof v / sizeof v[0]); n++) {
+        v[n] = strtoul(p, &end, 16);
+        if (end == p) break;
+        p = end;
+    }
+    if (!strcmp(r->cmd, "status")) {
+        ctl_status(s, r);
+    } else if (!strcmp(r->cmd, "send") && n >= 6) {
+        struct most_msg m;
+        uint8_t data[64];
+        int i;
+        memset(&m, 0, sizeof m);
+        m.src = (uint16_t)v[0]; m.dst = (uint16_t)v[1]; m.fblock = (uint8_t)v[2]; m.inst = (uint8_t)v[3];
+        m.fn = (uint16_t)v[4]; m.op = (uint8_t)v[5];
+        for (i = 6; i < n; i++) data[i - 6] = (uint8_t)v[i];
+        m.len = n - 6; m.data = data;
+        out_add(r, "%d client(s)\n", route(s, NULL, &m));
+    } else if (!strcmp(r->cmd, "node") && n == 3 && S.nnodes < MAX_NODES) {
+        S.nodes[S.nnodes].address = (uint16_t)v[0];
+        S.nodes[S.nnodes++].key = (uint16_t)(v[1] << 8 | (v[2] & 0xff));
+        registry_changed(s);
+        out_add(r, "ok\n");
+    } else if (!strcmp(r->cmd, "unnode") && n == 2) {
+        uint16_t key = (uint16_t)(v[0] << 8 | (v[1] & 0xff));
+        int i, found = 0;
+        for (i = 0; i < S.nnodes; i++)
+            if (S.nodes[i].key == key) { S.nodes[i--] = S.nodes[--S.nnodes]; found = 1; }
+        if (found) registry_changed(s);
+        out_add(r, found ? "ok\n" : "no such node\n");
+    } else if (!strcmp(r->cmd, "comm") && n == 1) {
+        S.comm_state = (uint32_t)v[0];
+        notify_attribute(s, ATT_COMM_STATE);
+        out_add(r, "ok\n");
+    } else if (!strcmp(r->cmd, "quiet") && n == 1) {
+        S.quiet = v[0] != 0;
+        out_add(r, "ok\n");
+    } else {
+        out_add(r, "sim-most: unknown command or wrong arguments: %s\n", r->cmd);
+    }
+    sem_post(&r->done);
+}
+
+static void *ctl_thread(void *arg) {
+    name_attach_t *na = name_attach(NULL, CTL_NAME, 0);
+    (void)arg;
+    if (!na) { logf_("ctl: name_attach: %s", strerror(errno)); return NULL; }
+    for (;;) {
+        union { struct _pulse pulse; struct ctl_msg m; } msg;
+        struct ctl_req *r;
+        struct timespec until;
+        int rcvid = MsgReceive(na->chid, &msg, sizeof msg, NULL);
+        if (rcvid == -1) { if (errno == EINTR) continue; break; }
+        if (rcvid == 0) {
+            if (msg.pulse.code == _PULSE_CODE_DISCONNECT) ConnectDetach(msg.pulse.scoid);
+            continue;
+        }
+        if (msg.m.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
+        if (msg.m.type != CTL_TYPE) { MsgError(rcvid, ENOSYS); continue; }
+        r = calloc(1, sizeof *r);
+        if (!r) { MsgError(rcvid, ENOMEM); continue; }
+        msg.m.text[sizeof msg.m.text - 1] = 0;
+        snprintf(r->cmd, sizeof r->cmd, "%s", msg.m.text);
+        sem_init(&r->done, 0, 0);
+        if (!S.dsi.id || D.PostInternalEvent(S.dsi.chid, S.dsi.id, 0, (int)(intptr_t)r, 0) == -1) {
+            static const char kNotReady[] = "sim-most: not registered at servicebroker yet\n";
+            MsgReply(rcvid, EOK, kNotReady, sizeof kNotReady);
+            free(r);
+            continue;
+        }
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 5;
+        if (sem_timedwait(&r->done, &until) == -1) {
+            /* The server's thread still holds the request: leave it. */
+            static const char kBusy[] = "sim-most: no answer in 5 s (a client is not reading)\n";
+            MsgReply(rcvid, EOK, kBusy, sizeof kBusy);
+            continue;
+        }
+        MsgReply(rcvid, EOK, r->out, strlen(r->out) + 1);
+        sem_destroy(&r->done);
+        free(r);
+    }
+    return NULL;
+}
+
+static int ctl_client(int argc, char **argv) {
+    struct ctl_msg m;
+    char out[6000];
+    int i, coid = name_open(CTL_NAME, 0);
+    size_t n = 0;
+    if (coid == -1) { fprintf(stderr, "sim-most: not running\n"); return 1; }
+    memset(&m, 0, sizeof m);
+    m.type = CTL_TYPE;
+    for (i = 0; i < argc && n + 1 < sizeof m.text; i++)
+        n += (size_t)snprintf(m.text + n, sizeof m.text - n, "%s%s", i ? " " : "", argv[i]);
+    out[0] = 0;
+    if (MsgSend(coid, &m, sizeof m, out, sizeof out) == -1) { perror("sim-most"); return 1; }
+    out[sizeof out - 1] = 0;
+    fputs(out, stdout);
+    return strncmp(out, "sim-most:", 9) ? 0 : 1;
+}
+
+/* ---- start ---- */
+
+static void on_term(int sig) {
+    (void)sig;
+    if (D.ServerStop) D.ServerStop(&S.dsi, 0);
+}
+
+static int load_dsi(void) {
+    static const char *const kPaths[] = { "libsys_dsi_base.gpp.so.4", "/opt/sys/lib/libsys_dsi_base.gpp.so.4" };
+    static const struct { const char *name; size_t at; } kSyms[] = {
+#define SYM(field, name) { name, offsetof(__typeof__(D), field) }
+        SYM(Init, "DSIInit"), SYM(ServerInit, "DSIServerInit"), SYM(ServerRun, "DSIServerRun"),
+        SYM(ServerStop, "DSIServerStop"), SYM(ServerFree, "DSIServerFree"),
+        SYM(ServerSendResponse, "DSIServerSendResponse"),
+        SYM(ServerClearActiveSessions, "DSIServerClearActiveSessions"),
+        SYM(Open, "DSIOpen"), SYM(Close, "DSIClose"), SYM(Write, "DSIWrite"), SYM(Read, "DSIRead"),
+        SYM(ReadString, "DSIReadString"), SYM(PostInternalEvent, "DSIPostInternalEvent"),
+        SYM(TimedSend, "DSITimedSend"),
+#undef SYM
+    };
+    void *dl = NULL;
+    unsigned i;
+    for (i = 0; i < sizeof kPaths / sizeof kPaths[0] && !dl; i++) dl = dlopen(kPaths[i], RTLD_NOW | RTLD_GLOBAL);
+    if (!dl) { fprintf(stderr, "sim-most: the unit's DSI library does not load: %s\n", dlerror()); return 0; }
+    for (i = 0; i < sizeof kSyms / sizeof kSyms[0]; i++) {
+        void *p = dlsym(dl, kSyms[i].name);
+        if (!p) { fprintf(stderr, "sim-most: %s missing from the DSI library\n", kSyms[i].name); return 0; }
+        memcpy((char *)&D + kSyms[i].at, &p, sizeof p);
+    }
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    pthread_t tid;
+    int c, rc;
+
+    if (argc >= 2 && !strcmp(argv[1], "ctl")) return ctl_client(argc - 2, argv + 2);
+
+    S.device_id = 0x0100;
+    S.comm_state = 1;
+    while ((c = getopt(argc, argv, "d:q")) != -1) {
+        if (c == 'd') S.device_id = (uint16_t)strtoul(optarg, NULL, 16);
+        else if (c == 'q') S.quiet = 1;
+        else { fprintf(stderr, "usage: sim-most [-d <device id>] [-q] | sim-most ctl <command>\n"); return 2; }
+    }
+    if (!load_dsi()) return 1;
+
+    D.Init();
+    D.ServerInit(&S.dsi, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
+    S.dsi.write_attribute = most_write_attribute;
+    S.dsi.process_request = most_process_request;
+    S.dsi.internal_event = most_internal_event;
+    S.dsi.get_response = most_get_response;
+    signal(SIGTERM, on_term);
+    signal(SIGINT, on_term);
+    pthread_create(&tid, NULL, ctl_thread, NULL);
+    pthread_create(&tid, NULL, sender_thread, NULL);
+
+    logf_("sim-most: %s %d.%d, device %04X", S.dsi.name, S.dsi.major, S.dsi.minor, S.device_id);
+    rc = D.ServerRun(&S.dsi);
+    logf_("sim-most: server ended (%d)", rc);
+    D.ServerFree(&S.dsi);
+    return rc == 0 ? 0 : 1;
+}

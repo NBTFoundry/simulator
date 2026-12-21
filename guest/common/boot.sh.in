@@ -217,6 +217,12 @@ if test -x /opt/sys/bin/servicebroker -a -r /etc/servicebroker.cfg; then
     /opt/sys/bin/servicebroker -i1000 -t -f/etc/servicebroker.cfg >/tmp/servicebroker.log 2>&1 &
     echo "[boot] started real servicebroker"
 fi
+# The MOST service iDrive and NBT Manager are clients of (NBT Evo; it speaks through
+# the unit's own DSI library, so only where /opt holds it).
+if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
+    sim-most >/tmp/sim-most.log 2>&1 &
+    echo "[boot] started sim-most (MOSTSubSystem.DSYSMOSTServer)"
+fi
 starter-sim &
 waitfor /dev/starter/start 5
 echo "[boot] starter-sim ready (/dev/starter/start)"

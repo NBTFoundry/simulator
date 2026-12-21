@@ -8,7 +8,7 @@ Needs an image made from a whole /opt and the unit's /etc:
       --opt <dump>/opt --etc <dump>/etc --qnx-env <tools>
   NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
 
-iDrive takes about two minutes to start under emulation. Its trace is kept as
+iDrive takes about two minutes to start under emulation; the run takes about five. Its trace is kept as
 phase2b_hmi_trace.log with the screenshots (NBT_SIM_SAVE_SHOTS=<folder>, else a
 temporary folder).
 """
@@ -48,12 +48,20 @@ def main() -> int:
 
         print("\n=== Gate 1: the unit's iDrive loads and starts ===", flush=True)
         standby = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_standby.png")).get("center")
-        ssh_ok(sup, "rm -f /tmp/hmi.log; ( ( sim-hmi >/tmp/hmi.log 2>&1; echo rc=$? >>/tmp/hmi.log ) & ); echo STARTED")
-        log = ""
+        # `exec` moves the subshell's own files: one that keeps the session's pipes (a
+        # redirection around the commands leaves it copies) holds the SSH command open
+        # until iDrive ends.
+        ssh_ok(sup, "rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
+        log = most = ""
         window_center = None
+        registered_at = None
         deadline = time.monotonic() + 420.0
         next_ssh = time.monotonic() + 60.0
+        # Until iDrive has been a client of the MOST service for a minute (its applications
+        # start in that time), or it ended.
         while time.monotonic() < deadline and "rc=" not in log:
+            if registered_at is not None and time.monotonic() - registered_at >= 60.0:
+                break
             time.sleep(2.0)
             # The panel is read on the host: it costs the guest nothing.
             center = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_run.png")).get("center")
@@ -64,8 +72,14 @@ def main() -> int:
                 next_ssh = time.monotonic() + 15.0
                 try:
                     log = ssh_ok(sup, "cat /tmp/hmi.log", timeout=120.0)
+                    most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
+                    if registered_at is None and 'client 1 "HU"' in most:
+                        registered_at = time.monotonic()
                 except Exception as exc:  # the guest is busy loading iDrive
                     print(f"  (no answer yet: {type(exc).__name__})", flush=True)
+        running = "rc=" not in log
+        most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
+        most_log = ssh_ok(sup, "cat /tmp/sim-most.log", timeout=120.0)
         trace = ssh_ok(sup, "cat /tmp/hmi-trace.log", timeout=300.0)
         slog = ssh_ok(sup, "sloginfo", timeout=120.0)
         with open(os.path.join(shot_dir, "phase2b_hmi_trace.log"), "w", encoding="utf-8") as fh:
@@ -87,10 +101,30 @@ def main() -> int:
         check(bool(contexts) and not any(line.rstrip().endswith(("-> 0", "-> 0x0", "(nil)")) for line in contexts) and
               "eglMakeCurrent" not in trace, f"its GLES 2 context is current on that window: {contexts[:1]}")
         check("[Ines] Initializing Render Device" in trace, "its render device starts")
-        check("FAULT" not in trace.split("mainProcess.exit()")[0], "no crash before it decides to leave")
-        print(f"  panel centre while it ran: {window_center} (standby {standby})", flush=True)
+        check("FAULT" not in trace, "no crash")
 
-        print("\n=== Gate 3: the display after iDrive ends ===", flush=True)
+        print("\n=== Gate 3: the MOST service (sim-most) ===", flush=True)
+        check("MOSTSubSystem.DSYSMOSTServer 4.5" in most_log, "sim-most registered the service at servicebroker")
+        check("DSI platform initialization - succeeded" in trace and "ResponseMOSTClient() : (clientID, deviceID)=(0x0001, 0x0100)" in trace,
+              "iDrive's DSI platform connection succeeded: it is MOST client 1 of device 0100")
+        check("MT_COMMUNICATION_STATE - OK" in trace and "update event registry" in trace,
+              "it received the communication state and the registry")
+        holds = [line for line in most.splitlines() if line.startswith("  holds:")]
+        check('client 1 "HU"' in most and bool(holds) and "1001" in holds[0] and "CF01" in holds[0],
+              f"it announced its FBlocks (ManMachineInterface 10.01, HMIControl CF.01): {holds[:1]}")
+        routed = [line for line in most_log.splitlines() if " msg " in line and "-> 1 client(s)" in line]
+        check(len(routed) >= 10 and "msg unrouted" not in most_log,
+              f"its messages reach their FBlock and the answers come back: {len(routed)} routed")
+        check("AppProcUnit thread started" in trace and "mainProcess.run()" in trace and running,
+              "its application thread started and it stays in its main loop")
+
+        print("\n=== Gate 4: the display after iDrive ends ===", flush=True)
+        ssh_rc(sup, "slay -9 HmiMain3D", timeout=120.0)
+        for _ in range(15):
+            time.sleep(2.0)
+            log = ssh_ok(sup, "cat /tmp/hmi.log", timeout=120.0)
+            if "rc=" in log:
+                break
         check("rc=" in log, f"iDrive ended: {log.strip().splitlines()[-1:]}")
         time.sleep(2.0)
         after = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_after.png"))
@@ -99,11 +133,15 @@ def main() -> int:
               f"the standby picture has surface 256 again -> {after.get('center')}, order {st.get('order')}")
         layer = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
         check("256(0x100)" in layer, "LayerManagerControl still lists surface 256 in iDrive's layer")
+        most = ssh_ok(sup, "sim-most ctl status")
+        check("client " not in most, "sim-most dropped the client that died")
 
-        # Where it stops today: the unit's DSI services. This check turns when they exist.
-        check("DSI platform initialization - failed" in trace and "AppProcUnit thread not started" in trace,
-              "known limit: iDrive leaves when its DSI platform connection fails")
-        print("\nALL PHASE 2B GATES PASSED (iDrive starts its graphics; no DSI services yet)", flush=True)
+        # Where it stops today: the unit holds its shaders as binaries for its own GPU, so
+        # its frames are its clear colour. This check turns when the simulator has GLSL for them.
+        check(window_center is not None, f"it presents frames on the panel: centre {window_center}")
+        check("glShaderBinary failed" in trace,
+              "known limit: nothing drawn in them, its shaders are binaries for the unit's GPU")
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs its main loop as a MOST client; empty frames)", flush=True)
         return 0
     finally:
         sup.stop()
