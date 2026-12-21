@@ -87,6 +87,7 @@ class SimSupervisor:
         fresh_overlay: bool = False,
         enable_gpu: bool = True,
         headless_gpu: bool = True,
+        window_title: str = "",
     ) -> None:
         self.target = target
         self.profile = profile
@@ -97,6 +98,7 @@ class SimSupervisor:
         self.fresh_overlay = fresh_overlay
         self.enable_gpu = enable_gpu
         self.headless_gpu = headless_gpu
+        self.window_title = window_title
         self.qmp_sock = os.path.join(self.run_dir, "qmp.sock")
         self.gpu_sock = os.path.join(self.run_dir, "gpu.sock")
         self.gpu_log_path = os.path.join(self.run_dir, "gpu.log")
@@ -140,6 +142,7 @@ class SimSupervisor:
                 headless=self.headless_gpu,
                 width=self.target.panel[0],
                 height=self.target.panel[1],
+                title=self.window_title,
             )
             self.gpu.start()
 

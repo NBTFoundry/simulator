@@ -12,6 +12,32 @@ All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH
 - `host/nbtsim/targets/evo.py` — BMW NBT EVO (`HU_NBT2`, ARMv7 Cortex-A15, stock `qemu-system-arm -M virt,highmem=off`, `CACHE_NOP=1`, `pci-virt` + stock `devnp-e1000.so`, stock USB EHCI + `devb-umass` over real MBR-partitioned `qnx6` QCOW2, `ivshmem-plain,master=on`).
 - `host/nbtsim/targets/nbt.py` — original NBT (`HU_NBT`, Intel Atom x86, `qemu-system-i386 -M pc` under KVM, `startup-apic` started as a multiboot kernel, stock `pci-bios`, WAL/KD display stand-ins, 1280×480, writable `/var/opt/hmi/data/rw/Plugins`). See [Original NBT target](#original-nbt-target).
 
+## As a desktop application
+
+```sh
+make host                       # the window's compositor (once, and after host/gpu changes)
+./bin/nbt-sim install-desktop   # "NBT Evo simulator" and "NBT simulator" in the application menu
+./bin/nbt-sim app               # or from a terminal (--target nbt, --release FILE|none, --keep)
+```
+
+One window shows the unit's screen. Evo with the full image starts the unit's iDrive with
+the newest release in `~/.cache/nbt-sim/releases` installed (MENU > Media/Radio > App Manager);
+without iDrive, or on the original NBT, the manager shows on its own. Each start is a clean unit.
+
+| Keyboard / mouse | iDrive controller |
+| --- | --- |
+| Up / Down, wheel | turn |
+| Enter, Space, left click | press |
+| Left / Right, Shift+Up / Shift+Down | tilt |
+| Backspace, Esc, right click | BACK |
+| Home, M / O | MENU / OPTION |
+
+Drop a release (`.nbtr`) on the window: installed as the installer does (Install, or Update
+over one installed; a lower release sequence is refused as on a car), then iDrive starts again
+with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. Closing the
+window stops the simulator. Needs X11 or XWayland; the original NBT image has no controller
+service yet. Log of a menu start: `~/.cache/nbt-sim/app-<target>.log`.
+
 ## Quick Start
 
 ```sh
@@ -245,7 +271,7 @@ Measured by `tests/verify_nbt.py` (11 gates, 64 checks, manager 0.50.2):
 ## Tests
 
 ```sh
-# Pure host unit tests (13, including GpuDaemon IPC and CLI flags)
+# Pure host unit tests (16, including GpuDaemon IPC, window input and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)

@@ -75,6 +75,50 @@ static int g_panel_w = (int)SIM_GPU_PANEL_W;
 static int g_panel_h = (int)SIM_GPU_PANEL_H;
 static const char *g_shm_path = NULL;
 static const char *g_ctrl_path = NULL;
+static const char *g_title = NULL;
+
+/* The window's input, as the iDrive controller (sim-most ctl's words), for the
+ * supervisor to fetch with the "events" command; a file dropped on the window
+ * comes as "drop <path>". */
+#define SIM_EVENTS 64
+static char g_events[SIM_EVENTS][1024];
+static int g_events_n = 0;
+
+static void push_event(const char *ev)
+{
+    if (g_events_n < SIM_EVENTS) {
+        snprintf(g_events[g_events_n++], sizeof g_events[0], "%s", ev);
+    }
+}
+
+static void window_event(const SDL_Event *ev)
+{
+    if (ev->type == SDL_QUIT) {
+        g_running = 0;
+    } else if (ev->type == SDL_KEYDOWN) {
+        const SDL_Keycode k = ev->key.keysym.sym;
+        const int shift = (ev->key.keysym.mod & KMOD_SHIFT) != 0;
+        if (k == SDLK_DOWN) push_event(shift ? "tilt down" : "turn 1");
+        else if (k == SDLK_UP) push_event(shift ? "tilt up" : "turn -1");
+        else if (k == SDLK_RIGHT) push_event("tilt right");
+        else if (k == SDLK_LEFT) push_event("tilt left");
+        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) push_event("push");
+        else if (k == SDLK_BACKSPACE || k == SDLK_ESCAPE) push_event("key back");
+        else if (k == SDLK_HOME || k == SDLK_m) push_event("key menu");
+        else if (k == SDLK_o) push_event("key option");
+    } else if (ev->type == SDL_MOUSEWHEEL) {
+        if (ev->wheel.y < 0) push_event("turn 1");
+        else if (ev->wheel.y > 0) push_event("turn -1");
+    } else if (ev->type == SDL_MOUSEBUTTONDOWN) {
+        if (ev->button.button == SDL_BUTTON_LEFT) push_event("push");
+        else if (ev->button.button == SDL_BUTTON_RIGHT) push_event("key back");
+    } else if (ev->type == SDL_DROPFILE) {
+        char line[1024];
+        snprintf(line, sizeof line, "drop %s", ev->drop.file);
+        push_event(line);
+        SDL_free(ev->drop.file);
+    }
+}
 
 static uint8_t *g_bar2 = NULL;
 static size_t g_bar2_size = SIM_GPU_BAR2_SIZE;
@@ -300,8 +344,12 @@ static int init_egl(void)
         /* Prefer X11/XWayland for deterministic SDL2 -> EGLNativeWindowType handoff. */
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
         if (SDL_Init(SDL_INIT_VIDEO) == 0) {
-            char title[128];
-            snprintf(title, sizeof(title), "NBTFoundry Simulator (%dx%d)", g_panel_w, g_panel_h);
+            char title[256];
+            if (g_title) {
+                snprintf(title, sizeof(title), "%s", g_title);
+            } else {
+                snprintf(title, sizeof(title), "NBTFoundry Simulator (%dx%d)", g_panel_w, g_panel_h);
+            }
             g_sdl_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                          g_panel_w, g_panel_h, SDL_WINDOW_SHOWN);
             if (g_sdl_win) {
@@ -952,6 +1000,10 @@ static void json_get_string(const char *json, const char *key, char *out, size_t
     p++;
     size_t i = 0;
     while (*p && *p != '"' && i + 1 < out_sz) {
+        if (*p == '\\' && p[1]) {
+            /* \" \\ \/ as themselves; others (\n, \uXXXX) are not used here. */
+            p++;
+        }
         out[i++] = *p++;
     }
     out[i] = '\0';
@@ -969,7 +1021,7 @@ static void handle_ctrl_client(int cfd)
 
     char cmd[64];
     json_get_string(req, "cmd", cmd, sizeof(cmd));
-    char resp[2048];
+    char resp[4096];
 
     if (strcmp(cmd, "status") == 0) {
         char order_buf[256] = "[";
@@ -1037,6 +1089,44 @@ static void handle_ctrl_client(int cfd)
                 free(top);
             }
         }
+    } else if (strcmp(cmd, "events") == 0) {
+        size_t pos = (size_t)snprintf(resp, sizeof(resp), "{\"ok\":true,\"events\":[");
+        int i = 0;
+        for (; i < g_events_n; ++i) {
+            char esc[2100];
+            size_t e = 0;
+            for (const char *c = g_events[i]; *c && e + 7 < sizeof esc; ++c) {
+                if (*c == '"' || *c == '\\') {
+                    esc[e++] = '\\';
+                    esc[e++] = *c;
+                } else if ((unsigned char)*c < 0x20) {
+                    e += (size_t)snprintf(esc + e, sizeof esc - e, "\\u%04x", (unsigned char)*c);
+                } else {
+                    esc[e++] = *c;
+                }
+            }
+            esc[e] = '\0';
+            if (pos + e + 8 >= sizeof(resp)) {
+                break; /* the rest on the next call */
+            }
+            pos += (size_t)snprintf(resp + pos, sizeof(resp) - pos, "%s\"%s\"", i ? "," : "", esc);
+        }
+        snprintf(resp + pos, sizeof(resp) - pos, "]}\n");
+        memmove(g_events, g_events + i, (size_t)(g_events_n - i) * sizeof g_events[0]);
+        g_events_n -= i;
+    } else if (strcmp(cmd, "input") == 0) {
+        /* As if from the window: for tests and scripts. */
+        char event[1024];
+        json_get_string(req, "event", event, sizeof(event));
+        push_event(event);
+        snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
+    } else if (strcmp(cmd, "title") == 0) {
+        char text[256];
+        json_get_string(req, "text", text, sizeof(text));
+        if (g_sdl_win) {
+            SDL_SetWindowTitle(g_sdl_win, text);
+        }
+        snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
     } else if (strcmp(cmd, "quit") == 0) {
         g_running = 0;
         snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
@@ -1135,10 +1225,12 @@ int main(int argc, char **argv)
             g_panel_w = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
             g_panel_h = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
+            g_title = argv[++i];
         }
     }
     if (!g_shm_path || !g_ctrl_path) {
-        fprintf(stderr, "Usage: nbt-sim-gpu --shm <ivshmem.bin> --ctrl <sock> [--headless|--window] [--width W --height H]\n");
+        fprintf(stderr, "Usage: nbt-sim-gpu --shm <ivshmem.bin> --ctrl <sock> [--headless|--window] [--width W --height H] [--title T]\n");
         return 2;
     }
 
@@ -1197,9 +1289,7 @@ int main(int argc, char **argv)
         if (!g_headless) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
-                if (ev.type == SDL_QUIT) {
-                    g_running = 0;
-                }
+                window_event(&ev);
             }
         }
         fd_set rfds;

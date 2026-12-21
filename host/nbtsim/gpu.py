@@ -46,6 +46,7 @@ class GpuDaemon:
         width: int = 1440,
         height: int = 540,
         gpu_bin: str = DEFAULT_GPU_BIN,
+        title: str = "",
     ) -> None:
         self.shm_path = shm_path
         self.ctrl_sock = ctrl_sock
@@ -54,6 +55,7 @@ class GpuDaemon:
         self.width = width
         self.height = height
         self.gpu_bin = gpu_bin
+        self.title = title
         self.proc: Optional[subprocess.Popen[bytes]] = None
         self._log_fp = None
 
@@ -78,6 +80,8 @@ class GpuDaemon:
             "--height",
             str(self.height),
         ]
+        if self.title:
+            cmd += ["--title", self.title]
         self.proc = subprocess.Popen(
             cmd,
             stdout=self._log_fp,
@@ -101,6 +105,17 @@ class GpuDaemon:
 
     def status(self, timeout: float = 5.0) -> dict[str, Any]:
         return gpu_rpc(self.ctrl_sock, {"cmd": "status"}, timeout=timeout)
+
+    def events(self, timeout: float = 2.0) -> list[str]:
+        """The window's input since the last call: sim-most ctl words, or "drop <path>"."""
+        return list(gpu_rpc(self.ctrl_sock, {"cmd": "events"}, timeout=timeout).get("events", []))
+
+    def input(self, event: str, timeout: float = 2.0) -> None:
+        """An input as if from the window (events() returns it)."""
+        gpu_rpc(self.ctrl_sock, {"cmd": "input", "event": event}, timeout=timeout)
+
+    def set_title(self, text: str, timeout: float = 2.0) -> None:
+        gpu_rpc(self.ctrl_sock, {"cmd": "title", "text": text.replace('"', "'")}, timeout=timeout)
 
     def screenshot(self, out_path: str, timeout: float = 10.0) -> dict[str, Any]:
         return gpu_rpc(self.ctrl_sock, {"cmd": "screenshot", "path": os.path.abspath(out_path)}, timeout=timeout)

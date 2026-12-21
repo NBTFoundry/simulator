@@ -23,6 +23,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEYS = os.path.expanduser("~/.local/share/nbt-manager/keys")
@@ -62,7 +63,8 @@ def build(checkout: str) -> str:
         BUILD_DIR=os.path.join(out, "build"),
         DIST_DIR=os.path.join(out, "dist"),
         MANAGER_VERSION=f"sim-{name}",
-        MANAGER_SEQUENCE="1",
+        # Above every published release's (a unit takes no older sequence), and growing.
+        MANAGER_SEQUENCE=str(int(time.time())),
         MANAGER_COMPAT="nbt-evo-dev",
         # The capture shim is a component only when named (as tools/make_kit.py does).
         MANAGER_CAPTURE_LIB=os.path.join(out, "build", "libnbt-capture.so"),

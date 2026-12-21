@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 
+from .app import add_parsers as add_app_parsers
 from .gpu import gpu_rpc
 from .init_cmd import (
     DEFAULT_CACHE_ROOT,
@@ -272,6 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     psc.add_argument("--profile", default="stock")
     psc.add_argument("output", help="Destination PNG or BMP file path")
     psc.set_defaults(func=cmd_screenshot)
+    add_app_parsers(sub, common)
     return p
 
 
@@ -280,5 +282,6 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "target"):
         args.target = "evo"
     if not hasattr(args, "cache_root"):
-        args.cache_root = DEFAULT_CACHE_ROOT
+        # The app picks the image with the unit's iDrive when there is one.
+        args.cache_root = None if args.subcmd == "app" else DEFAULT_CACHE_ROOT
     return args.func(args)

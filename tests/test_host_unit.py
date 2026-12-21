@@ -222,6 +222,49 @@ class TestGpuAndCli(unittest.TestCase):
                 daemon.stop()
             self.assertFalse(os.path.exists(sock))
 
+    def test_gpu_window_events(self) -> None:
+        if not os.path.exists(DEFAULT_GPU_BIN):
+            self.skipTest("build/host/nbt-sim-gpu not built")
+        with tempfile.TemporaryDirectory() as td:
+            daemon = GpuDaemon(shm_path=os.path.join(td, "ivshmem.bin"), ctrl_sock=os.path.join(td, "gpu.sock"),
+                               log_path=os.path.join(td, "gpu.log"), headless=True, title="test")
+            try:
+                daemon.start()
+                self.assertEqual(daemon.events(), [])
+                daemon.input("turn 1")
+                daemon.input("drop /tmp/a b\\c.nbtr")
+                self.assertEqual(daemon.events(), ["turn 1", "drop /tmp/a b\\c.nbtr"])
+                self.assertEqual(daemon.events(), [])
+                daemon.set_title("NBT Evo simulator - ready")  # no window: accepted, nothing to do
+            finally:
+                daemon.stop()
+
+
+class TestApp(unittest.TestCase):
+    def test_parsers(self) -> None:
+        args = build_parser().parse_args(["app", "--target", "nbt", "--release", "none", "--keep"])
+        self.assertEqual((args.subcmd, args.target, args.release, args.keep), ("app", "nbt", "none", True))
+        self.assertEqual(build_parser().parse_args(["install-desktop"]).subcmd, "install-desktop")
+
+    def test_desktop_entries(self) -> None:
+        from nbtsim.app import cmd_install_desktop
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("XDG_DATA_HOME")
+            os.environ["XDG_DATA_HOME"] = td
+            try:
+                self.assertEqual(cmd_install_desktop(build_parser().parse_args(["install-desktop"])), 0)
+            finally:
+                if old is None:
+                    del os.environ["XDG_DATA_HOME"]
+                else:
+                    os.environ["XDG_DATA_HOME"] = old
+            evo = open(os.path.join(td, "applications", "nbtfoundry-simulator-evo.desktop")).read()
+            self.assertIn("Name=NBT Evo simulator", evo)
+            self.assertIn(os.path.join(ROOT, "bin", "nbt-sim") + " app --target evo --log ", evo)
+            self.assertTrue(os.path.exists(os.path.join(td, "applications", "nbtfoundry-simulator-nbt.desktop")))
+            self.assertTrue(os.path.exists(os.path.join(td, "icons", "hicolor", "scalable", "apps",
+                                                        "nbtfoundry-simulator.svg")))
+
 
 if __name__ == "__main__":
     unittest.main()

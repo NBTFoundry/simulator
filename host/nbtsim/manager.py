@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MPL-2.0
+"""NBT Manager releases in the simulator: what a release holds, the newest one in the
+cache, and installing one as the installer does."""
+from __future__ import annotations
+
+import glob
+import hashlib
+import os
+import re
+import secrets
+import struct
+from typing import Optional
+
+from .qemu import SimSupervisor
+from .ssh_util import run_ssh
+
+MANAGER_PUBKEY = os.environ.get(
+    "NBT_SIM_MANAGER_KEY", os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
+)
+LAUNCHER = "/var/opt/nbt-manager/manager/nbt-manager-launcher"
+RELEASES = os.path.expanduser("~/.cache/nbt-sim/releases")
+
+
+def ssh_rc(
+    sup: SimSupervisor, cmd: str, stdin_data: Optional[bytes] = None, timeout: float = 30.0
+) -> tuple[int, str, str]:
+    res = run_ssh(
+        host=sup.target.default_ssh_host,
+        port=sup.ssh_port,
+        user=sup.target.default_ssh_user,
+        password=sup.target.default_ssh_password,
+        command=cmd,
+        stdin_data=stdin_data,
+        login_shell=True,
+        timeout=timeout,
+    )
+    return (
+        res.returncode,
+        res.stdout.decode("utf-8", errors="replace").replace("\r", ""),
+        res.stderr.decode("utf-8", errors="replace").replace("\r", ""),
+    )
+
+
+def release_info(nbtr_path: str) -> tuple[bytes, dict[str, str], str]:
+    """(launcher, manifest fields, the file's SHA-256) of an NBTRLS1/2/3 release."""
+    raw = open(nbtr_path, "rb").read()
+    if raw[:8] not in (b"NBTRLS1\n", b"NBTRLS2\n", b"NBTRLS3\n"):
+        raise RuntimeError(f"Unsupported release format magic: {raw[:8]!r}")
+    manifest_len, sig_len = struct.unpack(">II", raw[8:16])
+    fields = dict(
+        line.split("=", 1) for line in raw[16 : 16 + manifest_len].decode("utf-8").splitlines() if "=" in line
+    )
+    start = 16 + manifest_len + sig_len
+    launcher = raw[start : start + int(fields["launcher_size"])]
+    if hashlib.sha256(launcher).hexdigest() != fields["launcher_sha256"]:
+        raise RuntimeError("Embedded launcher SHA-256 mismatch")
+    return launcher, fields, hashlib.sha256(raw).hexdigest()
+
+
+def newest_release(x86: bool = False) -> Optional[str]:
+    """The newest ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr, or None."""
+    pattern = re.compile(r"nbt-manager-([0-9.]+)" + ("-x86" if x86 else "") + r"\.nbtr$")
+
+    def version(p: str) -> tuple[int, ...]:
+        found = pattern.search(p)
+        return tuple(int(x) for x in found.group(1).split(".")) if found else ()
+
+    found = [p for p in glob.glob(os.path.join(RELEASES, "nbt-manager-*.nbtr")) if version(p)]
+    return max(found, key=version) if found else None
+
+
+def bootstrap_manager(
+    sup: SimSupervisor, launcher_from: str, release: str, timeout: float = 120.0
+) -> tuple[int, str, str]:
+    """As the installer does: the launcher of `launcher_from` uploaded, then
+    `--bootstrap-manager` with the public key and `release` on its input."""
+    launcher, _, _ = release_info(launcher_from)
+    _, fields, sha = release_info(release)
+    key = open(MANAGER_PUBKEY, "rb").read()
+    rel = open(release, "rb").read()
+    staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
+    rc, out, err = ssh_rc(
+        sup,
+        f"umask 077; mkdir {staging} && cat > {staging}/launcher && chmod 700 {staging}/launcher",
+        stdin_data=launcher,
+    )
+    if rc != 0:
+        return rc, out, err
+    try:
+        return ssh_rc(
+            sup,
+            f"{staging}/launcher --bootstrap-manager {len(key)} {len(rel)} {fields['compat']} {sha}",
+            stdin_data=key + rel,
+            timeout=timeout,
+        )
+    finally:
+        ssh_rc(sup, f"rm -rf {staging}")
+
+
+def update_manager(sup: SimSupervisor, release: str, timeout: float = 300.0) -> tuple[int, str, str]:
+    """The installer's Update: the release's own launcher stages it (`PENDING`) and
+    refreshes the set-up (`REFRESHED`); the installed launcher is never run."""
+    launcher, _, sha = release_info(release)
+    rel = open(release, "rb").read()
+    staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
+    rc, out, err = ssh_rc(
+        sup,
+        f"umask 077; mkdir {staging} && cat > {staging}/launcher && chmod 700 {staging}/launcher",
+        stdin_data=launcher,
+    )
+    if rc != 0:
+        return rc, out, err
+    try:
+        rc, out, err = ssh_rc(sup, f"{staging}/launcher --stage-update {len(rel)} {sha}", stdin_data=rel,
+                              timeout=timeout)
+        if rc != 0 or "PENDING" not in out:
+            return rc or 1, out, err
+        return ssh_rc(sup, f"{staging}/launcher --refresh-setup", timeout=timeout)
+    finally:
+        ssh_rc(sup, f"rm -rf {staging}")
