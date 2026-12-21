@@ -5,6 +5,9 @@ Clean-room multi-target BMW **NBT EVO (`qnx6.5-armv7le`)** and **Original NBT (`
 
 Licensed under **MPL-2.0**. This repository contains **zero** BMW binaries, PSdZData, QNX SDP binaries, or generated disk images/keys. `nbt-sim init` ingests your local firmware dump and QNX 6.5 SP1 toolchain into `~/.cache/nbt-sim/<target>/` outside this repository.
 
+BMW, NBT and iDrive are trademarks of BMW AG; QNX is a trademark of BlackBerry Limited. This
+project is not affiliated with or endorsed by either.
+
 ## Multi-Target Architecture
 
 All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH utilities, and shared QNX 6.5 guest tools (`guest/common/`) are parameterized by `--target evo | nbt` (default: `evo`):
@@ -40,6 +43,17 @@ full image). The window runs the guest on the host's clock, the gates count inst
 (`NBT_SIM_ICOUNT`): under load a counted clock runs slow, and sound with it. Needs X11 or
 XWayland; the original NBT image has no controller or sound yet. Log of a menu start:
 `~/.cache/nbt-sim/app-<target>.log`.
+
+## What you need
+
+None of these are in this repository; `nbt-sim init` reads them where they are.
+
+| Input | Where `init` looks (option) | For |
+| --- | --- | --- |
+| QNX 6.5 SP1 toolchain (`env.sh`, `qcc`, `mkifs`) | `~/src/tools/qnx-6.5sp1-tools` (`--qnx-env`) | both targets |
+| An NBT Evo firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
+| QEMU `virt` boot files: `u-boot.bin`, `startup-virt`, `libstartup.a`, `devc-serdebug`, `ifs-header.build` (from [Supra-iDrive6-Android-Auto](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)'s `.qnx650/linux-toolchain-src/tests/qemu`, its own licence) | `~/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu` (`--qemu-dir`, `QNX65_QEMU_DIR`) | Evo |
+| QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3 | the system | host |
 
 ## Quick Start
 

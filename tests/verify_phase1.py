@@ -19,8 +19,8 @@ from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import run_ssh, wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
+from simtest import evo_release  # noqa: E402
 
-MANAGER_RELEASE = "../manager/build/kit-release/manager.nbtr"
 MANAGER_PUBKEY = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
 INSTALLER_TARGET_PROBE = (
     "uname -s && uname -n && "
@@ -173,9 +173,10 @@ def test_main_flow(target_id: str, cache_root: str) -> None:
         check(rc_ro2 != 0, "/opt/hmi/ID5/data/ro is read-only again after mount -ur")
 
         print("\n=== Gate 6: Real NBT Manager Installer Bootstrap Flow ===", flush=True)
-        launcher_bytes, compat, rel_sha = extract_release_info(MANAGER_RELEASE)
+        release = evo_release()
+        launcher_bytes, compat, rel_sha = extract_release_info(release)
         key_bytes = open(MANAGER_PUBKEY, "rb").read()
-        rel_bytes = open(MANAGER_RELEASE, "rb").read()
+        rel_bytes = open(release, "rb").read()
         staging = f"/tmp/nbt-manager-{secrets.token_hex(16)}"
 
         out = ssh_ok(sup, "mount -uw /net/hu-omap/fs/sda0 && echo OK")
