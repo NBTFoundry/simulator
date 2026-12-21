@@ -14,7 +14,6 @@ from .gpu import gpu_rpc
 from .init_cmd import (
     DEFAULT_CACHE_ROOT,
     DEFAULT_OPT_DIR,
-    DEFAULT_QEMU_DIR,
     DEFAULT_QNX_TOOLS,
     run_init,
     target_cache_dir,
@@ -44,7 +43,6 @@ def cmd_init(args: argparse.Namespace) -> int:
         opt_dir=args.opt,
         etc_dir=args.etc,
         qnx_tools=args.qnx_env,
-        qemu_dir=args.qemu_dir,
         cache_root=args.cache_root,
         minimal_opt=args.minimal_opt,
         full_opt=args.full_opt,
@@ -230,7 +228,6 @@ def build_parser() -> argparse.ArgumentParser:
         "Accounts and SSH keys are left out; the simulator's own files win",
     )
     pi.add_argument("--qnx-env", default=DEFAULT_QNX_TOOLS)
-    pi.add_argument("--qemu-dir", default=DEFAULT_QEMU_DIR)
     pi.add_argument("--minimal-opt", action="store_true", help="Include only Phase 1 /opt subset")
     pi.add_argument("--full-opt", action="store_true", help="Include full /opt without pruning")
     pi.add_argument("--skip-qcow2", action="store_true", help="Reuse existing base.qcow2")

@@ -60,10 +60,9 @@ class TargetSpec:
     )
     opt_required: bool = True        # False: without --opt, a skeleton /opt is made
     firmware_version: str = ""       # e.g. "NBT_M15392A"
-    # Staged into the image besides the shared guest programs: built by the
-    # Makefile (build/<target>/), and taken from the QEMU BSP folder.
+    # Staged into the image besides the shared guest programs, built by the
+    # Makefile (build/<target>/).
     target_bins: Tuple[str, ...] = ()
-    bsp_files: Tuple[str, ...] = ()
     default_skip_opt_prefixes: Tuple[str, ...] = ()
     extra_qemu_args: List[str] = field(default_factory=list)
 

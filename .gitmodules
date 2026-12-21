@@ -1,0 +1,8 @@
+[submodule "third_party/bsp-qnx65-qemu-virt-a15"]
+	path = third_party/bsp-qnx65-qemu-virt-a15
+	url = git@github.com:myQNX/bsp-qnx65-qemu-virt-a15.git
+	shallow = true
+[submodule "third_party/u-boot"]
+	shallow = true
+	path = third_party/u-boot
+	url = git@github.com:u-boot/u-boot.git

@@ -52,8 +52,15 @@ None of these are in this repository; `nbt-sim init` reads them where they are.
 | --- | --- | --- |
 | QNX 6.5 SP1 toolchain (`env.sh`, `qcc`, `mkifs`) | `~/src/tools/qnx-6.5sp1-tools` (`--qnx-env`) | both targets |
 | An NBT Evo firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
-| QEMU `virt` boot files: `u-boot.bin`, `startup-virt`, `libstartup.a`, `devc-serdebug`, `ifs-header.build` (from [Supra-iDrive6-Android-Auto](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)'s `.qnx650/linux-toolchain-src/tests/qemu`, its own licence) | `~/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu` (`--qemu-dir`, `QNX65_QEMU_DIR`) | Evo |
 | QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3 | the system | host |
+| `arm-linux-gnueabihf-gcc` and what U-Boot's build needs (its `doc/build/gcc.rst`) | the system (`UBOOT_CROSS`) | Evo |
+
+NBT Evo's boot pieces are built from the submodules (`git submodule update --init`):
+
+- `third_party/u-boot`: U-Boot v2026.10 (GPL-2.0), `qemu_arm_defconfig`, as `u-boot.bin`.
+- `third_party/bsp-qnx65-qemu-virt-a15`: the QNX 6.5 BSP for QEMU's `virt` board (Apache-2.0),
+  as `startup-virt`, `libstartup.a` and `devc-serdebug`, with `guest/evo/bsp/virt.patch`
+  (timer interrupt 27) and the RAM size `init` gives QEMU.
 
 ## Quick Start
 
@@ -92,7 +99,7 @@ Every command takes `--target`; the two targets run side by side (SSH on 2222 an
 ## Phase 1 Implementation & Verified Behavior
 
 - **0-second automatic U-Boot boot (`uboot-env.bin`)**: sparse 64 MiB `pflash` unit 1 carrying a 256 KiB CRC32-protected U-Boot environment (`bootdelay=0`, direct `fatload virtio 0:1 0x40200000 ifs.bin; go 0x40200000`) — avoids `vvfat` `boot.scr.uimg` zero-size buffer errors and survives `appreset` reboots automatically.
-- **`startup-virt` RAM patch (`256 MB` → `1536 MB`) & `uname`**: `guest/evo/patch_startup_ram.py` patches `init_raminfo` (`FreeMem:1504Mb/1536Mb` verified). Stock `setconf MACHINE armle` populates `_CS_MACHINE` (omitted by `startup-virt`) so stock `uname -s/-n/-p/-a` works cleanly.
+- **`startup-virt` RAM (`1536 MB`) & `uname`**: `guest/evo/bsp/build.sh` builds the startup with the RAM size QEMU gets (`NBT_SIM_RAM_BYTES`). Stock `setconf MACHINE armle` populates `_CS_MACHINE` (omitted by `startup-virt`) so stock `uname -s/-n/-p/-a` works cleanly.
 - **Clean-room `/dev/pci` (`pci-virt`) & stock QNX networking**: exposes QEMU `virt,highmem=off` ECAM (`0x3f000000`) and GIC INTx routing, unlocking unmodified `devnp-e1000.so` (`wm0`/`en0`), `lsm-qnet.so` (`/net/hu-omap` with built-in `ndp` resolver), `random -t -p` (`/dev/urandom`), `/etc/protocols`, and `inetd`/`sshd`.
 - **Real `qnx6` QCOW2 provisioning & RO/RW remount**: QNX 6.5 SP1 Linux host `mkxfs` omits `qnx6`, so `nbt-sim init` runs a one-shot native QNX provisioning boot using stock `mkqnx6fs` and `/usr/bin/tar` over a staging USB drive (`snapshot=on`). Runtime `devb-umass ... qnx6 sync=optional` prevents `fs-qnx6.so` `EROFS` (`hardware lack of SYNC`), enabling authentic RO `/fs/sda0` at boot plus `mount -uw /net/hu-omap/fs/sda0` and `mount -ur`.
 - **Real `servicebroker` + `starter-sim`**: unmodified `/opt/sys/bin/servicebroker -i1000 -t -f/etc/servicebroker.cfg` runs cleanly. Unmodified BMW `/opt/sys/bin/starter -c /opt/sys/etc/starter.cfg` boots and populates `/dev/starter/*`, but blocks `OPT_DEBUG`'s `inetd`/`qconn` on Interface 36 (`Pkg 51 NET` / `WAIT_VARIANT` waiting on missing OMAP5 hardware binaries such as `pci-omap543x`, `dev-i2c`, `devb-ahci-hbomap5`, `tiler`). Therefore clean-room `starter-sim` serves `/dev/starter/start` (`devctl 0x800c050f` / `0xc0080508`) and `OPT_DEBUG` activation by default until later phases add variant stubs.

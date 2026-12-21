@@ -18,9 +18,6 @@ from .uboot import write_pflash_env
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim")
 DEFAULT_QNX_TOOLS = os.path.expanduser("~/src/tools/qnx-6.5sp1-tools")
-DEFAULT_QEMU_DIR = os.path.expanduser(
-    "~/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu"
-)
 DEFAULT_OPT_DIR = os.path.expanduser("~/src/reverse/opt")
 
 
@@ -106,7 +103,6 @@ def _stage_etc(target: TargetSpec, etc_dir: str, keys_dir: str) -> None:
 def build_ifs(
     target: TargetSpec,
     qnx_tools: str,
-    qemu_dir: str,
     out_ifs: str,
     keys_dir: str,
     autostart_ssh: bool = True,
@@ -120,7 +116,6 @@ def build_ifs(
             REPO_ROOT,
             f"TARGET={target.id}",
             f"QNX65_TOOLS={qnx_tools}",
-            f"QNX65_QEMU_DIR={qemu_dir}",
             f"NBT_SIM_RAM_BYTES={hex(target.ram_mb * 1024 * 1024)}",
             "all",
         ],
@@ -144,8 +139,6 @@ def build_ifs(
         scripts = os.path.join(REPO_ROOT, "guest", target.id, "scripts")
         if os.path.isdir(scripts):
             shutil.copytree(scripts, os.path.join(work, "scripts"))
-        for name in target.bsp_files:
-            shutil.copy2(os.path.join(qemu_dir, name), os.path.join(work, name))
         shutil.copy2(os.path.join(REPO_ROOT, "guest", "common", "boot.sh.in"), os.path.join(work, "boot.sh"))
         os.chmod(os.path.join(work, "boot.sh"), 0o755)
 
@@ -199,7 +192,6 @@ def run_init(
     opt_dir: Optional[str] = None,
     etc_dir: Optional[str] = None,
     qnx_tools: str = DEFAULT_QNX_TOOLS,
-    qemu_dir: str = DEFAULT_QEMU_DIR,
     cache_root: str = DEFAULT_CACHE_ROOT,
     minimal_opt: bool = False,
     full_opt: bool = False,
@@ -215,21 +207,23 @@ def run_init(
 
     ifs_dir = os.path.join(cache, "fat")
     os.makedirs(ifs_dir, exist_ok=True)
-    build_ifs(target, qnx_tools, qemu_dir, os.path.join(ifs_dir, "ifs.bin"), keys_dir, autostart_ssh=True, boot_mode="normal")
-    build_ifs(target, qnx_tools, qemu_dir, os.path.join(cache, "ifs-no-ssh.bin"), keys_dir, autostart_ssh=False, boot_mode="normal")
+    build_ifs(target, qnx_tools, os.path.join(ifs_dir, "ifs.bin"), keys_dir, autostart_ssh=True, boot_mode="normal")
+    build_ifs(target, qnx_tools, os.path.join(cache, "ifs-no-ssh.bin"), keys_dir, autostart_ssh=False, boot_mode="normal")
     prov_ifs = os.path.join(cache, "ifs-provision.bin")
-    build_ifs(target, qnx_tools, qemu_dir, prov_ifs, keys_dir, autostart_ssh=False, boot_mode="provision")
+    build_ifs(target, qnx_tools, prov_ifs, keys_dir, autostart_ssh=False, boot_mode="provision")
 
     uboot_env = os.path.join(cache, "uboot-env.bin")
+    uboot_bin = os.path.join(cache, "u-boot.bin")
     if target.uses_uboot:
         write_pflash_env(uboot_env)
+        shutil.copy2(os.path.join(REPO_ROOT, "build", target.id, "u-boot.bin"), uboot_bin)
 
     base_qcow2 = os.path.join(cache, "base.qcow2")
     if rebuild_qcow2 or not os.path.exists(base_qcow2):
         skips = () if full_opt else (skip_prefixes if skip_prefixes is not None else target.default_skip_opt_prefixes)
         build_base_qcow2(
             target=target,
-            qemu_dir=qemu_dir,
+            uboot_bin=uboot_bin,
             uboot_env=uboot_env,
             provision_ifs=prov_ifs,
             opt_src_dir=opt_dir,
@@ -239,7 +233,4 @@ def run_init(
             minimal_opt=minimal_opt,
         )
 
-    # Save runtime config metadata for `nbt-sim up`
-    with open(os.path.join(cache, "qemu_dir.txt"), "w", encoding="utf-8") as f:
-        f.write(os.path.abspath(qemu_dir) + "\n")
     return cache

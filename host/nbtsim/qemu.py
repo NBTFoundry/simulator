@@ -12,7 +12,7 @@ import time
 from typing import Optional
 
 from .gpu import GpuDaemon
-from .init_cmd import DEFAULT_CACHE_ROOT, DEFAULT_QEMU_DIR, target_cache_dir
+from .init_cmd import DEFAULT_CACHE_ROOT, REPO_ROOT, target_cache_dir
 from .qcow2 import boot_args, create_cow_overlay, machine_args
 from .qmp import QmpClient, QmpError
 from .targets.base import TargetSpec
@@ -29,7 +29,7 @@ def build_qemu_cmd(
     target: TargetSpec,
     cache_dir: str,
     run_dir: str,
-    qemu_dir: str,
+    uboot_bin: str,
     ssh_port: int,
     overlay_qcow2: str,
     autostart_ssh: bool = True,
@@ -46,7 +46,7 @@ def build_qemu_cmd(
 
     qmp_sock = os.path.join(run_dir, "qmp.sock")
     cmd = machine_args(target) + boot_args(
-        target, qemu_dir, os.path.join(cache_dir, "uboot-env.bin"), fat_dir, os.path.join(fat_dir, "ifs.bin")
+        target, uboot_bin, os.path.join(cache_dir, "uboot-env.bin"), fat_dir, os.path.join(fat_dir, "ifs.bin")
     )
     cmd += [
         "-device",
@@ -146,11 +146,10 @@ class SimSupervisor:
             )
             self.gpu.start()
 
-        qemu_dir_file = os.path.join(self.cache_dir, "qemu_dir.txt")
-        if os.path.exists(qemu_dir_file):
-            qemu_dir = open(qemu_dir_file, "r", encoding="utf-8").read().strip()
-        else:
-            qemu_dir = DEFAULT_QEMU_DIR
+        # `nbt-sim init` copies the U-Boot it built into the cache; older caches use the build's.
+        uboot_bin = os.path.join(self.cache_dir, "u-boot.bin")
+        if not os.path.exists(uboot_bin):
+            uboot_bin = os.path.join(REPO_ROOT, "build", self.target.id, "u-boot.bin")
 
         if os.path.exists(self.qmp_sock):
             os.unlink(self.qmp_sock)
@@ -159,7 +158,7 @@ class SimSupervisor:
             target=self.target,
             cache_dir=self.cache_dir,
             run_dir=self.run_dir,
-            qemu_dir=qemu_dir,
+            uboot_bin=uboot_bin,
             ssh_port=self.ssh_port,
             overlay_qcow2=self.overlay_path,
             autostart_ssh=self.autostart_ssh,

@@ -244,7 +244,7 @@ def machine_args(target: TargetSpec) -> list[str]:
 
 def boot_args(
     target: TargetSpec,
-    qemu_dir: str,
+    uboot_bin: str,
     uboot_env: str,
     fat_dir: str,
     ifs: str,
@@ -258,7 +258,7 @@ def boot_args(
     )
     return [
         "-bios",
-        os.path.join(qemu_dir, "u-boot.bin"),
+        uboot_bin,
         "-drive",
         f"if=pflash,format=raw,unit=1,file={uboot_env},readonly=on",
         "-drive",
@@ -287,7 +287,7 @@ def _create_mbr_raw(out_raw: str, parts: Sequence[PartitionSpec]) -> None:
 
 def _run_qnx_provision(
     target: TargetSpec,
-    qemu_dir: str,
+    uboot_bin: str,
     uboot_env: str,
     provision_ifs: str,
     raw_disk: str,
@@ -298,7 +298,7 @@ def _run_qnx_provision(
     with tempfile.TemporaryDirectory(prefix="nbt-sim-prov-fat-") as fat_dir:
         shutil.copy2(provision_ifs, os.path.join(fat_dir, "ifs.bin"))
         cmd = machine_args(target) + boot_args(
-            target, qemu_dir, uboot_env, fat_dir, os.path.join(fat_dir, "ifs.bin"), fat_writable=True
+            target, uboot_bin, uboot_env, fat_dir, os.path.join(fat_dir, "ifs.bin"), fat_writable=True
         ) + [
             "-device",
             f"usb-ehci,id=ehci,addr={target.pci_addrs['usb_ehci']}",
@@ -362,7 +362,7 @@ def _run_qnx_provision(
 
 def build_base_qcow2(
     target: TargetSpec,
-    qemu_dir: str,
+    uboot_bin: str,
     uboot_env: str,
     provision_ifs: str,
     opt_src_dir: Optional[str],
@@ -408,7 +408,7 @@ def build_base_qcow2(
 
         _run_qnx_provision(
             target=target,
-            qemu_dir=qemu_dir,
+            uboot_bin=uboot_bin,
             uboot_env=uboot_env,
             provision_ifs=provision_ifs,
             raw_disk=raw,

@@ -1,0 +1,16 @@
+The system tick is the ARM generic virtual timer, which the timer callouts
+program (CNTV_CVAL): GIC PPI 11, interrupt 27. The BSP names interrupt 1, an
+SGI, so the tick never comes: clock_gettime() stays at zero and sleep() never
+returns.
+
+--- a/src/hardware/startup/boards/virt/init_qtime_virt.c
++++ b/src/hardware/startup/boards/virt/init_qtime_virt.c
+@@ -64,7 +64,7 @@
+ 	timer_start = timer_start_virt;
+ 	timer_diff  = timer_diff_virt;
+ 
+-	qtime->intr = 1;	/* GPT1 irq */
++	qtime->intr = 27;	/* GIC PPI 11: generic virtual timer */
+ 	//invert_timer_freq(qtime, timer_freq);
+ 
+ 	/*

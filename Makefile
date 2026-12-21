@@ -16,7 +16,9 @@ else
 endif
 
 QNX65_TOOLS       ?= $(HOME)/src/tools/qnx-6.5sp1-tools
-QNX65_QEMU_DIR    ?= $(HOME)/src/reverse/Supra-iDrive6-Android-Auto/.qnx650/linux-toolchain-src/tests/qemu
+BSP_DIR           ?= third_party/bsp-qnx65-qemu-virt-a15
+UBOOT_DIR         ?= third_party/u-boot
+UBOOT_CROSS       ?= arm-linux-gnueabihf-
 SDK_DIR           ?= ../sdk
 GL_XML            ?= $(SDK_DIR)/third_party/OpenGL-Registry/xml/gl.xml
 GL_GEN_DIR        ?= build/gl-stream
@@ -47,14 +49,16 @@ ifeq ($(TARGET),evo)
   HMI_LIBS    := $(HMI_DIR)/libKD.so.1 $(HMI_DIR)/libheartbeat.so.3 $(HMI_DIR)/libdce.so.1 \
                  $(HMI_DIR)/libtilerusr.so.1 $(HMI_DIR)/libmemmgr.so.1 $(HMI_DIR)/libilmClient.gpp.so.1 \
                  $(HMI_DIR)/libhmitrace.so
-  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-rtc $(BUILD_DIR)/sim-ioamp $(BUILD_DIR)/audio-smoke $(HMI_LIBS)
+  # The board's boot pieces, all built here: U-Boot, and the BSP's startup and serial driver.
+  BOOT_FILES  := $(BUILD_DIR)/u-boot.bin $(BUILD_DIR)/startup-virt $(BUILD_DIR)/libstartup.a $(BUILD_DIR)/devc-serdebug
+  TARGET_BINS := $(BOOT_FILES) $(BUILD_DIR)/pci-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-rtc $(BUILD_DIR)/sim-ioamp $(BUILD_DIR)/audio-smoke $(HMI_LIBS)
 else
   # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
   KD_DIR      := $(BUILD_DIR)/kd
   TARGET_BINS := $(BUILD_DIR)/sim-wal $(KD_DIR)/libKD.so $(KD_DIR)/libEGL.so $(KD_DIR)/libGLESv2_CM.so
 endif
 
-.PHONY: all host clean test
+.PHONY: all host clean test FORCE
 
 all: $(COMMON_BINS) $(TARGET_BINS) $(HOST_BIN)
 
@@ -173,8 +177,21 @@ ifeq ($(TARGET),evo)
 $(BUILD_DIR)/pci-virt: guest/evo/pci_virt.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -O2 -Wall -Wextra -o "$@" "$<"'
 
-$(BUILD_DIR)/startup-virt: $(QNX65_QEMU_DIR)/startup-virt guest/evo/patch_startup_ram.py | $(BUILD_DIR)
-	bash -c '. "$(QNX65_TOOLS)/env.sh" && python3 guest/evo/patch_startup_ram.py --src "$<" --dst "$@" --ram-bytes $(NBT_SIM_RAM_BYTES) --readelf $(CROSS_PREFIX)readelf --objdump $(CROSS_PREFIX)objdump'
+$(BSP_DIR)/Makefile $(UBOOT_DIR)/Makefile:
+	@echo "$(@D) is missing: git submodule update --init" >&2; exit 1
+
+# Changes when the RAM size does (the startup tells the kernel how much there is).
+$(BUILD_DIR)/bsp-ram: FORCE | $(BUILD_DIR)
+	@echo $(NBT_SIM_RAM_BYTES) | cmp -s - $@ || echo $(NBT_SIM_RAM_BYTES) > $@
+
+$(BUILD_DIR)/startup-virt $(BUILD_DIR)/libstartup.a $(BUILD_DIR)/devc-serdebug &: guest/evo/bsp/build.sh guest/evo/bsp/virt.patch guest/evo/bsp/qnx-ar $(BUILD_DIR)/bsp-ram $(BSP_DIR)/Makefile | $(BUILD_DIR)
+	guest/evo/bsp/build.sh "$(QNX65_TOOLS)" "$(BSP_DIR)" "$(abspath build/bsp)" "$(BUILD_DIR)" $$(($(NBT_SIM_RAM_BYTES))) > build/bsp.log 2>&1 || { tail -30 build/bsp.log; exit 1; }
+
+# U-Boot for QEMU's virt board: loads ifs.bin from the FAT drive (host/nbtsim/uboot.py).
+$(BUILD_DIR)/u-boot.bin: $(UBOOT_DIR)/Makefile | $(BUILD_DIR)
+	$(MAKE) -s -C $(UBOOT_DIR) O=$(abspath build/u-boot) CROSS_COMPILE=$(UBOOT_CROSS) qemu_arm_defconfig
+	$(MAKE) -s -C $(UBOOT_DIR) O=$(abspath build/u-boot) CROSS_COMPILE=$(UBOOT_CROSS) u-boot.bin
+	cp build/u-boot/u-boot.bin $@
 endif
 
 test:
