@@ -110,6 +110,12 @@ class SimSupervisor:
         self._boot_evt = threading.Event()
         self._boot_count = 0
         self._lock = threading.Lock()
+        # A guest that goes silent after a reset is reset again (the x86
+        # kernel sometimes stops in its clock set-up, before the boot script).
+        self._reset_pending = False
+        self._reset_tries = 0
+        self._last_output = 0.0
+        self._reset_silence = 12.0 if target.use_kvm else 60.0
         self._log_fp = None
 
     def start(self) -> None:
@@ -197,10 +203,16 @@ class SimSupervisor:
             if not rlist:
                 if self.proc.poll() is not None:
                     break
+                if (self._reset_pending and self._reset_tries < 3
+                        and time.monotonic() - self._last_output > self._reset_silence):
+                    self._reset_tries += 1
+                    self._note(f"no boot {self._reset_silence:.0f} s after the reset: reset again ({self._reset_tries}/3)")
+                    self._trigger_qmp_reset()
                 continue
             chunk = os.read(fd, 4096)
             if not chunk:
                 break
+            self._last_output = time.monotonic()
             if self._log_fp is not None:
                 self._log_fp.write(chunk)
                 self._log_fp.flush()
@@ -209,19 +221,26 @@ class SimSupervisor:
                 with self._lock:
                     self._boot_count += 1
                     self._boot_evt.set()
+                self._reset_pending = False
+                self._reset_tries = 0
                 tail = tail.split(BOOT_READY_SENTINEL)[-1]
             if APPRESET_SENTINEL in tail:
                 tail = tail.split(APPRESET_SENTINEL)[-1]
                 self._trigger_qmp_reset()
 
+    def _note(self, text: str) -> None:
+        if self._log_fp is not None:
+            self._log_fp.write(f"\n[nbt-sim] {text}\n".encode("utf-8"))
+            self._log_fp.flush()
+
     def _trigger_qmp_reset(self) -> None:
+        self._reset_pending = True
+        self._last_output = time.monotonic()
         try:
             with QmpClient(self.qmp_sock, timeout=10.0) as q:
                 q.system_reset()
         except Exception as exc:
-            if self._log_fp is not None:
-                self._log_fp.write(f"\n[nbt-sim] QMP reset error: {exc}\n".encode("utf-8"))
-                self._log_fp.flush()
+            self._note(f"QMP reset error: {exc}")
 
     def boot_count(self) -> int:
         with self._lock:
