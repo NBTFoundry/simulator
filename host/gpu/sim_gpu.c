@@ -522,22 +522,37 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                            GL_TEXTURE_2D, s->color_tex, 0);
 
+    /* 24-bit depth with the stencil in one buffer (iDrive asks for 24 bits) when
+     * the host has it, else 16-bit depth and a stencil buffer of its own. */
+    while (glGetError() != GL_NO_ERROR) {
+    }
     glGenRenderbuffers(1, &s->depth_rbo);
     glBindRenderbuffer(GL_RENDERBUFFER, s->depth_rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, (GLsizei)w, (GLsizei)h);
+    glRenderbufferStorage(GL_RENDERBUFFER, 0x88F0 /* GL_DEPTH24_STENCIL8_OES */, (GLsizei)w, (GLsizei)h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                               GL_RENDERBUFFER, s->depth_rbo);
-
-    glGenRenderbuffers(1, &s->stencil_rbo);
-    glBindRenderbuffer(GL_RENDERBUFFER, s->stencil_rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, (GLsizei)w, (GLsizei)h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
-                              GL_RENDERBUFFER, s->stencil_rbo);
+                              GL_RENDERBUFFER, s->depth_rbo);
+    if (glGetError() != GL_NO_ERROR ||
+        glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        while (glGetError() != GL_NO_ERROR) {
+        }
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, (GLsizei)w, (GLsizei)h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, s->depth_rbo);
+
+        glGenRenderbuffers(1, &s->stencil_rbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, s->stencil_rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, (GLsizei)w, (GLsizei)h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,
+                                  GL_RENDERBUFFER, s->stencil_rbo);
+    }
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         /* Fallback without separate stencil attachment */
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-        glDeleteRenderbuffers(1, &s->stencil_rbo);
+        if (s->stencil_rbo) glDeleteRenderbuffers(1, &s->stencil_rbo);
         s->stencil_rbo = 0;
     }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {

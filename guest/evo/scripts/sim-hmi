@@ -1,15 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Starts the unit's own iDrive (HmiMain3D) as its starter does: the arguments and the
-# environment of process 17 in /opt/sys/etc/starter.cfg, without the LD_PRELOAD wrappers
-# (libEGL_X, libGLESv2_X_FORWARD, libKD_X) and with the simulator's stand-ins for the
-# libraries no /opt holds (/proc/boot/hmi) at the end of the path.
+# environment of process 17 in /opt/sys/etc/starter.cfg, without its LD_PRELOAD wrappers
+# (libEGL_X, libGLESv2_X_FORWARD, libKD_X) and with the simulator's libraries for iDrive
+# (/proc/boot/hmi) first on the path: stand-ins for those no /opt holds, and the
+# LayerManager client in front of the unit's own.
 # Needs an image made from a whole /opt (nbt-sim init without --minimal-opt) and --etc.
 test -x /opt/hmi/bin/HmiMain3D || { echo "sim-hmi: no /opt/hmi/bin/HmiMain3D (minimal /opt?)" >&2; exit 2; }
 cd /opt/hmi/bin || exit 1
 export MALLOC_ARENA_SIZE=65536
 export GRAPHICS_ROOT=/lib/graphics/omap5430
-export LD_LIBRARY_PATH=/opt/hmi/lib:/opt/hmi/otf:/boot/lib:/lib:/usr/lib:/opt/sys/lib:/opt/car/lib:.:/lib/graphics/omap5430:/proc/boot/hmi
+export LD_LIBRARY_PATH=/proc/boot/hmi:/opt/hmi/lib:/opt/hmi/otf:/boot/lib:/lib:/usr/lib:/opt/sys/lib:/opt/car/lib:.:/lib/graphics/omap5430
+# iDrive's own trace, its failed lookups and its end, as text in /tmp/hmi-trace.log
+# (NBT_SIM_HMI_TRACE=0: without; NBT_SIM_HMI_TRACE_MASK=0xff: every trace level).
+if test "${NBT_SIM_HMI_TRACE:-1}" != 0; then
+    rm -f /tmp/hmi-trace.log
+    export LD_PRELOAD=/proc/boot/hmi/libhmitrace.so
+fi
 exec ./HmiMain3D -c=DSI,MOSTSubSystem -ro=/opt/hmi/data/ro/ -rw=/var/opt/hmi/data/rw/ \
     -sp=/var/opt/hmi/data/rw/ -vp=/opt/hmi/data/ro/ -cp=/opt/hmi/data/ro/ \
     -iba1=/mnt/data/iba/swe1/ -iba2=/mnt/data/iba/anim-all/swe2/ -h=10000 -z=4 "$@"

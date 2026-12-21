@@ -164,22 +164,133 @@ static uint32_t find_temp_readback_slot(void)
     return SIM_GPU_NO_SLOT;
 }
 
-static void layer_remove_surface(uint32_t surface_id)
+/* --- LayerManager model --- */
+
+typedef struct IlmLayer {
+    uint32_t id; /* 0: free */
+    uint32_t w, h;
+    uint32_t visible;
+    uint32_t opacity; /* per mille */
+    int32_t src[4];
+    int32_t dst[4];
+    uint32_t n;
+    uint32_t order[SIM_ILM_MAX_IDS]; /* front first */
+} IlmLayer;
+static IlmLayer g_ilm[SIM_ILM_MAX_LAYERS];
+static uint32_t g_ilm_display[SIM_ILM_MAX_LAYERS]; /* layers, front first */
+static uint32_t g_ilm_display_n = 0;
+static uint32_t g_ilm_next_id = 0x1000u;
+
+static IlmLayer *ilm_find(uint32_t id)
+{
+    for (uint32_t i = 0; id != 0 && i < SIM_ILM_MAX_LAYERS; ++i) {
+        if (g_ilm[i].id == id) {
+            return &g_ilm[i];
+        }
+    }
+    return NULL;
+}
+
+static IlmLayer *ilm_add(uint32_t id, uint32_t w, uint32_t h)
+{
+    for (uint32_t i = 0; i < SIM_ILM_MAX_LAYERS; ++i) {
+        IlmLayer *l = &g_ilm[i];
+        if (l->id == 0) {
+            memset(l, 0, sizeof(*l));
+            l->id = id;
+            l->w = w;
+            l->h = h;
+            l->opacity = 1000u;
+            l->src[2] = l->dst[2] = (int32_t)w;
+            l->src[3] = l->dst[3] = (int32_t)h;
+            return l;
+        }
+    }
+    return NULL;
+}
+
+/* The header's one order from the display's layers and each layer's surfaces:
+ * visible layers only, surfaces that hold pixels only, each surface once. */
+static void ilm_flatten(void)
 {
     uint32_t out = 0;
-    uint32_t n = g_hdr->layer.order_count;
-    if (n > SIM_GPU_MAX_SURFACES) {
-        n = SIM_GPU_MAX_SURFACES;
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-        if (g_hdr->layer.order[i] != surface_id) {
-            g_hdr->layer.order[out++] = g_hdr->layer.order[i];
+    for (uint32_t d = 0; d < g_ilm_display_n; ++d) {
+        const IlmLayer *l = ilm_find(g_ilm_display[d]);
+        if (!l || !l->visible) {
+            continue;
+        }
+        for (uint32_t i = 0; i < l->n && out < SIM_GPU_MAX_SURFACES; ++i) {
+            int idx = find_surface_idx(l->order[i]);
+            int seen = 0;
+            if (idx < 0 || g_hdr->surfaces[idx].native_id == 0) {
+                continue;
+            }
+            for (uint32_t k = 0; k < out; ++k) {
+                if (g_hdr->layer.order[k] == l->order[i]) {
+                    seen = 1;
+                }
+            }
+            if (!seen) {
+                g_hdr->layer.order[out++] = l->order[i];
+            }
         }
     }
     for (uint32_t i = out; i < SIM_GPU_MAX_SURFACES; ++i) {
         g_hdr->layer.order[i] = 0;
     }
     g_hdr->layer.order_count = out;
+    mem_barrier();
+}
+
+static void ilm_layer_drop(IlmLayer *l, uint32_t surface_id)
+{
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < l->n; ++i) {
+        if (l->order[i] != surface_id) {
+            l->order[out++] = l->order[i];
+        }
+    }
+    l->n = out;
+}
+
+/* The unit's state before any client: iDrive's layer, alone on the display,
+ * with iDrive's surface alone in it. */
+static void ilm_init_default(void)
+{
+    memset(g_ilm, 0, sizeof(g_ilm));
+    IlmLayer *l = ilm_add(SIM_GPU_HMI_LAYER_ID, g_panel_w, g_panel_h);
+    l->visible = 1u;
+    l->n = 1u;
+    l->order[0] = 256u;
+    g_ilm_display_n = 1u;
+    g_ilm_display[0] = SIM_GPU_HMI_LAYER_ID;
+}
+
+static void layer_remove_surface(uint32_t surface_id)
+{
+    if (g_wal) {
+        uint32_t out = 0;
+        uint32_t n = g_hdr->layer.order_count;
+        if (n > SIM_GPU_MAX_SURFACES) {
+            n = SIM_GPU_MAX_SURFACES;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            if (g_hdr->layer.order[i] != surface_id) {
+                g_hdr->layer.order[out++] = g_hdr->layer.order[i];
+            }
+        }
+        for (uint32_t i = out; i < SIM_GPU_MAX_SURFACES; ++i) {
+            g_hdr->layer.order[i] = 0;
+        }
+        g_hdr->layer.order_count = out;
+        return;
+    }
+    for (uint32_t i = 0; i < SIM_ILM_MAX_LAYERS; ++i) {
+        if (g_ilm[i].id) {
+            ilm_layer_drop(&g_ilm[i], surface_id);
+        }
+    }
+    ilm_flatten();
 }
 
 /* Send synchronous mailbox command to host nbt-sim-gpu. Caller holds g_lock. */
@@ -234,6 +345,158 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
     }
     fprintf(stderr, "sim-screen: mailbox timeout op=%u seq=%u\n", op, next_seq);
     return -ETIMEDOUT;
+}
+
+static uint32_t ilm_take_ids(uint32_t *dst, const SimDevIlm *req)
+{
+    uint32_t n = req->n > SIM_ILM_MAX_IDS ? SIM_ILM_MAX_IDS : req->n;
+    for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = req->ids[i];
+    }
+    return n;
+}
+
+static int handle_ilm(SimDevIlm *req)
+{
+    IlmLayer *l = ilm_find(req->id);
+    int change = 0;
+
+    if (g_wal) {
+        return ENOTSUP;
+    }
+    switch (req->op) {
+    case SIM_ILM_LAYER_CREATE:
+        if (req->id == 0) {
+            while (ilm_find(g_ilm_next_id)) {
+                ++g_ilm_next_id;
+            }
+            req->id = g_ilm_next_id++;
+            l = NULL;
+        }
+        if (!l && !(l = ilm_add(req->id, (uint32_t)req->a[0], (uint32_t)req->a[1]))) {
+            return ENOMEM;
+        }
+        return EOK; /* an existing one stays as it is */
+    case SIM_ILM_LAYER_LIST:
+        req->n = 0;
+        for (uint32_t i = 0; i < SIM_ILM_MAX_LAYERS; ++i) {
+            if (g_ilm[i].id) {
+                req->ids[req->n++] = g_ilm[i].id;
+            }
+        }
+        return EOK;
+    case SIM_ILM_DISPLAY_SET_ORDER:
+        g_ilm_display_n = ilm_take_ids(g_ilm_display, req);
+        change = 1;
+        break;
+    case SIM_ILM_DISPLAY_GET_ORDER:
+        req->n = g_ilm_display_n;
+        for (uint32_t i = 0; i < g_ilm_display_n; ++i) {
+            req->ids[i] = g_ilm_display[i];
+        }
+        return EOK;
+    case SIM_ILM_SURFACE_LIST:
+        req->n = 0;
+        for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+            if (g_hdr->surfaces[i].surface_id && g_hdr->surfaces[i].native_id) {
+                req->ids[req->n++] = g_hdr->surfaces[i].surface_id;
+            }
+        }
+        return EOK;
+    case SIM_ILM_SURFACE_GET: {
+        int idx = find_surface_idx(req->id);
+        if (idx < 0 || g_hdr->surfaces[idx].native_id == 0) {
+            return ENOENT;
+        }
+        volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
+        memset(req->a, 0, sizeof(req->a));
+        req->a[SIM_ILM_S_VISIBLE] = (int32_t)s->visible;
+        req->a[SIM_ILM_S_BUF_W] = (int32_t)s->buf_w;
+        req->a[SIM_ILM_S_BUF_H] = (int32_t)s->buf_h;
+        req->a[SIM_ILM_S_SRC_X] = s->src_x; req->a[SIM_ILM_S_SRC_Y] = s->src_y;
+        req->a[SIM_ILM_S_SRC_W] = s->src_w; req->a[SIM_ILM_S_SRC_H] = s->src_h;
+        req->a[SIM_ILM_S_DST_X] = s->dst_x; req->a[SIM_ILM_S_DST_Y] = s->dst_y;
+        req->a[SIM_ILM_S_DST_W] = s->dst_w; req->a[SIM_ILM_S_DST_H] = s->dst_h;
+        req->a[SIM_ILM_S_FORMAT] = (int32_t)s->format;
+        req->a[SIM_ILM_S_NATIVE] = (int32_t)s->native_id;
+        req->a[SIM_ILM_S_PID] = (int32_t)s->owner_pid;
+        req->a[SIM_ILM_S_FRAMES] = (int32_t)s->frame_seq;
+        return EOK;
+    }
+    default:
+        break;
+    }
+
+    if (!change) {
+        if (!l) {
+            /* One of the unit's configured layers: there before any client. */
+            if (req->op == SIM_ILM_LAYER_REMOVE || req->id == 0 ||
+                !(l = ilm_add(req->id, g_panel_w, g_panel_h))) {
+                return ENOENT;
+            }
+            l->visible = 1u;
+        }
+        switch (req->op) {
+        case SIM_ILM_LAYER_REMOVE: {
+            uint32_t out = 0;
+            for (uint32_t i = 0; i < g_ilm_display_n; ++i) {
+                if (g_ilm_display[i] != l->id) {
+                    g_ilm_display[out++] = g_ilm_display[i];
+                }
+            }
+            g_ilm_display_n = out;
+            l->id = 0;
+            break;
+        }
+        case SIM_ILM_LAYER_GET:
+            memset(req->a, 0, sizeof(req->a));
+            req->a[SIM_ILM_L_W] = (int32_t)l->w;
+            req->a[SIM_ILM_L_H] = (int32_t)l->h;
+            req->a[SIM_ILM_L_VISIBLE] = (int32_t)l->visible;
+            req->a[SIM_ILM_L_OPACITY] = (int32_t)l->opacity;
+            for (int i = 0; i < 4; ++i) {
+                req->a[SIM_ILM_L_SRC_X + i] = l->src[i];
+                req->a[SIM_ILM_L_DST_X + i] = l->dst[i];
+            }
+            return EOK;
+        case SIM_ILM_LAYER_SET_VISIBLE:
+            l->visible = req->a[0] ? 1u : 0u;
+            break;
+        case SIM_ILM_LAYER_SET_OPACITY:
+            l->opacity = (uint32_t)req->a[0];
+            return EOK;
+        case SIM_ILM_LAYER_SET_SRC:
+        case SIM_ILM_LAYER_SET_DST:
+            for (int i = 0; i < 4; ++i) {
+                (req->op == SIM_ILM_LAYER_SET_SRC ? l->src : l->dst)[i] = req->a[i];
+            }
+            return EOK;
+        case SIM_ILM_LAYER_SET_ORDER:
+            l->n = ilm_take_ids(l->order, req);
+            break;
+        case SIM_ILM_LAYER_GET_ORDER:
+            req->n = l->n;
+            for (uint32_t i = 0; i < l->n; ++i) {
+                req->ids[i] = l->order[i];
+            }
+            return EOK;
+        case SIM_ILM_LAYER_ADD_SURFACE:
+            ilm_layer_drop(l, (uint32_t)req->a[0]);
+            if (l->n >= SIM_ILM_MAX_IDS) {
+                return ENOMEM;
+            }
+            l->order[l->n++] = (uint32_t)req->a[0];
+            break;
+        case SIM_ILM_LAYER_DEL_SURFACE:
+            ilm_layer_drop(l, (uint32_t)req->a[0]);
+            break;
+        default:
+            return ENOSYS;
+        }
+    }
+    ilm_flatten();
+    (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+    return EOK;
 }
 
 static void fill_standby_surface(void)
@@ -535,6 +798,7 @@ static int init_backing_memory(void)
     mem_barrier();
 
     fill_standby_surface();
+    ilm_init_default();
     mem_barrier();
     if (g_wal) {
         wal_init();
@@ -647,6 +911,8 @@ static int handle_win_bind(SimDevWinBind *req)
          * bits of its id) until WalControl says otherwise. */
         (void)wal_create(req->surface_id, (int32_t)(req->surface_id & 0xffffu), 0, 0);
         wal_sync();
+    } else {
+        ilm_flatten(); /* a layer may already name it */
     }
     req->native_id = s->native_id;
     fprintf(stderr, "sim-screen: bind surf=%u native=%u kind=%u %ux%u fmt=%u slot=%u\n",
@@ -671,7 +937,22 @@ static int handle_win_destroy(const SimDevWinId *req)
     volatile SimGpuSurface *s = &g_hdr->surfaces[idx];
     uint32_t sid = s->surface_id;
     if (sid == 256u) {
-        return EOK; /* Never destroy stock standby surface */
+        /* iDrive's surface never goes: the standby picture holds it, and takes it
+         * back when the unit's own iDrive, which had bound it, ends. */
+        if (idx == 0 && s->owner_pid != (uint32_t)getpid()) {
+            if (s->kind == SIM_GPU_KIND_GL) {
+                (void)mailbox_send(SIM_GPU_OP_GL_DESTROY_CTX, sid, 0, 0, 0, NULL, NULL);
+            }
+            if (s->cpu_slot != SIM_GPU_NO_SLOT) {
+                free_cpu_slot(s->cpu_slot);
+            }
+            g_owner_ocb[idx] = NULL;
+            s->native_id = 0;
+            fill_standby_surface();
+            ilm_flatten();
+            (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
+        }
+        return EOK;
     }
     if (s->kind == SIM_GPU_KIND_GL) {
         (void)mailbox_send(SIM_GPU_OP_GL_DESTROY_CTX, sid, 0, 0, 0, NULL, NULL);
@@ -956,16 +1237,24 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
         out_nbytes = sizeof(*req);
         break;
     }
+    case DCMD_SIM_ILM: {
+        SimDevIlm *req = (SimDevIlm *)data;
+        err = handle_ilm(req);
+        out_nbytes = sizeof(*req);
+        break;
+    }
     case DCMD_SIM_GET_LAYER: {
+        /* LayerManagerControl's view: iDrive's layer (WAL mode: the one order). */
         SimDevLayerOrder *req = (SimDevLayerOrder *)data;
-        uint32_t n = g_hdr->layer.order_count;
+        const IlmLayer *l = g_wal ? NULL : ilm_find(SIM_GPU_HMI_LAYER_ID);
+        uint32_t n = l ? l->n : g_hdr->layer.order_count;
         if (n > SIM_GPU_MAX_SURFACES) {
             n = SIM_GPU_MAX_SURFACES;
         }
         req->layer_id = g_hdr->layer.layer_id;
         req->count = n;
         for (uint32_t i = 0; i < n; ++i) {
-            req->ids[i] = g_hdr->layer.order[i];
+            req->ids[i] = l ? l->order[i] : g_hdr->layer.order[i];
         }
         out_nbytes = sizeof(*req);
         err = EOK;
@@ -973,7 +1262,8 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
     }
     case DCMD_SIM_SET_LAYER: {
         const SimDevLayerOrder *req = (const SimDevLayerOrder *)data;
-        if (req->layer_id != SIM_GPU_HMI_LAYER_ID) {
+        IlmLayer *l = g_wal ? NULL : ilm_find(SIM_GPU_HMI_LAYER_ID);
+        if (req->layer_id != SIM_GPU_HMI_LAYER_ID || !l) {
             err = ENOENT;
             break;
         }
@@ -982,14 +1272,11 @@ static int sim_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *raw
         for (uint32_t i = 0; i < n; ++i) {
             int idx = find_surface_idx(req->ids[i]);
             if (idx >= 0 && g_hdr->surfaces[idx].native_id != 0) {
-                g_hdr->layer.order[out++] = req->ids[i];
+                l->order[out++] = req->ids[i];
             }
         }
-        for (uint32_t i = out; i < SIM_GPU_MAX_SURFACES; ++i) {
-            g_hdr->layer.order[i] = 0;
-        }
-        g_hdr->layer.order_count = out;
-        mem_barrier();
+        l->n = out;
+        ilm_flatten();
         (void)mailbox_send(SIM_GPU_OP_COMPOSITE, 0, 0, 0, 0, NULL, NULL);
         err = EOK;
         break;

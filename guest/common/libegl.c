@@ -52,8 +52,8 @@ struct SimEglContext {
 };
 
 static const struct SimEglConfig kConfigs[2] = {
-    { 1, 8, 8, 8, 8, 16, 8 }, /* RGBA8888 */
-    { 2, 8, 8, 8, 0, 16, 8 }, /* RGBX8888 */
+    { 1, 8, 8, 8, 8, 24, 8 }, /* RGBA8888 */
+    { 2, 8, 8, 8, 0, 24, 8 }, /* RGBX8888 */
 };
 
 static struct SimEglDisplay g_dpy;

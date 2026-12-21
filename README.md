@@ -74,16 +74,21 @@ Generic across both `--target evo` (`qnx6.5-armv7le`) and future `--target nbt` 
 
 ## Phase 2B (in progress): the unit's own iDrive
 
-`HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it enters
-its `kdMain()`, reads the unit's SOME/IP configuration and reaches the LayerManager client, where
-it stops: nothing serves `/dev/layermanager` yet (the next piece).
+`HmiMain3D` from the dump runs unmodified: all 59 objects of its library closure load, it reads
+the unit's coding defaults and SOME/IP configuration, sets up its layers through the LayerManager
+client, makes its window on surface 256, gets a GLES 2 context and starts its render device. It
+leaves when its DSI platform connection fails (the next piece: the unit's DSI services).
 
 ```sh
 ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \
   --opt ~/src/reverse/opt --etc ~/src/reverse/etc --qnx-env ~/src/tools/qnx-6.5sp1-tools
-NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 3 min
+NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 4 min
 ./bin/nbt-sim ssh "sim-hmi"                                           # by hand
+./bin/nbt-sim ssh "cat /tmp/hmi-trace.log"                            # what iDrive said
 ```
+
+After a change to the guest programs only, `init --skip-qcow2` rebuilds the boot image in seconds
+and keeps the 1.1 GB disk.
 
 - `--etc`: the unit's `/etc` (SOME/IP, DSI, `system/config`), kept on the disk as `/unit-etc` and
   linked into `/etc` at boot where the simulator has no file of its own. Accounts and SSH keys
@@ -91,11 +96,26 @@ NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 3 
 - `guest/evo/hmi/`: stand-ins for the five libraries no `/opt` holds. Of their 21 imported
   symbols: `main` (OpenKODE: `libKD.so.1` owns it and calls `kdMain`), the heartbeat probe, TI's
   codec engine (never opens), TILER, and nine QNX Screen pixmap calls (in `libscreen`).
-- They sit in `/proc/boot/hmi`, off the loader's path, and `sim-hmi` adds that folder for iDrive
-  alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`, `libEGL_X`,
-  `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment, the
-  manager's included, and need the LayerManager service too.
-- iDrive takes about 100 s to reach its first log line under emulation.
+- **LayerManager** (`libilmclient.c` → `libilmClient.gpp.so.1`): the GENIVI IVI LayerManagement
+  client interface in front of the unit's own library, served by `sim-screen` (`DCMD_SIM_ILM`)
+  instead of `LayerManagerService`. `sim-screen` keeps the layers (iDrive orders 98 on the
+  display), each layer's surfaces and the display's layer order, all front first as
+  `LayerManagerControl` lists them, and flattens them into the one order the host compositor
+  draws. The 27 calls iDrive imports are served; the other 72 answer "not implemented". Each
+  call is in the system log (`[sim-ilm]`). `ilm-smoke` checks it (20 checks, in the Phase 2A gate).
+- **EGL**: configurations with 24-bit depth and 8-bit stencil (iDrive asks for 24); the host
+  framebuffers use packed depth-stencil when the host has it.
+- **Trace** (`libhmitrace.c`, preloaded by `sim-hmi`; `NBT_SIM_HMI_TRACE=0` to leave it out):
+  `/tmp/hmi-trace.log` holds iDrive's own trace (on a unit it goes to the trace agent,
+  `/dev/BMWOTFagent`), the files it asked for and did not get, its window and EGL set-up, a crash
+  report (registers, code addresses on the stack) and how it ended.
+  `NBT_SIM_HMI_TRACE_MASK=0xff` turns every trace level on.
+- All of it sits in `/proc/boot/hmi`, off the loader's path, and `sim-hmi` puts that folder first
+  for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
+  `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
+  the manager's included.
+- When iDrive ends, the standby picture takes surface 256 back.
+- iDrive takes about 100 s to reach its first trace line under emulation.
 
 ## Original NBT target
 
@@ -142,7 +162,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
 python3 tests/verify_phase1.py
 
-# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 23 s)
+# Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 28 checks, 25 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 
 # Phase 2B gate (the unit's iDrive; needs the full image above)

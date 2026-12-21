@@ -239,6 +239,54 @@ typedef struct SimDevWalSet {
     int32_t  value2;
 } SimDevWalSet;
 
+/* LayerManager model (Evo): layers with their own surface order, the display's
+ * layer order, both front first (as LayerManagerControl lists them on a unit).
+ * A layer named before anyone made it exists already, visible, as the unit's
+ * configured layers do; one a client makes starts invisible. The server flattens
+ * all of it into the header's one order for the host compositor. */
+#define SIM_ILM_MAX_LAYERS 128u /* iDrive orders 98 on the display */
+#define SIM_ILM_MAX_IDS    128u
+
+enum SimIlmOp {
+    SIM_ILM_LAYER_CREATE = 1u,  /* id (0: the server picks), a[0] w, a[1] h; out id */
+    SIM_ILM_LAYER_REMOVE,
+    SIM_ILM_LAYER_LIST,         /* out n, ids */
+    SIM_ILM_LAYER_GET,          /* out a[]: enum SimIlmLayerField */
+    SIM_ILM_LAYER_SET_VISIBLE,  /* a[0] */
+    SIM_ILM_LAYER_SET_OPACITY,  /* a[0]: per mille */
+    SIM_ILM_LAYER_SET_SRC,      /* a[0..3]: x y w h */
+    SIM_ILM_LAYER_SET_DST,
+    SIM_ILM_LAYER_SET_ORDER,    /* n, ids */
+    SIM_ILM_LAYER_GET_ORDER,    /* out n, ids */
+    SIM_ILM_LAYER_ADD_SURFACE,  /* a[0]: surface, put at the back */
+    SIM_ILM_LAYER_DEL_SURFACE,  /* a[0]: surface */
+    SIM_ILM_DISPLAY_SET_ORDER,  /* n, ids (layers) */
+    SIM_ILM_DISPLAY_GET_ORDER,  /* out n, ids */
+    SIM_ILM_SURFACE_LIST,       /* out n, ids */
+    SIM_ILM_SURFACE_GET         /* out a[]: enum SimIlmSurfaceField */
+};
+
+enum SimIlmLayerField {
+    SIM_ILM_L_W = 0, SIM_ILM_L_H, SIM_ILM_L_VISIBLE, SIM_ILM_L_OPACITY,
+    SIM_ILM_L_SRC_X, SIM_ILM_L_SRC_Y, SIM_ILM_L_SRC_W, SIM_ILM_L_SRC_H,
+    SIM_ILM_L_DST_X, SIM_ILM_L_DST_Y, SIM_ILM_L_DST_W, SIM_ILM_L_DST_H
+};
+
+enum SimIlmSurfaceField {
+    SIM_ILM_S_VISIBLE = 0, SIM_ILM_S_BUF_W, SIM_ILM_S_BUF_H,
+    SIM_ILM_S_SRC_X, SIM_ILM_S_SRC_Y, SIM_ILM_S_SRC_W, SIM_ILM_S_SRC_H,
+    SIM_ILM_S_DST_X, SIM_ILM_S_DST_Y, SIM_ILM_S_DST_W, SIM_ILM_S_DST_H,
+    SIM_ILM_S_FORMAT, SIM_ILM_S_NATIVE, SIM_ILM_S_PID, SIM_ILM_S_FRAMES
+};
+
+typedef struct SimDevIlm {
+    uint32_t op; /* enum SimIlmOp */
+    uint32_t id;
+    int32_t  a[16];
+    uint32_t n;
+    uint32_t ids[SIM_ILM_MAX_IDS];
+} SimDevIlm;
+
 #ifdef __QNXNTO__
 #define _SIM_CMD_BASE 0x80u
 #define DCMD_SIM_GET_INFO       __DIOF(_DCMD_MISC,  _SIM_CMD_BASE + 0, SimDevInfo)
@@ -256,6 +304,7 @@ typedef struct SimDevWalSet {
 #define DCMD_SIM_DUMP_SURFACE   __DIOTF(_DCMD_MISC, _SIM_CMD_BASE + 12, SimDevDump)
 #define DCMD_SIM_WAL_LIST       __DIOF(_DCMD_MISC,  _SIM_CMD_BASE + 13, SimDevWalList)
 #define DCMD_SIM_WAL_SET        __DIOT(_DCMD_MISC,  _SIM_CMD_BASE + 14, SimDevWalSet)
+#define DCMD_SIM_ILM            __DIOTF(_DCMD_MISC, _SIM_CMD_BASE + 15, SimDevIlm)
 #endif /* __QNXNTO__ */
 
 #endif /* NBT_SIM_GPU_PROTO_H */

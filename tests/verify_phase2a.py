@@ -154,6 +154,17 @@ def main() -> int:
             standby_bytes = open(standby_png, "rb").read()
             check(standby_bytes[:8] == b"\x89PNG\r\n\x1a\n", "standby PNG header valid")
 
+            # The LayerManager client iDrive links (libilmClient): layers, their order,
+            # the display's order, surface properties, and the display left as found.
+            ilm = ssh_ok(sup, "ilm-smoke", timeout=120.0)
+            ilm_lines = [line for line in ilm.splitlines() if line.startswith(("PASS", "FAIL"))]
+            check("ILM-SMOKE OK" in ilm and len(ilm_lines) >= 20 and not any(line.startswith("FAIL") for line in ilm_lines),
+                  f"ilm-smoke: {len(ilm_lines)} LayerManager client checks -> {[line for line in ilm.splitlines() if not line.startswith('PASS')]}")
+            lay_after = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")
+            st_after = sup.gpu.status()
+            check("256(0x100)" in lay_after and st_after.get("order") == [256],
+                  f"iDrive's layer and the panel are as before -> {st_after.get('order')}")
+
             print("\n=== Gate 2: Guest GLES 2.0 Stream (`gl-smoke`) & Host Compositor ===", flush=True)
             ssh_ok(sup, "rm -f /tmp/gl_smoke.log; (gl-smoke --show --hold 15 >/tmp/gl_smoke.log 2>&1 &); sleep 2")
             gl_lay = ssh_ok(sup, "/opt/sys/bin/LayerManagerControl get layer 0x80000000")

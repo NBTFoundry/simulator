@@ -4,6 +4,7 @@
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
+[type=link] /bin/ilm-smoke=/proc/boot/ilm-smoke
 [type=link] /bin/gl-smoke=/proc/boot/gl-smoke
 [type=link] /bin/sim-hmi=/proc/boot/sim-hmi
 [type=link] /lib/libscreen.so.1=/proc/boot/libscreen.so.1
@@ -24,6 +25,7 @@ devc-serdebug
 tar
 pci-virt=@WORK@/pci-virt
 sim-lmc=@WORK@/sim-lmc
+ilm-smoke=@WORK@/ilm-smoke
 gl-smoke=@WORK@/gl-smoke
 sim-hmi=@WORK@/scripts/sim-hmi
 libscreen.so.1=@WORK@/libscreen.so.1
@@ -33,11 +35,15 @@ libGLESv2.so.1=@WORK@/libGLESv2.so.1
 # two runtime libraries of the toolchain. In a folder of their own, off the loader's
 # path: with libKD.so.1 loadable, the wrappers the unit preloads (libKD_X and friends)
 # load into every process started with the HMI's environment, the manager's included,
-# and they need the LayerManager service. `sim-hmi` adds the folder for iDrive alone.
+# and they need the LayerManager service. `sim-hmi` adds the folder for iDrive alone,
+# in front: libilmClient.gpp.so.1 is the simulator's LayerManager client, served by
+# sim-screen, in place of the unit's own in /opt/sys/lib.
 hmi/libKD.so.1=@WORK@/hmi/libKD.so.1
 hmi/libheartbeat.so.3=@WORK@/hmi/libheartbeat.so.3
 hmi/libdce.so.1=@WORK@/hmi/libdce.so.1
 hmi/libtilerusr.so.1=@WORK@/hmi/libtilerusr.so.1
 hmi/libmemmgr.so.1=@WORK@/hmi/libmemmgr.so.1
+hmi/libilmClient.gpp.so.1=@WORK@/hmi/libilmClient.gpp.so.1
+hmi/libhmitrace.so=@WORK@/hmi/libhmitrace.so
 hmi/libbacktrace.so.1=libbacktrace.so.1
 hmi/libecpp-ne.so.4=libecpp-ne.so.4

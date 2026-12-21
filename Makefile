@@ -45,8 +45,9 @@ ifeq ($(TARGET),evo)
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
   HMI_DIR     := $(BUILD_DIR)/hmi
   HMI_LIBS    := $(HMI_DIR)/libKD.so.1 $(HMI_DIR)/libheartbeat.so.3 $(HMI_DIR)/libdce.so.1 \
-                 $(HMI_DIR)/libtilerusr.so.1 $(HMI_DIR)/libmemmgr.so.1
-  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(HMI_LIBS)
+                 $(HMI_DIR)/libtilerusr.so.1 $(HMI_DIR)/libmemmgr.so.1 $(HMI_DIR)/libilmClient.gpp.so.1 \
+                 $(HMI_DIR)/libhmitrace.so
+  TARGET_BINS := $(BUILD_DIR)/pci-virt $(BUILD_DIR)/startup-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(HMI_LIBS)
 else
   # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
   KD_DIR      := $(BUILD_DIR)/kd
@@ -92,6 +93,9 @@ $(BUILD_DIR)/sim-screen: guest/common/sim_screen_srv.c common/sim_gpu_proto.h | 
 $(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
+$(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
+
 $(BUILD_DIR)/libscreen.so.1: guest/common/libscreen.c common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libscreen.so.1 -Icommon -o "$@" "$<"'
 
@@ -118,6 +122,14 @@ $(BUILD_DIR)/hmi/libKD.so.1: guest/evo/hmi/libkd_main.c | $(BUILD_DIR)/hmi
 
 $(BUILD_DIR)/hmi/libheartbeat.so.3: guest/evo/hmi/libheartbeat.c | $(BUILD_DIR)/hmi
 	$(QCC_HMI) -Wl,-soname,libheartbeat.so.3 -o "$@" "$<"'
+
+# iDrive's trace and its failed lookups as text (sim-hmi preloads it).
+$(BUILD_DIR)/hmi/libhmitrace.so: guest/evo/hmi/libhmitrace.c | $(BUILD_DIR)/hmi
+	$(QCC_HMI) -Wl,-soname,libhmitrace.so -o "$@" "$<"'
+
+# The LayerManager client, in front of the unit's own (sim-hmi's path).
+$(BUILD_DIR)/hmi/libilmClient.gpp.so.1: guest/evo/hmi/libilmclient.c common/sim_gpu_proto.h | $(BUILD_DIR)/hmi
+	$(QCC_HMI) -Icommon -Wl,-soname,libilmClient.gpp.so.1 -o "$@" "$<"'
 
 $(BUILD_DIR)/hmi/lib%.so.1: guest/evo/hmi/lib%.c | $(BUILD_DIR)/hmi
 	$(QCC_HMI) -Wl,-soname,lib$*.so.1 -o "$@" "$<"'
