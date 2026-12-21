@@ -236,6 +236,9 @@ def machine_args(target: TargetSpec) -> list[str]:
         shift = os.environ.get("NBT_SIM_ICOUNT", target.icount_shift)
         if shift not in (None, "", "off"):
             cmd += ["-icount", f"shift={shift},align=off,sleep=on"]
+    # The host's time of day in the RTC: the guest has no time zone, so it shows the
+    # host's (iDrive's clock, the logs).
+    cmd += ["-rtc", "base=localtime"]
     return cmd + ["-m", str(target.ram_mb), "-cpu", target.qemu_cpu, "-smp", str(target.smp)]
 
 

@@ -56,6 +56,7 @@ class TestTargets(unittest.TestCase):
         evo = get_target("evo")
         nbt = get_target("nbt")
         self.assertNotIn("kvm", machine_args(evo))
+        self.assertEqual(machine_args(evo)[machine_args(evo).index("-rtc") + 1], "base=localtime")  # sim-rtc
         args = machine_args(nbt)
         self.assertEqual(args[:3], [nbt.qemu_bin, "-M", "pc"])
         self.assertEqual(args[args.index("-cpu") + 1], "n270,-ss")

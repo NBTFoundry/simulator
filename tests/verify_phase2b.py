@@ -200,8 +200,17 @@ def main() -> int:
         states = re.findall(r"GraphicalContext: StateID=(\d+)", trace)
         check(bool(states) and states[-1] != "3" and menu_after != menu_before,
               f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts and "
-              "follows the controller)", flush=True)
+        print("\n=== Gate 9: the cluster's clock and trip computer ===", flush=True)
+        shown = re.search(r"value E0\.00 fn 515: 00 00 01 (\w\w) (\w\w) \w\w (\w\w) \w\w (\w\w) (\w\w) (\w\w)", most_values)
+        year = int(shown.group(5) + shown.group(6), 16) if shown else 0
+        when = (f"{int(shown.group(1), 16):02}:{int(shown.group(2), 16):02}, {int(shown.group(3), 16)}/"
+                f"{int(shown.group(4), 16)}/{year}" if shown else repr(most_values[:80]))
+        check(year >= 2025, f"the guest keeps the host's time (sim-rtc) and the car node holds it (E0.00 ShowTimeDate): {when}")
+        check(re.search(r"E0\.00 fn 515 op C len 11: .* -> 1 client\(s\)", most_log) is not None and
+              re.search(r"E0\.00 fn 509 op C len 12: .* -> 1 client\(s\)", most_log) is not None,
+              "iDrive asked for the cluster's time and trip computer averages, and got them (E0.00 515, 509)")
+        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
+              "follows the controller and shows the car's time)", flush=True)
         return 0
     except Exception:
         # What the guest printed and what the panel shows, for a run that stopped answering.

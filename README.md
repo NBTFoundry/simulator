@@ -145,6 +145,10 @@ and keeps the 1.1 GB disk.
   function `432` = `01`): without it iDrive leaves its picture as it is and a key only asks
   for the display. The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
+  The instrument cluster (KombiInterface `E0.00`) gives iDrive the time of day (`515`
+  ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
+  shows the cluster's) and the trip computer's averages (`509`: My Vehicle's 7.4 l/100 km,
+  48.5 km/h). A time set by hand (`ctl set e0 00 515 ...`) stays.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
 - **Shaders** (`guest/common/gles_shader_binary.c`, in `libGLESv2.so.1`): the unit holds its
@@ -165,6 +169,10 @@ and keeps the 1.1 GB disk.
   and size, and the last values of its uniforms. For "is it drawn at all, in which colour".
   Its first lines count the round trips to the host (time, command bytes) and the calls that
   wait for an answer, by name: what makes a program slow here.
+- **Clock** (`guest/evo/sim_rtc.c` → `sim-rtc`, at boot): QNX does not read the RTC of QEMU's
+  `virt` machine and started in 1970. QEMU starts with the host's local time in it
+  (`-rtc base=localtime`) and `sim-rtc` sets the guest's clock from it; the guest has no time
+  zone, so its time of day is the host's.
 - **Speed**: the unit's software times things (the manager gives iDrive 3 s for a focus
   event), so the emulated unit must keep time and not be needlessly slow.
   - The timer runs at 12 MHz as the QNX startup counts it (`-cpu cortex-a15,cntfrq=12000000`);

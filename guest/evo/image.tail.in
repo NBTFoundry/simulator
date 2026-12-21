@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: MPL-2.0
 # NBT Evo only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
 # QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
-# MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf).
+# MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf);
+# the clock from QEMU's RTC (sim-rtc).
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
 [type=link] /bin/ilm-smoke=/proc/boot/ilm-smoke
 [type=link] /bin/sim-most=/proc/boot/sim-most
 [type=link] /bin/sim-coding=/proc/boot/sim-coding
+[type=link] /bin/sim-rtc=/proc/boot/sim-rtc
 # On the unit's own path too: its DSI class library (the manager's way to the MOST
 # service) needs it.
 [type=link] /usr/lib/libbacktrace.so.1=/proc/boot/hmi/libbacktrace.so.1
@@ -34,6 +36,7 @@ sim-lmc=@WORK@/sim-lmc
 ilm-smoke=@WORK@/ilm-smoke
 sim-most=@WORK@/sim-most
 sim-coding=@WORK@/sim-coding
+sim-rtc=@WORK@/sim-rtc
 gl-smoke=@WORK@/gl-smoke
 sim-hmi=@WORK@/scripts/sim-hmi
 coding.conf=@GUEST@/coding.conf

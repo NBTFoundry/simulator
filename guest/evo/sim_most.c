@@ -12,8 +12,11 @@
  * The car is one ring node (0101) holding values: a function of an FBlock with its
  * status bytes. It answers a Get and a notification request for them, takes a Set, and
  * reports a value when it changes (`sim-most ctl set`). At start it holds the power
- * mode iDrive waits for before it restores its settings, its language among them, and
- * the controller (E5.03), which iDrive and NBT Manager both read.
+ * mode iDrive waits for before it restores its settings, its language among them, the
+ * controller (E5.03), which iDrive and NBT Manager both read, and the instrument
+ * cluster's (KombiInterface, E0.00) time of day, kept to the guest's clock each minute
+ * (iDrive's clock, coded "no automatic time", takes it from there), and trip computer
+ * averages (My Vehicle's consumption and speed).
  *
  * It speaks through the unit's own DSI library (libsys_dsi_base.gpp.so.4, loaded at
  * run time from /opt/sys/lib: the simulator holds none of it), which registers the
@@ -26,7 +29,8 @@
  *   sim-most ctl node <address> <fblock> <inst>     a ring node's FBlock in the registry
  *   sim-most ctl unnode <fblock> <inst>
  *   sim-most ctl set <fblock> <inst> <function> [<data bytes>...]
- *                                        a value of the car (hex), reported to its controls
+ *                                        a value of the car (hex), reported to its controls;
+ *                                        a time set by hand (E0.00 515) stops the clock
  *   sim-most ctl comm <state>            communication state (1 = up)
  *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
  *   sim-most ctl push                    its press
@@ -204,6 +208,7 @@ static struct {
     uint32_t comm_state, comm_ctrl;
     uint16_t device_id;
     int      quiet;
+    int      clock_by_hand;            /* E0.00 515 set by `ctl set`: no longer kept */
     unsigned routed, unrouted, lines;
 } S;
 
@@ -548,6 +553,47 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
     return 1;
 }
 
+/*
+ * The cluster's time of day, KombiInterface (E0.00) ShowTimeDate (515), as iDrive reads
+ * it: a word it does not use, flags (bit 0: valid), hour, minute, second, day, weekday
+ * (1-7, Monday first), month, year (2 bytes). The guest's clock holds the host's local
+ * time (sim-rtc), so its UTC fields are the host's.
+ */
+static int car_time(uint8_t data[11]) {
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    data[0] = 0; data[1] = 0; data[2] = 0x01;
+    data[3] = (uint8_t)tm.tm_hour; data[4] = (uint8_t)tm.tm_min; data[5] = (uint8_t)tm.tm_sec;
+    data[6] = (uint8_t)tm.tm_mday; data[7] = (uint8_t)(tm.tm_wday ? tm.tm_wday : 7);
+    data[8] = (uint8_t)(tm.tm_mon + 1);
+    data[9] = (uint8_t)((tm.tm_year + 1900) >> 8); data[10] = (uint8_t)(tm.tm_year + 1900);
+    return 11;
+}
+
+/* A new minute: the time again, to the clients that control the cluster. */
+static void clock_tick(dsi_server *s) {
+    struct car_value *v = NULL;
+    uint8_t data[11];
+    int i;
+    if (S.clock_by_hand) return;
+    car_store(0xe0, 0x00, 0x515, data, car_time(data), &v);
+    for (i = 0; i < MAX_CLIENTS; i++)
+        if (S.clients[i].used && key_match(&S.clients[i].ctrls, 0xe0, 0x00)) { car_report(s, v); break; }
+}
+
+static void *clock_thread(void *arg) {
+    int last = -1;
+    (void)arg;
+    for (;;) {
+        time_t now = time(NULL);
+        int minute = (int)(now / 60);
+        if (minute != last && S.dsi.id && D.PostInternalEvent(S.dsi.chid, S.dsi.id, 0, 0, 1) != -1) last = minute;
+        sleep(1);
+    }
+    return NULL;
+}
+
 /* ---- the library's callbacks: all on the server's thread ---- */
 
 static int most_get_response(dsi_server *s, unsigned request) {
@@ -808,8 +854,10 @@ static void most_internal_event(dsi_server *s, int a, int b) {
     unsigned long v[6 + 64];
     char *p, *end;
     int n = 0;
-    (void)b;
-    if (!r) return;
+    if (!r) {
+        if (b == 1) clock_tick(s);
+        return;
+    }
     prune_clients(s);
     for (p = r->cmd; *p && !isspace((unsigned char)*p); p++) {}
     if (*p) *p++ = 0;
@@ -843,6 +891,7 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         int i, added;
         for (i = 3; i < n && i - 3 < (int)sizeof data; i++) data[i - 3] = (uint8_t)v[i];
         added = car_store((uint8_t)v[0], (uint8_t)v[1], (uint16_t)(v[2] & 0xfff), data, i - 3, &value);
+        if (v[0] == 0xe0 && v[1] == 0x00 && (v[2] & 0xfff) == 0x515) S.clock_by_hand = 1;
         if (added < 0) {
             out_add(r, "sim-most: no room for another value\n");
         } else {
@@ -994,6 +1043,16 @@ int main(int argc, char **argv) {
         car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
         car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
     }
+    {
+        /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's
+         * averages (BordcomputerAverage, 509: five words, the third the average speed and
+         * the fifth the consumption, tenths; then two codes iDrive needs non-zero to show
+         * them): 48.5 km/h, 7.4 l/100 km. */
+        static const uint8_t kAverage[12] = { 0x00, 0x01, 0x00, 0x4a, 0x01, 0xe5, 0x01, 0xe5, 0x00, 0x4a, 0x01, 0x01 };
+        uint8_t now[11];
+        car_store(0xe0, 0x00, 0x515, now, car_time(now), NULL);
+        car_store(0xe0, 0x00, 0x509, kAverage, sizeof kAverage, NULL);
+    }
 
     D.Init();
     D.ServerInit(&S.dsi, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
@@ -1005,6 +1064,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_term);
     pthread_create(&tid, NULL, ctl_thread, NULL);
     pthread_create(&tid, NULL, sender_thread, NULL);
+    pthread_create(&tid, NULL, clock_thread, NULL);
 
     logf_("sim-most: %s %d.%d, device %04X", S.dsi.name, S.dsi.major, S.dsi.minor, S.device_id);
     rc = D.ServerRun(&S.dsi);

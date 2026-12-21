@@ -41,7 +41,7 @@ EVO_TARGET = TargetSpec(
         "ivshmem": "0x6",    # no INTx used
     },
     target_bins=(
-        "startup-virt", "pci-virt", "sim-lmc", "gl-smoke", "ilm-smoke", "sim-most", "sim-coding",
+        "startup-virt", "pci-virt", "sim-lmc", "gl-smoke", "ilm-smoke", "sim-most", "sim-coding", "sim-rtc",
         "hmi/libKD.so.1", "hmi/libheartbeat.so.3", "hmi/libdce.so.1", "hmi/libtilerusr.so.1", "hmi/libmemmgr.so.1",
         "hmi/libilmClient.gpp.so.1", "hmi/libhmitrace.so",
     ),

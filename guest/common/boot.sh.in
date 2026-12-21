@@ -46,6 +46,10 @@ if ! uname -s >/dev/null 2>&1; then
     fi
 fi
 echo "[boot] target=$TARGET hostname=$HOST mode=$MODE"
+# The time of day: QEMU's RTC holds the host's (NBT Evo; QNX does not read it itself).
+if test -x /proc/boot/sim-rtc; then
+    echo "[boot] clock: $(sim-rtc 2>&1)"
+fi
 
 # The USB host controller: pci-virt publishes where QEMU's EHCI sits
 # (/dev/shmem/ehci.args); with a BIOS PCI server io-usb finds it itself.
