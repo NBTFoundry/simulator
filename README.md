@@ -35,8 +35,11 @@ without iDrive, or on the original NBT, the manager shows on its own. Each start
 Drop a release (`.nbtr`) on the window: installed as the installer does (Install, or Update
 over one installed; a lower release sequence is refused as on a car), then iDrive starts again
 with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. Closing the
-window stops the simulator. Needs X11 or XWayland; the original NBT image has no controller
-service yet. Log of a menu start: `~/.cache/nbt-sim/app-<target>.log`.
+window stops the simulator. The unit's sound plays on the host's default output (NBT Evo,
+full image). The window runs the guest on the host's clock, the gates count instructions
+(`NBT_SIM_ICOUNT`): under load a counted clock runs slow, and sound with it. Needs X11 or
+XWayland; the original NBT image has no controller or sound yet. Log of a menu start:
+`~/.cache/nbt-sim/app-<target>.log`.
 
 ## Quick Start
 
@@ -166,16 +169,26 @@ and keeps the 1.1 GB disk.
   `ctl comm <state>`, `ctl quiet 1`. The car is ring node 0101 holding values (an FBlock's
   function with its status bytes): it answers a Get and a notification request, and
   `ctl set <fblock> <inst> <function> [<bytes>...]` changes one and reports it. At start it
-  holds the power mode "full on" (`D1.02` function `434` = `63`): iDrive restores its settings
+  holds the power mode "full on" (`D1.02` function `434` = `63`, `430` = `03`): iDrive restores its settings
   only once the car is on, its language among them, and draws no text before
   (`sim-most ctl set d1 02 434 0`: off). It also reports the display as there (`D1.02`
   function `432` = `01`): without it iDrive leaves its picture as it is and a key only asks
-  for the display. The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
+  for the display. The terminal is 15 (Vehicle `05.00` TerminalStatus `21F` = `0A 00 00`): with
+  none My Vehicle's screens say "Function currently not available". The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`.
   The instrument cluster (KombiInterface `E0.00`) gives iDrive the time of day (`515`
   ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
-  shows the cluster's) and the trip computer's averages (`509`: My Vehicle's 7.4 l/100 km,
-  48.5 km/h). A time set by hand (`ctl set e0 00 515 ...`) stays.
+  shows the cluster's) and the trip computer's averages (`509`: 7.4 l/100 km, 48.5 km/h on the
+  My Vehicle tile and in the On-board computer). A time set by hand (`ctl set e0 00 515 ...`) stays.
+- **Sound** (`guest/evo/sim_ioamp.c`, `sim-ioamp`): the audio router's stand-in serves
+  `/dev/io-amp/<input>` to the unit's own A2I client library, unmodified: the unit's
+  `dev-libasound` (started at boot as in the car, `-x input_stereo_3`), so every libasound
+  program, and the manager's native audio (`input_stereo_0`) play into it. Inputs are mixed
+  at 44100 Hz stereo, buffers handed back as they play, into a ring in the ivshmem BAR
+  (`common/sim_audio_proto.h`); `nbt-sim-gpu` plays it in a window (`--audio on|off`,
+  `NBT_SIM_AUDIO`) and counts it (control command `audio`). `sim-ioamp status` lists the open
+  inputs; `audio-smoke [s] [Hz]` plays a sine through libasound. Every input is heard, whatever
+  the car's audio connections.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
 - **Shaders** (`guest/common/gles_shader_binary.c`, in `libGLESv2.so.1`): the unit holds its
@@ -271,7 +284,7 @@ Measured by `tests/verify_nbt.py` (11 gates, 64 checks, manager 0.50.2):
 ## Tests
 
 ```sh
-# Pure host unit tests (16, including GpuDaemon IPC, window input and CLI flags)
+# Pure host unit tests (17, including GpuDaemon IPC, window input, the sound ring and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)
@@ -280,7 +293,7 @@ python3 tests/verify_phase1.py
 # Live QEMU Phase 2A GPU + Manager UI verification gates (5/5, 35 checks, 40 s)
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 
-# Phase 2B gate (the unit's iDrive; needs the full image above)
+# Phase 2B gate (the unit's iDrive and sound, 40 checks, 3 min; needs the full image above)
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
 
 # Before a manager release: the release in iDrive, opened from its menu with the controller

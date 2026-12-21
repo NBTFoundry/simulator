@@ -82,6 +82,10 @@ class GpuDaemon:
         ]
         if self.title:
             cmd += ["--title", self.title]
+        # Sound: played in a window, counted only when headless; NBT_SIM_AUDIO=on|off overrides.
+        audio = os.environ.get("NBT_SIM_AUDIO", "")
+        if audio in ("on", "off"):
+            cmd += ["--audio", audio]
         self.proc = subprocess.Popen(
             cmd,
             stdout=self._log_fp,
@@ -116,6 +120,11 @@ class GpuDaemon:
 
     def set_title(self, text: str, timeout: float = 2.0) -> None:
         gpu_rpc(self.ctrl_sock, {"cmd": "title", "text": text.replace('"', "'")}, timeout=timeout)
+
+    def audio(self, timeout: float = 2.0) -> dict[str, Any]:
+        """The unit's sound so far: frames, loud_frames (|sample| > 64), peak (since the
+        last call), gaps, inputs playing now, device ("" when counted only)."""
+        return gpu_rpc(self.ctrl_sock, {"cmd": "audio"}, timeout=timeout)
 
     def screenshot(self, out_path: str, timeout: float = 10.0) -> dict[str, Any]:
         return gpu_rpc(self.ctrl_sock, {"cmd": "screenshot", "path": os.path.abspath(out_path)}, timeout=timeout)

@@ -227,6 +227,17 @@ if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
     sim-most >/tmp/sim-most.log 2>&1 &
     echo "[boot] started sim-most (MOSTSubSystem.DSYSMOSTServer)"
 fi
+# The audio router's stand-in (NBT Evo: A2I inputs under /dev/io-amp, played to the host)
+# and the unit's own dev-libasound on it, as the car starts it (libasound programs).
+if test -x /proc/boot/sim-ioamp; then
+    sim-ioamp >/tmp/sim-ioamp.log 2>&1 &
+    waitfor /dev/io-amp 5
+    echo "[boot] started sim-ioamp (/dev/io-amp)"
+    if test -x /opt/mm/bin/dev-libasound -a -r /opt/mm/lib/liba2i_client.so; then
+        LD_LIBRARY_PATH=/opt/mm/lib:$LD_LIBRARY_PATH /opt/mm/bin/dev-libasound -x input_stereo_3 -v >/tmp/dev-libasound.log 2>&1 &
+        echo "[boot] started dev-libasound (input_stereo_3)"
+    fi
+fi
 # The car's coding, read by iDrive at its start (NBT Evo; the positions and the content
 # for a car with nothing chosen come from iDrive's own library, so only where /opt holds it).
 if test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then

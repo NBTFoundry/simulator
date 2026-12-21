@@ -1035,7 +1035,15 @@ int main(int argc, char **argv) {
         static const uint8_t kRest[7] = { 0, 0, 0, 0, 0, 0, 0 };
         static const uint8_t kKnob[8] = { 0, 0, 100, 0, 0, 0, 0, 0 };
         static const uint8_t kMonitorOn[] = { 0x01 };
+        /* PowerState (430): full on, the user in the car, as 434 says; iDrive asks every 16 s. */
+        static const uint8_t kPowerOn[] = { 0x03 };
+        /* Vehicle (05.00) TerminalStatus (21F): ignition on (terminal 15). The first byte is
+         * the terminal (6, 7 off; 8, 9 R; 10, 12 15; 13 50). Without it iDrive keeps the
+         * terminal off and My Vehicle's rows say "Function currently not available". */
+        static const uint8_t kTerminal15[] = { 0x0a, 0x00, 0x00 };
         car_store(0xd1, 0x02, 0x434, kFullOn, sizeof kFullOn, NULL);
+        car_store(0xd1, 0x02, 0x430, kPowerOn, sizeof kPowerOn, NULL);
+        car_store(0x05, 0x00, 0x21f, kTerminal15, sizeof kTerminal15, NULL);
         /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
          * is and a key only asks for the display. */
         car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
@@ -1045,10 +1053,11 @@ int main(int argc, char **argv) {
     }
     {
         /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's
-         * averages (BordcomputerAverage, 509: five words, the third the average speed and
-         * the fifth the consumption, tenths; then two codes iDrive needs non-zero to show
-         * them): 48.5 km/h, 7.4 l/100 km. */
-        static const uint8_t kAverage[12] = { 0x00, 0x01, 0x00, 0x4a, 0x01, 0xe5, 0x01, 0xe5, 0x00, 0x4a, 0x01, 0x01 };
+         * averages (BordcomputerAverage, 509: five words, then two codes iDrive needs
+         * non-zero to show them; tenths. Words 2 and 3 are average speeds, 4 and 5
+         * consumptions: the On-board computer shows 2 and 4, the My Vehicle tile 3 and 5):
+         * 48.5 km/h, 7.4 l/100 km. */
+        static const uint8_t kAverage[12] = { 0x00, 0x01, 0x01, 0xe5, 0x01, 0xe5, 0x00, 0x4a, 0x00, 0x4a, 0x01, 0x01 };
         uint8_t now[11];
         car_store(0xe0, 0x00, 0x515, now, car_time(now), NULL);
         car_store(0xe0, 0x00, 0x509, kAverage, sizeof kAverage, NULL);

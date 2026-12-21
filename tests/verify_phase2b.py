@@ -218,8 +218,21 @@ def main() -> int:
         check(re.search(r"E0\.00 fn 515 op C len 11: .* -> 1 client\(s\)", most_log) is not None and
               re.search(r"E0\.00 fn 509 op C len 12: .* -> 1 client\(s\)", most_log) is not None,
               "iDrive asked for the cluster's time and trip computer averages, and got them (E0.00 515, 509)")
+        check(re.search(r"05\.00 fn 21F op C len 3: 0A 00 00.* -> 1 client\(s\)", most_log, re.I) is not None,
+              "iDrive asked for the terminal (Vehicle 05.00 TerminalStatus) and got 15: My Vehicle's rows are available")
+        print("\n=== Gate 10: sound ===", flush=True)
+        before = sup.gpu.audio()
+        smoke = ssh_ok(sup, "LD_LIBRARY_PATH=/opt/mm/lib:$LD_LIBRARY_PATH audio-smoke 1 1000; sim-ioamp status; cat /tmp/sim-ioamp.log", timeout=120.0)
+        time.sleep(1.0)
+        after = sup.gpu.audio()
+        frames = after["frames"] - before["frames"]
+        loud = after["loud_frames"] - before["loud_frames"]
+        check("AUDIO_SMOKE: PASS" in smoke and "input_stereo_3 opened by" in smoke,
+              f"a libasound program played through dev-libasound into sim-ioamp (A2I): {smoke.strip().splitlines()[:1]}")
+        check(after["ring"] and frames >= 40000 and loud >= 40000 and after["peak"] >= 6000,
+              f"the host got its sound: {frames} frames, {loud} loud, peak {after['peak']}")
         print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
-              "follows the controller and shows the car's time)", flush=True)
+              "follows the controller, shows the car's time; the unit's sound reaches the host)", flush=True)
         return 0
     except Exception:
         # What the guest printed and what the panel shows, for a run that stopped answering.

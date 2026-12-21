@@ -7,6 +7,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -236,6 +237,38 @@ class TestGpuAndCli(unittest.TestCase):
                 self.assertEqual(daemon.events(), ["turn 1", "drop /tmp/a b\\c.nbtr"])
                 self.assertEqual(daemon.events(), [])
                 daemon.set_title("NBT Evo simulator - ready")  # no window: accepted, nothing to do
+            finally:
+                daemon.stop()
+
+    def test_gpu_audio_ring(self) -> None:
+        """The guest's sound ring (common/sim_audio_proto.h) as sim-ioamp fills it, counted headless."""
+        if not os.path.exists(DEFAULT_GPU_BIN):
+            self.skipTest("build/host/nbt-sim-gpu not built")
+        import mmap
+        import struct
+        ring_off, frames = 0x00F00000, 131072
+        with tempfile.TemporaryDirectory() as td:
+            shm = os.path.join(td, "ivshmem.bin")
+            daemon = GpuDaemon(shm_path=shm, ctrl_sock=os.path.join(td, "gpu.sock"),
+                               log_path=os.path.join(td, "gpu.log"), headless=True)
+            try:
+                daemon.start()
+                self.assertFalse(daemon.audio()["ring"])
+                with open(shm, "r+b") as f:
+                    m = mmap.mmap(f.fileno(), 0)
+                    m[ring_off:ring_off + 32] = struct.pack("<8I", 0x53415544, 1, 44100, 2, frames, 0, 0, 0)
+                    time.sleep(0.2)  # the host takes the ring as it stands
+                    m[ring_off + 64:ring_off + 64 + 4000] = struct.pack("<2000h", *([1000, -1000] * 1000))
+                    m[ring_off + 20:ring_off + 24] = struct.pack("<I", 1000)
+                    m[ring_off + 28:ring_off + 32] = struct.pack("<I", 1)
+                    deadline = time.monotonic() + 5
+                    st = daemon.audio()
+                    while st["frames"] < 1000 and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                        st = daemon.audio()
+                    m.close()
+                self.assertTrue(st["ring"])
+                self.assertEqual((st["frames"], st["loud_frames"], st["device"]), (1000, 1000, ""))
             finally:
                 daemon.stop()
 

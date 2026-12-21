@@ -16,6 +16,10 @@ are the iDrive controller:
 A release (.nbtr) dropped on the window is installed and iDrive started again with it.
 Closing the window stops the simulator. Each start is a clean unit (--keep: the
 previous run's disk).
+
+The unit's sound plays on the host's default output (NBT Evo with iDrive: sim-ioamp).
+The guest keeps the host's clock (no instruction counting, unlike the gates), so sound
+plays at its pitch and speed; NBT_SIM_ICOUNT=0 counts instructions as the gates do.
 """
 from __future__ import annotations
 
@@ -80,6 +84,8 @@ class App:
         self.target = get_target(args.target)
         self.name = NAMES.get(self.target.id, self.target.display_name)
         cache_root = args.cache_root or self._cache_root()
+        # Real time for a person: under load a counted clock runs slow, and sound with it.
+        os.environ.setdefault("NBT_SIM_ICOUNT", "off")
         self.sup = SimSupervisor(
             target=self.target, profile=PROFILE, cache_root=cache_root,
             ssh_port=self.target.default_ssh_port + 20, autostart_ssh=True, fresh_overlay=not args.keep,

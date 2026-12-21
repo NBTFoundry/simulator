@@ -9,6 +9,8 @@
  * - Composites CPU (BGRX/BGRA) and GL (RGBA FBO) surfaces back-to-front.
  * - Supports headless Mesa surfaceless EGL and windowed SDL2/EGL output.
  * - Serves JSON control commands (status, screenshot PNG/BMP, quit) on --ctrl.
+ * - Plays the unit's sound (the guest's audio ring, sim_audio_proto.h) in a window
+ *   (--audio off: counted only, as headless runs do).
  */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -32,6 +34,7 @@
 
 #include "gl_runner.h"
 #include "sim_gpu_proto.h"
+#include "sim_audio_proto.h"
 
 #ifndef EGL_PLATFORM_SURFACELESS_MESA
 #define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
@@ -987,6 +990,110 @@ static int write_bmp_bgra_bottomup(const char *path, const uint8_t *rgba_bottomu
     return 0;
 }
 
+
+/* The unit's sound: read from the guest's ring at the sound card's pace (window) or
+ * as it comes (headless, no device), counted for the control command "audio". */
+static volatile SimAudioRing *g_audio;
+static SDL_AudioDeviceID g_audio_dev;
+static int g_audio_on = -1;              /* --audio on|off; default: on in a window */
+static uint32_t g_audio_read;
+static int g_audio_synced, g_audio_playing;
+static volatile uint64_t g_audio_frames, g_audio_loud, g_audio_gaps;
+static volatile int g_audio_peak;
+#define AUDIO_PREFILL 4096u              /* 93 ms queued before playing */
+#define AUDIO_MAX_AHEAD 16384u           /* 372 ms: beyond, the oldest is dropped */
+
+/* Takes up to n frames into out (NULL: count only); returns the frames taken. */
+static uint32_t audio_take(int16_t *out, uint32_t n, int paced)
+{
+    volatile SimAudioRing *a = g_audio;
+    if (!a || a->magic != SIM_AUDIO_MAGIC || a->frames != SIM_AUDIO_FRAMES) return 0;
+    uint32_t w = a->write_frames;
+    __sync_synchronize();
+    if (!g_audio_synced) {
+        g_audio_read = w;
+        g_audio_synced = 1;
+    }
+    uint32_t avail = w - g_audio_read;
+    if (avail > SIM_AUDIO_FRAMES) {
+        g_audio_read = w;
+        avail = 0;
+    }
+    if (paced) {
+        if (avail > AUDIO_MAX_AHEAD) {
+            g_audio_read = w - AUDIO_PREFILL;
+            avail = AUDIO_PREFILL;
+        }
+        if (!g_audio_playing) {
+            if (avail < AUDIO_PREFILL && !(avail > 0 && a->inputs == 0)) return 0;
+            g_audio_playing = 1;
+        }
+        if (avail < n) {
+            g_audio_playing = 0;
+            if (avail) g_audio_gaps++;
+        }
+    }
+    if (avail > n) avail = n;
+    int peak = g_audio_peak;
+    uint64_t loud = 0;
+    for (uint32_t i = 0; i < avail; i++) {
+        uint32_t at = ((g_audio_read + i) % SIM_AUDIO_FRAMES) * 2;
+        int16_t l = a->data[at], r = a->data[at + 1];
+        int m = abs(l) > abs(r) ? abs(l) : abs(r);
+        if (m > peak) peak = m;
+        if (m > 64) loud++;
+        if (out) {
+            out[2 * i] = l;
+            out[2 * i + 1] = r;
+        }
+    }
+    g_audio_read += avail;
+    a->read_frames = g_audio_read;
+    g_audio_peak = peak;
+    g_audio_frames += avail;
+    g_audio_loud += loud;
+    return avail;
+}
+
+static void SDLCALL audio_callback(void *user, Uint8 *stream, int len)
+{
+    (void)user;
+    uint32_t n = (uint32_t)len / 4;
+    uint32_t got = audio_take((int16_t *)stream, n, 1);
+    if (got < n) memset(stream + got * 4, 0, (size_t)(n - got) * 4);
+}
+
+static void audio_open(void)
+{
+    g_audio = (volatile SimAudioRing *)(g_bar2 + SIM_AUDIO_OFF);
+    if (g_audio_on < 0) g_audio_on = !g_headless;
+    if (!g_audio_on) return;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "nbt-sim-gpu: no sound (%s)\n", SDL_GetError());
+        return;
+    }
+    SDL_AudioSpec want, have;
+    memset(&want, 0, sizeof(want));
+    want.freq = (int)SIM_AUDIO_RATE;
+    want.format = AUDIO_S16SYS;
+    want.channels = (Uint8)SIM_AUDIO_CHANNELS;
+    want.samples = 512;
+    want.callback = audio_callback;
+    g_audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!g_audio_dev) {
+        fprintf(stderr, "nbt-sim-gpu: no sound (%s)\n", SDL_GetError());
+        return;
+    }
+    fprintf(stderr, "nbt-sim-gpu: sound on %s, %d Hz\n", SDL_GetCurrentAudioDriver(), have.freq);
+    SDL_PauseAudioDevice(g_audio_dev, 0);
+}
+
+/* Without a sound card the ring is emptied as it fills. */
+static void audio_drain(void)
+{
+    if (!g_audio_dev) audio_take(NULL, SIM_AUDIO_FRAMES, 0);
+}
+
 static void json_get_string(const char *json, const char *key, char *out, size_t out_sz)
 {
     out[0] = '\0';
@@ -1043,6 +1150,16 @@ static void handle_ctrl_client(int cfd)
                  "\"gl_contexts\":%d,\"renderer\":\"%s\"}\n",
                  g_panel_w, g_panel_h, g_host_frame_seq,
                  g_headless ? "true" : "false", order_buf, gl_cnt, g_gl_renderer);
+    } else if (strcmp(cmd, "audio") == 0) {
+        volatile SimAudioRing *a = g_audio;
+        int ok = a && a->magic == SIM_AUDIO_MAGIC;
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":true,\"ring\":%s,\"device\":\"%s\",\"frames\":%llu,"
+                 "\"loud_frames\":%llu,\"peak\":%d,\"gaps\":%llu,\"inputs\":%u}\n",
+                 ok ? "true" : "false", g_audio_dev ? SDL_GetCurrentAudioDriver() : "",
+                 (unsigned long long)g_audio_frames, (unsigned long long)g_audio_loud,
+                 g_audio_peak, (unsigned long long)g_audio_gaps, ok ? a->inputs : 0u);
+        g_audio_peak = 0;
     } else if (strcmp(cmd, "screenshot") == 0) {
         char path[1024];
         json_get_string(req, "path", path, sizeof(path));
@@ -1227,10 +1344,12 @@ int main(int argc, char **argv)
             g_panel_h = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             g_title = argv[++i];
+        } else if (strcmp(argv[i], "--audio") == 0 && i + 1 < argc) {
+            g_audio_on = strcmp(argv[++i], "off") != 0;
         }
     }
     if (!g_shm_path || !g_ctrl_path) {
-        fprintf(stderr, "Usage: nbt-sim-gpu --shm <ivshmem.bin> --ctrl <sock> [--headless|--window] [--width W --height H] [--title T]\n");
+        fprintf(stderr, "Usage: nbt-sim-gpu --shm <ivshmem.bin> --ctrl <sock> [--headless|--window] [--width W --height H] [--title T] [--audio on|off]\n");
         return 2;
     }
 
@@ -1271,6 +1390,7 @@ int main(int argc, char **argv)
     if (g_ctrl_fd < 0) {
         return 1;
     }
+    audio_open();
 
     /* The panel is this compositor's: the guest's display server takes it from
      * here, also over a file left by a run with another size. */
@@ -1286,6 +1406,7 @@ int main(int argc, char **argv)
 
     while (g_running) {
         process_mailbox();
+        audio_drain();
         if (!g_headless) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
@@ -1307,6 +1428,7 @@ int main(int argc, char **argv)
 
     g_hdr->host_ready = 0;
     __sync_synchronize();
+    if (g_audio_dev) SDL_CloseAudioDevice(g_audio_dev);
     close(g_ctrl_fd);
     unlink(g_ctrl_path);
 
