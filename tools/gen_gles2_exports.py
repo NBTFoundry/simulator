@@ -21,6 +21,8 @@ HOOKED = {
     "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glEnable", "glDisable", "glBlendFunc",
     "glBlendFuncSeparate", "glUniform1f", "glUniform1i", "glUniform2f", "glUniform3f", "glUniform4f",
     "glUniform1fv", "glUniform2fv", "glUniform3fv", "glUniform4fv", "glUniformMatrix4fv",
+    "glBindBuffer", "glBufferData", "glBufferSubData", "glVertexAttribPointer", "glGetAttribLocation",
+    "glBindAttribLocation",
     "glGetError",  # guest/common/libglesv2.c
 }
 # Calls that wait for the host's answer: counted for the draw log.

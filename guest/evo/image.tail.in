@@ -57,8 +57,8 @@ hmi/libtilerusr.so.1=@WORK@/hmi/libtilerusr.so.1
 hmi/libmemmgr.so.1=@WORK@/hmi/libmemmgr.so.1
 hmi/libilmClient.gpp.so.1=@WORK@/hmi/libilmClient.gpp.so.1
 hmi/libhmitrace.so=@WORK@/hmi/libhmitrace.so
-# GLSL written for some of the unit's binary shaders, named by the binary's hash (text).
-hmi/shaders/1d33d248c6ed2c60.glsl=@GUEST@/hmi/shaders/1d33d248c6ed2c60.glsl
-hmi/shaders/f096d48abf0a5fa4.glsl=@GUEST@/hmi/shaders/f096d48abf0a5fa4.glsl
+# GLSL written for some of the unit's binary shaders, named by the binary's hash: the
+# whole folder (text, the cursor, the background, list panels and tiles).
+hmi/shaders=@GUEST@/hmi/shaders
 hmi/libbacktrace.so.1=libbacktrace.so.1
 hmi/libecpp-ne.so.4=libecpp-ne.so.4

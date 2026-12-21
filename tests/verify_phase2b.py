@@ -200,6 +200,15 @@ def main() -> int:
         states = re.findall(r"GraphicalContext: StateID=(\d+)", trace)
         check(bool(states) and states[-1] != "3" and menu_after != menu_before,
               f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
+        # The cursor's bar (CursorBG mat_bg), by its hashes: the shaders written for it, its
+        # mesh stretched over the item by size_x.
+        cursor = re.search(r"^program (\d+): vertex bd0d8799b21557fc \(replacement\) "
+                           r"fragment d631fdc3565b00b1 \(replacement\)", shaders, re.M)
+        cursor_block = cursor and re.search(rf"^program {cursor.group(1)}: (\d+) draws.*\n((?:  .*\n)*)", gl_stats, re.M)
+        cursor_size = cursor_block and re.search(r"^  size_x = (\S+)", cursor_block.group(2), re.M)
+        check(bool(cursor_size) and float(cursor_size.group(1)) > 0,
+              f"it draws the cursor with the shaders written for it, over the item: "
+              f"{cursor_block.group(1) + ' draws, size_x ' + cursor_size.group(1) if cursor_size else 'not drawn'}")
         print("\n=== Gate 9: the cluster's clock and trip computer ===", flush=True)
         shown = re.search(r"value E0\.00 fn 515: 00 00 01 (\w\w) (\w\w) \w\w (\w\w) \w\w (\w\w) (\w\w) (\w\w)", most_values)
         year = int(shown.group(5) + shown.group(6), 16) if shown else 0

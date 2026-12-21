@@ -159,14 +159,18 @@ and keeps the 1.1 GB disk.
   else a shader made from the interface alone (position through the matrices it names, its
   first texture, what it calls colour and opacity; a shape with neither picture nor colour
   known is not drawn). The machine code is never read. `guest/evo/hmi/shaders/` holds the
-  replacements the image ships: text (the glyph picture's value is the coverage).
+  replacements the image ships (the whole folder): text (the glyph picture's value is the
+  coverage); the cursor's vertex stages, whose 64 x 60 mesh `size_x`/`size_z` stretch over the
+  item; the cursor, background, tile and list materials, whose pictures pack masks in their
+  channels (one channel is the shape, the colour comes from the `CO*` uniform).
   `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
   `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
   the binaries of a dump by hash and prints their interfaces.
 - **Draw log** (`guest/common/gles_stats.c`, in `libGLESv2.so.1`): with `NBT_SIM_GL_STATS=1`
   a program writes `/tmp/sim-gl.<pid>.log` as it presents frames (once a second at most): per
   GL program its draw calls and vertices, the blend state, the texture of unit 0 with format
-  and size, and the last values of its uniforms. For "is it drawn at all, in which colour".
+  and size, the last values of its uniforms and the extents of its float attributes taken
+  from buffers (`a_Position: x 0..64 ...`, the size of a mesh). For "is it drawn at all, in which colour".
   Its first lines count the round trips to the host (time, command bytes) and the calls that
   wait for an answer, by name: what makes a program slow here.
 - **Clock** (`guest/evo/sim_rtc.c` → `sim-rtc`, at boot): QNX does not read the RTC of QEMU's

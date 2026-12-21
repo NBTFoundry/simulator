@@ -4,8 +4,10 @@
  * /tmp/sim-gl.<pid>.log when a frame is presented, once a second at most. One
  * line per GL program that drew since the start: draw calls, vertices, those of
  * the last frame it drew in, the blend state, the texture of unit 0 with its
- * format and size, and the values last given to its uniforms. Answers "is it drawn at all, with which
- * colour, from which picture" when something is missing on the panel.
+ * format and size, the values last given to its uniforms, and the extent of each attribute it reads
+ * from a buffer (the smallest and largest of each component: where a mesh lies before its matrices).
+ * Answers "is it drawn at all, with which colour, from which picture, how big" when something is
+ * missing on the panel.
  *
  * Included by libglesv2.c. The entry points below replace the generated ones
  * (tools/gen_gles2_exports.py, HOOKED), which they call as sim_raw_<name>.
@@ -15,6 +17,10 @@
 #define ST_UNIFORMS 24
 #define ST_TEXTURES 1024
 #define ST_NAME 40
+#define ST_ATTRIBS 8
+#define ST_BUFFERS 512
+#define ST_BUFFER_MAX (4 << 20)   /* bytes kept of one buffer */
+#define ST_BUFFER_TOTAL (64 << 20) /* and of all of them */
 
 struct st_uniform {
     GLint location;
@@ -24,8 +30,20 @@ struct st_uniform {
     float v[16];
 };
 
+struct st_attrib {
+    GLint index;
+    char name[ST_NAME];
+    int seen;           /* components measured: 0 = not drawn from a buffer yet */
+    float lo[4], hi[4];
+    GLuint buffer;      /* the last one measured, and where in it: measured once */
+    uintptr_t offset;
+    size_t size;
+};
+
 struct st_program {
     GLuint id;
+    struct st_attrib a[ST_ATTRIBS];
+    int na;
     unsigned draws, vertices;
     unsigned frame, frame_draws;  /* the last frame it drew in, and its draws there */
     GLuint texture;     /* unit 0 at its last draw */
@@ -49,6 +67,11 @@ static int st_nprog;
 static struct st_texture st_tex[ST_TEXTURES];
 static int st_ntex;
 static struct st_program *st_cur;
+/* Copies of the buffers' contents, to measure what the attributes read. */
+static struct st_buffer { GLuint id; uint8_t *data; size_t size; } st_buf[ST_BUFFERS];
+static size_t st_buf_total;
+static GLuint st_array_buffer;
+static struct st_pointer { GLuint buffer; GLint size; GLenum type; GLsizei stride; uintptr_t offset; } st_ptr[16];
 static GLuint st_bound[8];
 static unsigned st_unit;
 static int st_blend;
@@ -115,9 +138,66 @@ static void st_set(GLint location, int count, const GLfloat *f, const GLint *n)
     }
 }
 
+static struct st_buffer *st_buffer(GLuint id, int make)
+{
+    int i, free_slot = -1;
+    for (i = 0; i < ST_BUFFERS; i++) {
+        if (st_buf[i].id == id && id) return &st_buf[i];
+        if (!st_buf[i].id && free_slot < 0) free_slot = i;
+    }
+    if (!make || free_slot < 0 || !id) return NULL;
+    st_buf[free_slot].id = id;
+    return &st_buf[free_slot];
+}
+
+static void st_attrib_name(GLuint program, GLint index, const char *name)
+{
+    struct st_program *p = st_program(program);
+    int i;
+    if (!p || index < 0 || !name) return;
+    for (i = 0; i < p->na; i++) {
+        if (p->a[i].index == index) return;
+    }
+    if (p->na < ST_ATTRIBS) {
+        struct st_attrib *a = &p->a[p->na++];
+        memset(a, 0, sizeof *a);
+        a->index = index;
+        snprintf(a->name, sizeof a->name, "%s", name);
+    }
+}
+
+/* The extent of each named float attribute the current program reads from a buffer: over the
+ * whole buffer from the attribute's offset, as the indices are not followed. */
+static void st_measure(void)
+{
+    int i, k;
+    for (i = 0; i < st_cur->na; i++) {
+        struct st_attrib *a = &st_cur->a[i];
+        const struct st_pointer *ptr = a->index >= 0 && a->index < 16 ? &st_ptr[a->index] : NULL;
+        const struct st_buffer *b = ptr && ptr->buffer ? st_buffer(ptr->buffer, 0) : NULL;
+        size_t step, at;
+        if (!b || !b->data || ptr->type != 0x1406 /* GL_FLOAT */ || ptr->size < 1 || ptr->size > 4) continue;
+        if (a->buffer == ptr->buffer && a->offset == ptr->offset && a->size == b->size) continue;
+        a->buffer = ptr->buffer;
+        a->offset = ptr->offset;
+        a->size = b->size;
+        step = ptr->stride ? (size_t)ptr->stride : (size_t)ptr->size * 4u;
+        for (at = ptr->offset; at + (size_t)ptr->size * 4u <= b->size; at += step) {
+            float v[4];
+            memcpy(v, b->data + at, (size_t)ptr->size * 4u);
+            for (k = 0; k < ptr->size; k++) {
+                if (!a->seen || v[k] < a->lo[k]) a->lo[k] = v[k];
+                if (!a->seen || v[k] > a->hi[k]) a->hi[k] = v[k];
+            }
+            a->seen = ptr->size;
+        }
+    }
+}
+
 static void st_draw(GLsizei count)
 {
     if (!st_on() || !st_cur) return;
+    st_measure();
     st_cur->draws++;
     if (st_cur->frame != st_frames) {
         st_cur->frame = st_frames;
@@ -194,6 +274,13 @@ static void st_frame(void)
                 if (u->integer) fprintf(f, " %d", (int)u->v[j]);
                 else fprintf(f, " %.4g", (double)u->v[j]);
             }
+            fprintf(f, "\n");
+        }
+        for (k = 0; k < p->na; k++) {
+            const struct st_attrib *a = &p->a[k];
+            if (!a->seen) continue;
+            fprintf(f, "  %s:", a->name);
+            for (j = 0; j < a->seen; j++) fprintf(f, " %c %.4g..%.4g", "xyzw"[j], (double)a->lo[j], (double)a->hi[j]);
             fprintf(f, "\n");
         }
     }
@@ -370,4 +457,65 @@ GL_APICALL void GL_APIENTRY glUniformMatrix4fv(GLint location, GLsizei count, GL
 {
     if (count > 0 && value) st_set(location, 16, value, NULL);
     sim_raw_glUniformMatrix4fv(location, count, transpose, value);
+}
+
+GL_APICALL void GL_APIENTRY glBindBuffer(GLenum target, GLuint buffer)
+{
+    if (target == 0x8892 /* GL_ARRAY_BUFFER */) st_array_buffer = buffer;
+    sim_raw_glBindBuffer(target, buffer);
+}
+
+GL_APICALL void GL_APIENTRY glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
+{
+    if (st_on() && target == 0x8892 && st_array_buffer) {
+        struct st_buffer *b = st_buffer(st_array_buffer, 1);
+        if (b) {
+            free(b->data);
+            st_buf_total -= b->size;
+            b->data = NULL;
+            b->size = 0;
+            if (size > 0 && size <= ST_BUFFER_MAX && st_buf_total + (size_t)size <= ST_BUFFER_TOTAL &&
+                (b->data = calloc(1, (size_t)size))) {
+                b->size = (size_t)size;
+                st_buf_total += b->size;
+                if (data) memcpy(b->data, data, (size_t)size);
+            }
+        }
+    }
+    sim_raw_glBufferData(target, size, data, usage);
+}
+
+GL_APICALL void GL_APIENTRY glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data)
+{
+    if (st_on() && target == 0x8892 && st_array_buffer && data && offset >= 0 && size > 0) {
+        struct st_buffer *b = st_buffer(st_array_buffer, 0);
+        if (b && b->data && (size_t)offset + (size_t)size <= b->size) memcpy(b->data + offset, data, (size_t)size);
+    }
+    sim_raw_glBufferSubData(target, offset, size, data);
+}
+
+GL_APICALL void GL_APIENTRY glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized,
+                                                  GLsizei stride, const void *pointer)
+{
+    if (index < 16) {
+        st_ptr[index].buffer = st_array_buffer;
+        st_ptr[index].size = size;
+        st_ptr[index].type = type;
+        st_ptr[index].stride = stride;
+        st_ptr[index].offset = (uintptr_t)pointer;
+    }
+    sim_raw_glVertexAttribPointer(index, size, type, normalized, stride, pointer);
+}
+
+GL_APICALL GLint GL_APIENTRY glGetAttribLocation(GLuint program, const GLchar *name)
+{
+    GLint index = sim_raw_glGetAttribLocation(program, name);
+    if (st_on()) st_attrib_name(program, index, name);
+    return index;
+}
+
+GL_APICALL void GL_APIENTRY glBindAttribLocation(GLuint program, GLuint index, const GLchar *name)
+{
+    if (st_on()) st_attrib_name(program, (GLint)index, name);
+    sim_raw_glBindAttribLocation(program, index, name);
 }
