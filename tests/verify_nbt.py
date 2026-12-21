@@ -307,8 +307,9 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         check(presses >= 1, f"a press (C20, cluster 1E) as select: {presses}")
         backs = inputs_after("sim-most ctl key back", "back", gui_inputs("back"), 1)
         check(backs >= 1, f"the BACK key (C20, sensor 2) as back: {backs}")
-        if ssh_rc(sup, f"test -e /dev/shmem/nbt-manager-gui-live")[0] != 0:
-            start_gui(sup)
+        # BACK on the menu closes the manager (0.51.0): a new one, once the old one has gone.
+        stop_gui(sup)
+        start_gui(sup)
         hmi_signal(sup, b"1 show\n")
         check(wait_until(lambda: wal(sup).get(OURS, {}).get("visible") == 1, 15.0), "shown again for the camera's gate")
 
