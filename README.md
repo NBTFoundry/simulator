@@ -93,6 +93,7 @@ Colours and effects are approximate (glows, highlights).
   --opt ~/src/reverse/opt --etc ~/src/reverse/etc --qnx-env ~/src/tools/qnx-6.5sp1-tools
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py   # about 5 min
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py    # a release in iDrive
+python3 tools/manager_gate.py      # the same on a build of ../manager (QNX_ENV ...)
 ./bin/nbt-sim ssh "(exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi) &"   # by hand; it stays
 ./bin/nbt-sim ssh "cat /tmp/hmi-trace.log"                            # what iDrive said
 ```
@@ -257,9 +258,12 @@ NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_phase2a.py
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
 
 # Before a manager release: the release in iDrive, opened from its menu with the controller
-# (full image; NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr;
-# a build from manager main: NBT_SIM_EVO_RELEASE=../manager/build/kit-release/manager.nbtr)
+# (full image; NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr)
 NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
+# The same on a build of ../manager's HEAD (the commit to tag): built as the release workflow
+# does, signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>/; 2 min after
+# the first build. --release FILE gates a release, --build-only builds one.
+QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
 
 # Original NBT gates (11/11, 65 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
 # else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr

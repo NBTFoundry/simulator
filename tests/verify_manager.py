@@ -14,9 +14,9 @@ Needs the full image (see verify_phase2b.py):
 
   NBT_SIM_EVO_RELEASE  the release (default: the newest
                        ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr; a build
-                       from manager main: build/kit-release/manager.nbtr)
+                       of a manager checkout: tools/manager_gate.py)
 
-About eight minutes. Pictures and logs in NBT_SIM_SAVE_SHOTS=<folder>, else a
+About two minutes. Pictures and logs in NBT_SIM_SAVE_SHOTS=<folder>, else a
 temporary folder.
 """
 from __future__ import annotations
