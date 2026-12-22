@@ -16,6 +16,9 @@ opened from its entry in Media/Radio.
 started from the phone, answered with the controller), its report in selftest.md; --no-apps
 runs it alone.
 
+--fill N then copies the smallest application until N are installed and says what the manager's
+menu costs with them (host/nbtsim/fill.py; the manager takes 64, 16 up to 0.51).
+
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
 ~/.cache/nbt-sim/apps/catalog. NBT runs under the QEMU lock
@@ -49,7 +52,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
-from nbtsim import selftest  # noqa: E402
+from nbtsim import fill, selftest  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
@@ -326,6 +329,28 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
     return problems, summary
 
 
+def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: str) -> str:
+    """--fill: the menu with the applications there are, then with `count`; one line on both."""
+    show_manager(sup, entry)
+    have, (idle, turning) = sorted(phone.apps()), fill.menu_cost(sup)
+    print(f"  menu with {len(have)}: left alone {idle}, turning {turning} (% of a CPU)", flush=True)
+    ctl(sup, "key back")  # closed, and opened on the new list
+    wait_for(lambda: not gui_live(sup), 20.0)
+    small = fill.fill(sup, have, count)  # the phone is answered while the manager is open
+    started = time.monotonic()
+    show_manager(sup, entry)
+    opened = time.monotonic() - started
+    sup.gpu.screenshot(os.path.join(out, "filled.png"))
+    idle, turning = fill.menu_cost(sup)
+    sup.gpu.screenshot(os.path.join(out, "filled-turned.png"))
+    listed = len(phone.apps()) if gui_live(sup) else 0
+    print(f"  menu with {listed} (copies of {small}), open after {opened:.0f} s: left alone {idle}, "
+          f"turning {turning} (% of a CPU)", flush=True)
+    lasting = gui_live(sup)
+    ok = listed == count and lasting
+    return f"fill: {'OK' if ok else 'FAILED'}, {listed} of {count} listed, the menu {'stays open' if lasting else 'closed'}"
+
+
 def shown_screen(sup: SimSupervisor) -> str:
     """The manager's screen, as its log says ("" before the first change)."""
     found = SCREEN.findall(ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
@@ -373,6 +398,7 @@ def main() -> int:
     parser.add_argument("--cache-root", default=None)
     parser.add_argument("--self-test", action="store_true", help="run the manager's self test first")
     parser.add_argument("--no-apps", action="store_true", help="no applications (with --self-test)")
+    parser.add_argument("--fill", type=int, default=0, metavar="N", help="then N applications installed at once")
     args = parser.parse_args()
 
     target = get_target(args.target)
@@ -401,6 +427,7 @@ def main() -> int:
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
+    filled = ""
     sup.start()
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -460,6 +487,8 @@ def main() -> int:
                         pass
                 print(f"  {row}", flush=True)
                 rows.append(row)
+            if args.fill:
+                filled = fill_unit(sup, phone, args.fill, entry, out)
         finally:
             phone.close()
         log = ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]
@@ -470,6 +499,9 @@ def main() -> int:
     print("\n" + report(rows, manager, args.target, out), flush=True)
     print(f"app_sweep: {out}", flush=True)
     ok = all(r["installed"] and r["started"] and r["running"] and r["low"] is not None for r in rows)
+    if args.fill:
+        print(filled or "fill: not reached", flush=True)
+        ok = ok and filled.startswith("fill: OK")
     if args.self_test:
         with open(os.path.join(out, "report.md"), "a", encoding="utf-8") as fh:
             fh.write(f"\n{tested[1]} (selftest.md)\n")

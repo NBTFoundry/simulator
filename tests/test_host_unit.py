@@ -139,6 +139,15 @@ class TestUBoot(unittest.TestCase):
 
 
 class TestQcow2OptTar(unittest.TestCase):
+    def test_process_times(self) -> None:
+        from nbtsim.fill import cpu_times
+
+        listing = ("     pid name                   sid  start time   utime  stime cutime cstime\n"
+                   "       1 c/boot/procnto-smp       1 Jan 01  1970  6m04s  3.548  0.001  0.000\n"
+                   "12111899 anager/slots/0/gui 1155094 Dec 22 12:39  6.545  1.659  0.590  0.088\n")
+        self.assertEqual({k: round(v, 3) for k, v in cpu_times(listing).items()},
+                         {("1", "procnto-smp"): 367.548, ("12111899", "gui"): 8.204})
+
     def test_build_opt_tar_prunes_normalizes_and_adds_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, "sys", "etc"))

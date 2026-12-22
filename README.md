@@ -363,6 +363,7 @@ python3 tools/app_sweep.py --target evo --cache-root ~/.cache/nbt-sim-full   # i
 python3 tools/app_sweep.py --only doom,gauges --release nbt-manager-0.51.0-x86.nbtr
 python3 tools/app_sweep.py my-app-1.0.0-x86.nbt
 python3 tools/app_sweep.py --self-test --no-apps  # the manager's self test alone
+python3 tools/app_sweep.py --only doom --fill 64  # then 64 installed (copies): the menu's cost with them
 ```
 
 `--self-test` first runs the manager's self test (Settings > Self test) on the clean unit, as a

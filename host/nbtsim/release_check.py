@@ -10,7 +10,7 @@ tools/manager_gate.py builds it), a published version (--version), or files
               controller, closed); NBT: tests/verify_nbt.py (under the QEMU lock)
   self test   the manager's self test, started from the phone (tools/app_sweep.py --self-test)
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
-              leaves them out, --only picks some)
+              leaves them out, --only picks some), then 64 of them at once (--fill)
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed. NBT EVO needs the full image (~/.cache/nbt-sim-full, README)."""
@@ -112,8 +112,8 @@ def run(args: argparse.Namespace) -> int:
             sweep += ["--cache-root", full]
         if args.no_apps:
             sweep.append("--no-apps")
-        elif args.only:
-            sweep += ["--only", args.only]
+        else:
+            sweep += ["--fill", "64"] + (["--only", args.only] if args.only else [])
         return results + [step(f"{target}-sweep", sweep, dict(os.environ), out)]
 
     with ThreadPoolExecutor(len(targets)) as pool:
