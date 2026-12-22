@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Live end-to-end Phase 2A verification gates for NBTFoundry simulator.
+"""The picture, live: the display stand-ins and NBT Manager's menu on them.
 
 The manager: NBT_SIM_EVO_RELEASE, else the newest ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr
 (tools/manager_gate.py --build-only makes one of a manager checkout).
@@ -19,15 +19,14 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
-from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import run_ssh, wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from simtest import evo_release  # noqa: E402
+from simtest import evo_release, manager_public_key  # noqa: E402
 
-MANAGER_PUBKEY = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
 
 
 def extract_release_info(nbtr_path: str) -> tuple[bytes, str, str]:
@@ -109,14 +108,14 @@ def ssh_bytes(sup: SimSupervisor, cmd: str, timeout: float = 30.0) -> bytes:
 
 def main() -> int:
     target_id = os.environ.get("NBT_SIM_TARGET", "evo")
-    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    cache_root = os.environ.get("NBT_SIM_CACHE") or image_root(target_id)
     save_shots = os.environ.get("NBT_SIM_SAVE_SHOTS", "")
     target = get_target(target_id)
     sup = SimSupervisor(
         target,
-        profile="verify-phase2a",
+        profile="verify-screen",
         cache_root=cache_root,
-        ssh_port=2223,
+        ssh_port=2226,
         autostart_ssh=True,
         fresh_overlay=True,
         enable_gpu=True,
@@ -154,7 +153,7 @@ def main() -> int:
 
             st = sup.gpu.status()
             check(st.get("host_ready") is True and st.get("order") == [256], f"host GPU status -> {st}")
-            standby_png = os.path.join(shot_dir, "phase2a_standby.png")
+            standby_png = os.path.join(shot_dir, "screen_standby.png")
             standby_shot = sup.gpu.screenshot(standby_png)
             check(standby_shot.get("ok") and standby_shot.get("non_blank"), f"standby PNG -> {standby_shot}")
             standby_bytes = open(standby_png, "rb").read()
@@ -178,7 +177,7 @@ def main() -> int:
             gl_live_log = ssh_ok(sup, "cat /tmp/gl_smoke.log")
             print(f"  live s1291={s1291_live.strip()!r} log={gl_live_log.strip()!r}", flush=True)
             check("1291(0x50b)" in gl_lay, f"surface 1291 on HMI layer while held -> {gl_lay.strip()!r}")
-            gl_png = os.path.join(shot_dir, "phase2a_gl_smoke.png")
+            gl_png = os.path.join(shot_dir, "screen_gl_smoke.png")
             gl_shot = sup.gpu.screenshot(gl_png)
             print(f"  gl-smoke host screenshot: {gl_shot}", flush=True)
             c = gl_shot.get("center", [0, 0, 0, 0])
@@ -203,7 +202,7 @@ def main() -> int:
             release = evo_release()
             print(f"  release: {release}", flush=True)
             launcher_bytes, compat, rel_sha = extract_release_info(release)
-            key_bytes = open(MANAGER_PUBKEY, "rb").read()
+            key_bytes = open(manager_public_key(), "rb").read()
             rel_bytes = open(release, "rb").read()
             staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
             ssh_ok(sup, "mount -uw /net/hu-omap/fs/sda0 && echo OK")
@@ -261,7 +260,7 @@ def main() -> int:
                     break
                 time.sleep(0.5)
             time.sleep(1.5)  # allow LVGL frame & animation to settle
-            mgr_png = os.path.join(shot_dir, "phase2a_manager.png")
+            mgr_png = os.path.join(shot_dir, "screen_manager.png")
             mgr_shot = sup.gpu.screenshot(mgr_png)
             mgr_bytes = open(mgr_png, "rb").read()
             print(f"  Manager host screenshot: {mgr_shot} ({len(mgr_bytes)} bytes)", flush=True)
@@ -300,9 +299,9 @@ def main() -> int:
             # A press closes the notice: the picture changes. The list behind it has one row, so the
             # turns are read in the Manager's log. The first turn report gives the knob's position,
             # each later one a step.
-            base = settled("phase2a_manager_notice.png")
+            base = settled("screen_manager_notice.png")
             ssh_ok(sup, "sim-most ctl push")
-            closed = settled("phase2a_manager_pushed.png", base)
+            closed = settled("screen_manager_pushed.png", base)
             if closed == base:
                 knob_diag()
             check(closed != base and gui_inputs("select") >= 1,
@@ -321,13 +320,13 @@ def main() -> int:
             # Settings, BACK gives the applications back.
             ssh_ok(sup, "sim-most ctl push")
             opened = screen_log("-> settings")
-            settings_shot = settled("phase2a_manager_settings.png", closed)
+            settings_shot = settled("screen_manager_settings.png", closed)
             if not opened:
                 knob_diag()
             check(opened and settings_shot != closed, "a press on the gear opens Settings (screen -> settings)")
             ssh_ok(sup, "sim-most ctl key back")
             back = screen_log("screen settings")
-            back_shot = settled("phase2a_manager_back.png", settings_shot)
+            back_shot = settled("screen_manager_back.png", settings_shot)
             if not back:
                 knob_diag()
             check(back and back_shot != settings_shot, "and BACK closes it (sim-most ctl key back)")
@@ -385,11 +384,11 @@ def main() -> int:
 
             print("\n=== Gate 5: QMP Snapshot Round-Trip With GPU Daemon Live ===", flush=True)
             with sup.qmp() as q:
-                save_ms = q.savevm("phase2a-clean")
-            print(f"  savevm phase2a-clean: {save_ms:.1f} ms", flush=True)
+                save_ms = q.savevm("screen-clean")
+            print(f"  savevm screen-clean: {save_ms:.1f} ms", flush=True)
             with sup.qmp() as q:
-                load_ms = q.loadvm("phase2a-clean")
-            print(f"  loadvm phase2a-clean: {load_ms:.1f} ms", flush=True)
+                load_ms = q.loadvm("screen-clean")
+            print(f"  loadvm screen-clean: {load_ms:.1f} ms", flush=True)
             check(wait_for_ssh(target.default_ssh_host, 2223, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
                   "SSH live after loadvm")
             st_post = sup.gpu.status()
@@ -397,7 +396,7 @@ def main() -> int:
             gl_post = ssh_ok(sup, "gl-smoke --show")
             check("GL_SMOKE: PASS" in gl_post, f"gl-smoke passed again after loadvm: {gl_post.strip()!r}")
 
-            print("\nALL PHASE 2A GATES PASSED!", flush=True)
+            print("\nALL SCREEN GATES PASSED!", flush=True)
     finally:
         sup.stop()
     return 0

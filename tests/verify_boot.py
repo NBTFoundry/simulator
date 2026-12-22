@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Live end-to-end Phase 1 verification gate for NBTFoundry simulator."""
+"""The base of a unit, live: boot, network, disk, SSH, resets, snapshots."""
 from __future__ import annotations
 
 import hashlib
@@ -15,13 +15,12 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
-from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import run_ssh, wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
-from simtest import evo_release  # noqa: E402
+from simtest import evo_release, manager_public_key  # noqa: E402
 
-MANAGER_PUBKEY = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
 INSTALLER_TARGET_PROBE = (
     "uname -s && uname -n && "
     "if test -d /opt/hmi/ID5/data/ro/Plugins || test -d /fs/sda0/opt; then echo direct; "
@@ -175,7 +174,7 @@ def test_main_flow(target_id: str, cache_root: str) -> None:
         print("\n=== Gate 6: Real NBT Manager Installer Bootstrap Flow ===", flush=True)
         release = evo_release()
         launcher_bytes, compat, rel_sha = extract_release_info(release)
-        key_bytes = open(MANAGER_PUBKEY, "rb").read()
+        key_bytes = open(manager_public_key(), "rb").read()
         rel_bytes = open(release, "rb").read()
         staging = f"/tmp/nbt-manager-{secrets.token_hex(16)}"
 
@@ -256,14 +255,14 @@ def test_main_flow(target_id: str, cache_root: str) -> None:
         check("<EnvFile/>" in cfg_clean and "hmi.env</EnvFile>" not in cfg_clean,
               "starter.cfg stock after clean-boot snapshot restore")
 
-        print("\nALL PHASE 1 GATES PASSED!", flush=True)
+        print("\nALL BOOT GATES PASSED!", flush=True)
     finally:
         sup.stop()
 
 
 def main() -> int:
     target_id = os.environ.get("NBT_SIM_TARGET", "evo")
-    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    cache_root = os.environ.get("NBT_SIM_CACHE") or image_root(target_id)
     test_opt_debug(target_id, cache_root)
     test_main_flow(target_id, cache_root)
     return 0

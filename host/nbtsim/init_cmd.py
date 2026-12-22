@@ -10,20 +10,15 @@ import subprocess
 import tempfile
 from typing import Iterable, Optional
 
-from . import multiboot
+from . import multiboot, paths
 from .qcow2 import build_base_qcow2
 from .targets.base import TargetSpec
 from .uboot import write_pflash_env
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DEFAULT_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim")
-DEFAULT_QNX_TOOLS = os.path.expanduser("~/src/tools/qnx-6.5sp1-tools")
-DEFAULT_OPT_DIR = os.path.expanduser("~/src/reverse/opt")
-# NBT's few /opt files (tools/nbt_unit_opt.py), taken when there.
-DEFAULT_NBT_OPT_DIR = os.path.expanduser("~/src/reverse/nbt-original/opt")
+REPO_ROOT = paths.ROOT
 
 
-def target_cache_dir(target: TargetSpec, cache_root: str = DEFAULT_CACHE_ROOT) -> str:
+def target_cache_dir(target: TargetSpec, cache_root: str = paths.CACHE_ROOT) -> str:
     return os.path.join(os.path.abspath(cache_root), target.id)
 
 
@@ -109,6 +104,7 @@ def build_ifs(
     keys_dir: str,
     autostart_ssh: bool = True,
     boot_mode: str = "normal",
+    quiet: bool = False,
 ) -> None:
     """Build guest binaries (via Makefile) and QNX mkifs image."""
     subprocess.run(
@@ -122,6 +118,7 @@ def build_ifs(
             "all",
         ],
         check=True,
+        stdout=subprocess.DEVNULL if quiet else None,
     )
 
     build_dir = os.path.join(REPO_ROOT, "build", target.id)
@@ -193,28 +190,36 @@ def run_init(
     target: TargetSpec,
     opt_dir: Optional[str] = None,
     etc_dir: Optional[str] = None,
-    qnx_tools: str = DEFAULT_QNX_TOOLS,
-    cache_root: str = DEFAULT_CACHE_ROOT,
+    qnx_tools: Optional[str] = None,
+    cache_root: str = paths.CACHE_ROOT,
     minimal_opt: bool = False,
     full_opt: bool = False,
     skip_prefixes: Optional[Iterable[str]] = None,
     rebuild_qcow2: bool = True,
+    quiet: bool = False,
 ) -> str:
+    """What is not given comes from `nbt-sim setup`'s folders (paths.py)."""
     cache = target_cache_dir(target, cache_root)
     os.makedirs(cache, exist_ok=True)
-    if opt_dir is None and target.opt_required:
-        opt_dir = DEFAULT_OPT_DIR
-    elif opt_dir is None and target.id == "nbt" and os.path.isdir(DEFAULT_NBT_OPT_DIR):
-        opt_dir = DEFAULT_NBT_OPT_DIR
+    qnx_tools = qnx_tools or paths.setting("qnx") or ""
+    firmware = paths.setting("firmware")
+    if target.id == "evo" and firmware:
+        opt_dir = opt_dir or os.path.join(firmware, "opt")
+        # Without it iDrive does not run; the minimal image has no iDrive.
+        etc_dir = etc_dir or (None if minimal_opt else os.path.join(firmware, "etc"))
+    elif target.id == "nbt":
+        opt_dir = opt_dir or paths.setting("nbt")
+    if opt_dir is None and target.opt_required and rebuild_qcow2:
+        raise RuntimeError("the unit's /opt is needed: --opt <folder>, or ./setup.sh --firmware <folder>")
     keys_dir = os.path.join(cache, "ssh_keys")
     _generate_ssh_host_keys(keys_dir)
 
     ifs_dir = os.path.join(cache, "fat")
     os.makedirs(ifs_dir, exist_ok=True)
-    build_ifs(target, qnx_tools, os.path.join(ifs_dir, "ifs.bin"), keys_dir, autostart_ssh=True, boot_mode="normal")
-    build_ifs(target, qnx_tools, os.path.join(cache, "ifs-no-ssh.bin"), keys_dir, autostart_ssh=False, boot_mode="normal")
+    build_ifs(target, qnx_tools, os.path.join(ifs_dir, "ifs.bin"), keys_dir, autostart_ssh=True, boot_mode="normal", quiet=quiet)
+    build_ifs(target, qnx_tools, os.path.join(cache, "ifs-no-ssh.bin"), keys_dir, autostart_ssh=False, boot_mode="normal", quiet=quiet)
     prov_ifs = os.path.join(cache, "ifs-provision.bin")
-    build_ifs(target, qnx_tools, prov_ifs, keys_dir, autostart_ssh=False, boot_mode="provision")
+    build_ifs(target, qnx_tools, prov_ifs, keys_dir, autostart_ssh=False, boot_mode="provision", quiet=quiet)
 
     uboot_env = os.path.join(cache, "uboot-env.bin")
     uboot_bin = os.path.join(cache, "u-boot.bin")

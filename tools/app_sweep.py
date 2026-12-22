@@ -450,7 +450,7 @@ def main() -> int:
     parser.add_argument("--only", default="", help="application ids, comma-separated (catalog names' prefix)")
     parser.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
     parser.add_argument("--out", default=os.path.expanduser("~/.cache/nbt-sim/sweep"))
-    parser.add_argument("--cache-root", default=None)
+    parser.add_argument("--cache-root", default=None, help="the image's folder (default: setup's)")
     parser.add_argument("--self-test", action="store_true", help="run the manager's self test first")
     parser.add_argument("--no-apps", action="store_true", help="no applications (with --self-test)")
     parser.add_argument("--fill", type=int, default=0, metavar="N", help="then N applications installed at once")
@@ -505,7 +505,7 @@ def main() -> int:
         if target.hmi_partition:
             if ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D")[0] != 0:
                 raise SystemExit("app_sweep: this NBT EVO image has no iDrive, where the manager takes the "
-                                 "controller: a full image (README, --cache-root ~/.cache/nbt-sim-full)")
+                                 "controller: the image setup.sh makes with --firmware is needed")
             # The driver's music, before iDrive starts: in a car it plays already then, and one that
             # comes later takes iDrive to its screen.
             ssh_rc(sup, f"sim-most ctl conn build {MUSIC}")

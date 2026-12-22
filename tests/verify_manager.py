@@ -8,9 +8,9 @@ tile (Media/Radio), the knob down to "App Manager", a press. The manager shows o
 iDrive, the knob and the press reach it through the shim and not iDrive, BACK closes
 it and gives the list back to iDrive.
 
-Needs the full image (see verify_phase2b.py):
+Needs the image with iDrive (./setup.sh --firmware DIR):
 
-  NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
+  python3 tests/verify_manager.py
 
   NBT_SIM_EVO_RELEASE  the release (default: the newest
                        ~/.cache/nbt-sim/releases/nbt-manager-<version>.nbtr; a build
@@ -31,7 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -47,7 +47,7 @@ def main() -> int:
     release = evo_release()
     shot_dir = os.environ.get("NBT_SIM_SAVE_SHOTS") or tempfile.mkdtemp(prefix="nbt-sim-mgr-")
     os.makedirs(shot_dir, exist_ok=True)
-    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    cache_root = os.environ.get("NBT_SIM_CACHE") or image_root("evo")
     sup = SimSupervisor(target, profile="verify-mgr", cache_root=cache_root, ssh_port=target.default_ssh_port + 21,
                         autostart_ssh=True, fresh_overlay=True, enable_gpu=True, headless_gpu=True)
 
@@ -80,7 +80,7 @@ def main() -> int:
         check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password,
                            timeout=60.0), "SSH up")
         if ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D && test -f /etc/someip/someip.conf")[0] != 0:
-            print("SKIPPED: this image has no iDrive or no unit /etc (see verify_phase2b.py)")
+            print("SKIPPED: this image has no iDrive or no unit /etc (see verify_idrive.py)")
             return 0
 
         print(f"\n=== Gate 1: the release installed ({os.path.basename(release)}) ===", flush=True)

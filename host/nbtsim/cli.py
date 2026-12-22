@@ -9,19 +9,14 @@ import signal
 import sys
 import time
 
+from . import paths
 from .app import add_parsers as add_app_parsers
 from .gpu import gpu_rpc
-from .init_cmd import (
-    DEFAULT_CACHE_ROOT,
-    DEFAULT_NBT_OPT_DIR,
-    DEFAULT_OPT_DIR,
-    DEFAULT_QNX_TOOLS,
-    run_init,
-    target_cache_dir,
-)
+from .init_cmd import run_init, target_cache_dir
 from .qemu import SimSupervisor, _run_dir
 from .qmp import QmpClient
 from .release_check import add_parser as add_release_check_parser
+from .setup_cmd import add_get_manager_parser, add_parser as add_setup_parser
 from .ssh_util import interactive_ssh, wait_for_ssh
 from .targets import get_target
 
@@ -212,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(
         prog="nbt-sim",
-        description="NBTFoundry multi-target QNX 6.5 simulator",
+        description="NBTFoundry simulator: BMW NBT EVO and NBT head units on a PC",
         parents=[common],
     )
     sub = p.add_subparsers(dest="subcmd", required=True)
@@ -221,17 +216,16 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument(
         "--opt",
         default=None,
-        help=f"The unit's /opt dump (evo: {DEFAULT_OPT_DIR}; nbt: {DEFAULT_NBT_OPT_DIR} if there, "
-        "from tools/nbt_unit_opt.py, else a skeleton /opt without the MOST service)",
+        help="A copy of the unit's /opt (default: setup's; NBT without one has no controller)",
     )
     pi.add_argument(
         "--etc",
         default=None,
-        help="The unit's /etc dump: what its own programs read there (SOME/IP, DSI, system/config). "
-        "Accounts and SSH keys are left out; the simulator's own files win",
+        help="A copy of the unit's /etc, which iDrive needs (default: setup's). Accounts and SSH keys "
+        "are left out; the simulator's own files win",
     )
-    pi.add_argument("--qnx-env", default=DEFAULT_QNX_TOOLS)
-    pi.add_argument("--minimal-opt", action="store_true", help="Include only Phase 1 /opt subset")
+    pi.add_argument("--qnx-env", default=None, help="The QNX toolchain's folder (default: setup's)")
+    pi.add_argument("--minimal-opt", action="store_true", help="NBT EVO without iDrive: a small image, quick to make")
     pi.add_argument("--full-opt", action="store_true", help="Include full /opt without pruning")
     pi.add_argument("--skip-qcow2", action="store_true", help="Reuse existing base.qcow2")
     pi.set_defaults(func=cmd_init)
@@ -273,6 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
     psc.add_argument("--profile", default="stock")
     psc.add_argument("output", help="Destination PNG or BMP file path")
     psc.set_defaults(func=cmd_screenshot)
+    add_setup_parser(sub)
+    add_get_manager_parser(sub)
     add_app_parsers(sub, common)
     add_release_check_parser(sub)
     return p
@@ -283,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "target"):
         args.target = "evo"
     if not hasattr(args, "cache_root"):
-        # The app picks the image with the unit's iDrive when there is one.
-        args.cache_root = None if args.subcmd == "app" else DEFAULT_CACHE_ROOT
+        # NBT EVO with iDrive has a folder of its own, taken when it is there.
+        full = args.subcmd == "init" and args.target == "evo" and not args.minimal_opt
+        args.cache_root = paths.FULL_CACHE_ROOT if full else (
+            paths.CACHE_ROOT if args.subcmd == "init" else paths.image_root(args.target))
     return args.func(args)

@@ -239,7 +239,7 @@ fi
 
 # 5. Start real servicebroker (verified clean) + clean-room /dev/starter.
 # Unmodified BMW starter stays blocked on Interface 36 (OMAP5 NET / WAIT_VARIANT),
-# so starter-sim serves /dev/starter/start and OPT_DEBUG until Phase 2/3 adds variant stubs.
+# so starter-sim serves /dev/starter/start and OPT_DEBUG in its place.
 # Its configuration: NBT EVO's in /etc, NBT's in /opt/sys/etc.
 SB_CFG=/etc/servicebroker.cfg
 test -r $SB_CFG || SB_CFG=/opt/sys/etc/servicebroker.cfg

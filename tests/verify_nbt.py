@@ -30,7 +30,7 @@ import time
 
 from simtest import LAUNCHER, Background, bootstrap_manager, check, release_info, ssh_ok, ssh_rc, wait_until
 
-from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.manager import newest_release  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
@@ -432,7 +432,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
 
 
 def main() -> int:
-    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    cache_root = os.environ.get("NBT_SIM_CACHE") or image_root("nbt")
     shots = os.environ.get("NBT_SIM_SAVE_SHOTS")
     gate_opt_debug("nbt", cache_root)
     if shots:

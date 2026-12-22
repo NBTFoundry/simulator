@@ -4,7 +4,7 @@
  * `nbt-sim-gpu` compositor over QEMU ivshmem-plain BAR2 (1af4:1110, 32 MiB).
  *
  * Fixed-width integer fields only; zero pointers cross processes or VMs.
- * Offset [0x00000000, 0x00001000) is left untouched so Phase 1 ivshmem-probe
+ * Offset [0x00000000, 0x00001000) is left untouched so ivshmem-probe
  * continues to pass unchanged.
  */
 #ifndef NBT_SIM_GPU_PROTO_H

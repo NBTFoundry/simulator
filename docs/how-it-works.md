@@ -41,7 +41,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   display), each layer's surfaces and the display's layer order, all front first as
   `LayerManagerControl` lists them, and flattens them into the one order the host compositor
   draws. The 27 calls iDrive imports are served; the other 72 answer "not implemented". Each
-  call is in the system log (`[sim-ilm]`). `ilm-smoke` checks it (20 checks, in `tests/verify_phase2a.py`).
+  call is in the system log (`[sim-ilm]`). `ilm-smoke` checks it (20 checks, in `tests/verify_screen.py`).
 - **EGL**: configurations with 24-bit depth and 8-bit stencil (iDrive asks for 24); the host
   framebuffers use packed depth-stencil when the host has it.
 - **Trace** (`libhmitrace.c`, preloaded by `sim-hmi`; `NBT_SIM_HMI_TRACE=0` to leave it out):
@@ -159,7 +159,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   `values NAME` what a function can be.
 - When iDrive ends, the standby picture takes surface 256 back.
 - iDrive takes about 100 s to reach its first trace line under emulation.
-- The Evo kernel runs with `-mL` (a program is in memory whole when it starts): paged in
+- NBT EVO's kernel runs with `-mL` (a program is in memory whole when it starts): paged in
   from the USB disk on first use, a coded iDrive stopped the guest for good in most runs
   (the pager waiting for the disk driver, the disk driver for a page).
 
@@ -171,7 +171,7 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
 
 - **Boot**: `mkifs` image with a multiboot header in front (`host/nbtsim/multiboot.py`), loaded
   by `-kernel`. No IPL, GRUB or U-Boot.
-- **Shared with Evo**: host tools, disk and snapshot handling, `boot.sh`, `sim-screen`,
+- **Shared with NBT EVO**: host tools, disk and snapshot handling, `boot.sh`, `sim-screen`,
   `starter-sim`, `OnOffDSICommander`, the compositor. The boot image is a target head and tail
   around `guest/common/image.body.in`.
 - **Unit facts the installer probes**: `uname -n` `hu-intel`, `uname -p` `x86`,
@@ -181,12 +181,12 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
   visible; lower z in front), attaches `/dev/WAL`, writes WalServer's notices to the system log
   and shadows `/opt/sys/bin/WalControl` (`info`, `zorder <id> <z>`, `<id> visible 0|1`).
   `/lib/libKD.so`, `libEGL.so` (with `EGL_KHR_lock_surface`) and `libGLESv2_CM.so` give the
-  manager its KD window. Details and the test controls: [guest/nbt/README.md](guest/nbt/README.md).
+  manager its KD window. Details and the test controls: [guest/nbt/README.md](../guest/nbt/README.md).
 - **MOST service** (`sim-most`, with the unit's `opt/sys` from `--opt`): the unit's servicebroker
   and `libsys_dsi_base.so.2`, serving `MOSTSubSystemIntel.DSYSMOSTServer` 4.4. The controller is
   the older CentralControlSystem (`E5.01`): turns in `C10` (the knob's position, sent once as
   the base when a client registers the controller), keys in `C20`. Same `sim-most ctl` commands
-  as Evo; the window's keys drive it. Without the unit's files no MOST service starts.
+  as NBT EVO; the window's keys drive it. Without the unit's files no MOST service starts.
 - **Sound**: QEMU's AC'97 card with the SDK's `io-audio -d i8x0`, as the unit's `io-audio`
   serves `libasound.so.2` programs (`/dev/snd/pcmPreferredp`). Headless the card writes
   `<run dir>/sound.wav`; in a window it plays on the host (`NBT_SIM_AUDIO=off`: none,

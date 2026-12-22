@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon  # noqa: E402
-from nbtsim import multiboot  # noqa: E402
+from nbtsim import multiboot, paths, setup_cmd  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.qemu import build_qemu_cmd  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -370,6 +370,55 @@ class TestConnections(unittest.TestCase):
             subprocess.run(["cc", "-std=gnu99", "-Wall", "-I", os.path.join(ROOT, "common"), "-o", tmp + "/t", source], check=True)
             out = subprocess.run([tmp + "/t"], check=True, capture_output=True, text=True).stdout
         self.assertEqual([int(x) for x in out.split()], [want for _, _, want in self.CASES])
+
+
+class TestSetup(unittest.TestCase):
+    """nbt-sim setup: the folders it takes, what it keeps, the packages it names."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="nbt-sim-setup-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        for name, value in (("CONFIG_DIR", self.dir), ("SETTINGS", os.path.join(self.dir, "settings.json"))):
+            self.addCleanup(setattr, paths, name, getattr(paths, name))
+            setattr(paths, name, value)
+
+    def _file(self, name: str) -> str:
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+        return path
+
+    def test_settings_keep_what_was_there(self) -> None:
+        self.assertEqual(paths.settings(), {})
+        paths.save_settings({"qnx": "/q", "firmware": "/f"})
+        paths.save_settings({"qnx": "/other"})
+        self.assertEqual(paths.settings(), {"qnx": "/other", "firmware": "/f"})
+
+    def test_a_plain_qnx_installation_gets_an_env_file(self) -> None:
+        with self.assertRaises(setup_cmd.SetupError):
+            setup_cmd.qnx_folder(self.dir)
+        self._file("sdp/host/linux/x86/usr/bin/qcc")
+        os.makedirs(os.path.join(self.dir, "sdp/target/qnx6"))
+        made = setup_cmd.qnx_folder(os.path.join(self.dir, "sdp"))
+        out = subprocess.run(["bash", "-c", f'. "{made}/env.sh"; echo "$QNX_TARGET"'], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), os.path.join(self.dir, "sdp/target/qnx6"))
+        self.assertEqual(setup_cmd.qnx_folder(made), made)
+
+    def test_a_wrong_folder_is_named(self) -> None:
+        with self.assertRaisesRegex(setup_cmd.SetupError, "HmiMain3D"):
+            setup_cmd.firmware_folder(self.dir)
+        with self.assertRaisesRegex(setup_cmd.SetupError, "PSdZData"):
+            setup_cmd.nbt_folder(self.dir)
+        self._file("opt/sys/bin/servicebroker")
+        self.assertEqual(setup_cmd.nbt_folder(os.path.join(self.dir, "opt")), os.path.join(self.dir, "opt"))
+
+    def test_every_package_has_a_name_for_each_system(self) -> None:
+        for rows in setup_cmd.PACKAGES.values():
+            for row in rows:
+                self.assertEqual(len(row), 4, row)
+                self.assertTrue(all(row), row)
 
 
 class TestKnownProblems(unittest.TestCase):

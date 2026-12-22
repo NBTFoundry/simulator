@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Phase 2B gates: the unit's own iDrive (HmiMain3D) in the simulator.
+"""The unit's own iDrive (HmiMain3D) in the simulator.
 
-Needs an image made from a whole /opt and the unit's /etc:
+Needs the image with iDrive (./setup.sh --firmware DIR):
 
-  ./bin/nbt-sim init --target evo --cache-root ~/.cache/nbt-sim-full \\
-      --opt <dump>/opt --etc <dump>/etc --qnx-env <tools>
-  NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_phase2b.py
+  python3 tests/verify_idrive.py
 
 iDrive takes about two minutes to start under emulation; the run takes about five. Its trace is kept as
-phase2b_hmi_trace.log with the screenshots (NBT_SIM_SAVE_SHOTS=<folder>, else a
+idrive_hmi_trace.log with the screenshots (NBT_SIM_SAVE_SHOTS=<folder>, else a
 temporary folder).
 """
 from __future__ import annotations
@@ -24,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-from nbtsim.init_cmd import DEFAULT_CACHE_ROOT  # noqa: E402
+from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -35,7 +33,7 @@ def main() -> int:
     target = get_target("evo")
     shot_dir = os.environ.get("NBT_SIM_SAVE_SHOTS") or tempfile.mkdtemp(prefix="nbt-sim-p2b-")
     os.makedirs(shot_dir, exist_ok=True)
-    cache_root = os.environ.get("NBT_SIM_CACHE", DEFAULT_CACHE_ROOT)
+    cache_root = os.environ.get("NBT_SIM_CACHE") or image_root("evo")
     sup = SimSupervisor(target, profile="verify-2b", cache_root=cache_root, ssh_port=target.default_ssh_port + 20,
                         autostart_ssh=True, fresh_overlay=True, enable_gpu=True, headless_gpu=True)
     sup.start()
@@ -53,7 +51,7 @@ def main() -> int:
                              "sim-coding show HMI_BRAND; sim-coding set HMI_BRAND=none; echo set-rc=$?", timeout=120.0)
 
         print("\n=== Gate 1: the unit's iDrive loads and starts ===", flush=True)
-        standby = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_standby.png")).get("center")
+        standby = sup.gpu.screenshot(os.path.join(shot_dir, "idrive_standby.png")).get("center")
         # `exec` moves the subshell's own files: one that keeps the session's pipes (a
         # redirection around the commands leaves it copies) holds the SSH command open
         # until iDrive ends.
@@ -70,10 +68,10 @@ def main() -> int:
                 break
             time.sleep(2.0)
             # The panel is read on the host: it costs the guest nothing.
-            center = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_run.png")).get("center")
+            center = sup.gpu.screenshot(os.path.join(shot_dir, "idrive_run.png")).get("center")
             if center != standby and window_center is None:
                 window_center = center
-                os.replace(os.path.join(shot_dir, "phase2b_run.png"), os.path.join(shot_dir, "phase2b_window.png"))
+                os.replace(os.path.join(shot_dir, "idrive_run.png"), os.path.join(shot_dir, "idrive_window.png"))
             if time.monotonic() >= next_ssh:
                 next_ssh = time.monotonic() + 15.0
                 try:
@@ -84,15 +82,15 @@ def main() -> int:
                 except Exception as exc:  # the guest is busy loading iDrive
                     print(f"  (no answer yet: {type(exc).__name__})", flush=True)
         running = "rc=" not in log
-        drawn = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_drawn.png"))
+        drawn = sup.gpu.screenshot(os.path.join(shot_dir, "idrive_drawn.png"))
         # The controller: two turns to the right and a press open a menu of the main menu.
-        menu_before = open(os.path.join(shot_dir, "phase2b_drawn.png"), "rb").read()
+        menu_before = open(os.path.join(shot_dir, "idrive_drawn.png"), "rb").read()
         for step in ("turn 1", "turn 1", "push"):
             ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
             time.sleep(8.0)
         time.sleep(10.0)
-        sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_menu.png"))
-        menu_after = open(os.path.join(shot_dir, "phase2b_menu.png"), "rb").read()
+        sup.gpu.screenshot(os.path.join(shot_dir, "idrive_menu.png"))
+        menu_after = open(os.path.join(shot_dir, "idrive_menu.png"), "rb").read()
         # My Vehicle > Vehicle status > Service requirements, a page iDrive draws with its own
         # framebuffers, and out of it: once the picture stayed on it while iDrive went on.
         pages = {}
@@ -100,7 +98,7 @@ def main() -> int:
             for step in steps:
                 ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
                 time.sleep(5.0)
-            path = os.path.join(shot_dir, f"phase2b_{name}.png")
+            path = os.path.join(shot_dir, f"idrive_{name}.png")
             sup.gpu.screenshot(path)
             context = ssh_ok(sup, "cat /tmp/hmi-context", timeout=120.0)
             state = re.findall(r"StateID=(\d+)", context)
@@ -116,7 +114,7 @@ def main() -> int:
         most_log = ssh_ok(sup, "cat /tmp/sim-most.log", timeout=120.0)
         trace = ssh_ok(sup, "cat /tmp/hmi-trace.log", timeout=300.0)
         slog = ssh_ok(sup, "sloginfo", timeout=120.0)
-        with open(os.path.join(shot_dir, "phase2b_hmi_trace.log"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(shot_dir, "idrive_hmi_trace.log"), "w", encoding="utf-8") as fh:
             fh.write(trace)
         check("ldd:FATAL" not in log, f"every library and symbol resolved: {log.strip().splitlines()[:1]}")
         check("kdMain entry" in log, "iDrive entered its kdMain() through the KD stand-in's main()")
@@ -161,7 +159,7 @@ def main() -> int:
                 break
         check("rc=" in log, f"iDrive ended: {log.strip().splitlines()[-1:]}")
         time.sleep(2.0)
-        after = sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_after.png"))
+        after = sup.gpu.screenshot(os.path.join(shot_dir, "idrive_after.png"))
         st = sup.gpu.status()
         check(after.get("center") == standby and st.get("order") == [256],
               f"the standby picture has surface 256 again -> {after.get('center')}, order {st.get('order')}")
@@ -265,7 +263,7 @@ def main() -> int:
         check([t[0] for t in tables[-3:]] == ["00 00 01 C1 00 00 C7 00", "00 00 01 C1 00 01 D0 00", "00 00 01 C1 00"]
               and all(int(t[1]) >= 1 for t in tables[-3:]),
               f"Bluetooth, then a program's source in its place, then none: iDrive reads each table: {tables[-3:]}")
-        print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
+        print("\nALL IDRIVE GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
               "follows the controller, shows the car's time; the unit's sound reaches the host)", flush=True)
         return 0
     except Exception:
@@ -282,9 +280,9 @@ def main() -> int:
                     print(f"  {line}: " + " | ".join(q.hmp(line).splitlines()[:60]), flush=True)
             sup.send_serial("pidin -F '%a %b %N %p %J %B'")
             time.sleep(20.0)
-            with open(os.path.join(shot_dir, "phase2b_serial.log"), "w", encoding="utf-8") as fh:
+            with open(os.path.join(shot_dir, "idrive_serial.log"), "w", encoding="utf-8") as fh:
                 fh.write(sup.read_serial_log())
-            sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_failed.png"))
+            sup.gpu.screenshot(os.path.join(shot_dir, "idrive_failed.png"))
             print(f"the guest's serial log and the panel are in {shot_dir}", flush=True)
         except Exception as exc:
             print(f"(no serial log or picture: {exc})", flush=True)

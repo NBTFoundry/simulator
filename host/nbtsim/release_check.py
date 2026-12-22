@@ -25,11 +25,10 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from . import paths
 from .manager import fetch_release, release_info
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-FULL_CACHE = os.path.expanduser("~/.cache/nbt-sim-full")
-NBT_CACHE = os.path.expanduser("~/.cache/nbt-sim")
+ROOT = paths.ROOT
 LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
 
 
@@ -85,7 +84,7 @@ def run(args: argparse.Namespace) -> int:
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
     if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
         raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
-    out = os.path.abspath(args.out or os.path.join(NBT_CACHE, "release-check", time.strftime("%Y%m%d-%H%M%S")))
+    out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out, exist_ok=True)
     found = releases(args, targets)
     versions = {release_info(path)[1].get("version", "?") for path in found.values()}
@@ -101,7 +100,7 @@ def run(args: argparse.Namespace) -> int:
             env.update(NBT_SIM_EVO_RELEASE=release, NBT_SIM_CACHE=full)
             gate = [py, "tests/verify_manager.py"]
         else:
-            env.update(NBT_SIM_X86_RELEASE=release, NBT_SIM_CACHE=NBT_CACHE)
+            env.update(NBT_SIM_X86_RELEASE=release, NBT_SIM_CACHE=paths.CACHE_ROOT)
             if found.get("evo"):
                 env["NBT_SIM_EVO_RELEASE"] = found["evo"]  # for the check that NBT refuses it
             os.makedirs(os.path.dirname(LOCK), exist_ok=True)
@@ -151,6 +150,6 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
     p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")
     p.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
-    p.add_argument("--evo-cache", default=FULL_CACHE, help=f"NBT EVO's full image (default {FULL_CACHE})")
+    p.add_argument("--evo-cache", default=paths.FULL_CACHE_ROOT, help=f"NBT EVO's full image (default {paths.FULL_CACHE_ROOT})")
     p.add_argument("--out", help="report folder (default ~/.cache/nbt-sim/release-check/<time>)")
     p.set_defaults(func=run)

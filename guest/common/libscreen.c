@@ -700,7 +700,7 @@ int screen_flush_context(screen_context_t ctx, int flags)
     return 0;
 }
 
-/* Phase 2B event stubs */
+/* Events: none here (the controller comes through the MOST service) */
 int screen_create_event(screen_event_t *pev)
 {
     if (pev) {

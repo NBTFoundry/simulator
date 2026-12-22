@@ -45,7 +45,7 @@ sim-wal sim wake                      # WalServer's "wake up" notice
 | `hang=<step>` | That step never returns |
 | `swap_needs_context=1` | `eglSwapBuffers` refuses without a current context |
 
-## Differences from the Evo target
+## Differences from NBT EVO
 
 - `qemu-system-i386 -M pc -cpu n270,-ss -smp 2`, KVM; multiboot `-kernel`, no U-Boot.
 - Stock `pci-bios` (two attachers of the shared-memory device: `PCI_SHARE`), `io-usb -dehci`.

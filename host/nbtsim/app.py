@@ -38,14 +38,13 @@ import threading
 import time
 from typing import Optional
 
-from .init_cmd import DEFAULT_CACHE_ROOT
+from . import paths
 from .manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc, update_manager
 from .phone import SimPhone, install_package
 from .qemu import SimSupervisor
 from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
 from .targets import get_target
 
-FULL_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim-full")
 NAMES = {"evo": "NBT EVO simulator", "nbt": "NBT simulator"}
 PROFILE = "app"
 
@@ -89,11 +88,10 @@ class App:
     def __init__(self, args: argparse.Namespace) -> None:
         self.target = get_target(args.target)
         self.name = NAMES.get(self.target.id, self.target.display_name)
-        cache_root = args.cache_root or self._cache_root()
         # Real time for a person: under load a counted clock runs slow, and sound with it.
         os.environ.setdefault("NBT_SIM_ICOUNT", "off")
         self.sup = SimSupervisor(
-            target=self.target, profile=PROFILE, cache_root=cache_root,
+            target=self.target, profile=PROFILE, cache_root=args.cache_root,
             ssh_port=self.target.default_ssh_port + 20, autostart_ssh=True, fresh_overlay=not args.keep,
             enable_gpu=True, headless_gpu=False, window_title=f"{self.name} - starting",
         )
@@ -104,11 +102,6 @@ class App:
         self.uploading = False
         self.version: Optional[str] = None
         self.shell: Optional[GuestShell] = None
-
-    def _cache_root(self) -> str:
-        if self.target.id == "evo" and os.path.exists(os.path.join(FULL_CACHE_ROOT, "evo", "base.qcow2")):
-            return FULL_CACHE_ROOT  # the image with the unit's iDrive
-        return DEFAULT_CACHE_ROOT
 
     def title(self, text: str) -> None:
         print(text, flush=True)
@@ -307,8 +300,7 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 
 def cmd_install_desktop(args: argparse.Namespace) -> int:
     """Menu entries for both simulators, pointing at this checkout's bin/nbt-sim."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    exec_ = os.path.join(root, "bin", "nbt-sim")
+    exec_ = os.path.join(paths.ROOT, "bin", "nbt-sim")
     if "/.worktrees/" in exec_:
         print(f"note: {exec_} is in a task worktree; run this from the main checkout for lasting entries")
     data = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))

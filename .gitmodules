@@ -6,3 +6,7 @@
 	shallow = true
 	path = third_party/u-boot
 	url = git@github.com:u-boot/u-boot.git
+[submodule "third_party/sdk"]
+	path = third_party/sdk
+	url = git@github.com:NBTFoundry/sdk.git
+	shallow = true

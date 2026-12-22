@@ -11,8 +11,9 @@ import threading
 import time
 from typing import Optional
 
+from . import paths
 from .gpu import GpuDaemon
-from .init_cmd import DEFAULT_CACHE_ROOT, REPO_ROOT, target_cache_dir
+from .init_cmd import REPO_ROOT, target_cache_dir
 from .qcow2 import boot_args, create_cow_overlay, machine_args
 from .qmp import QmpClient, QmpError
 from .targets.base import TargetSpec
@@ -117,7 +118,7 @@ class SimSupervisor:
         self,
         target: TargetSpec,
         profile: str = "stock",
-        cache_root: str = DEFAULT_CACHE_ROOT,
+        cache_root: Optional[str] = None,
         ssh_port: Optional[int] = None,
         autostart_ssh: bool = True,
         fresh_overlay: bool = False,
@@ -127,7 +128,7 @@ class SimSupervisor:
     ) -> None:
         self.target = target
         self.profile = profile
-        self.cache_dir = target_cache_dir(target, cache_root)
+        self.cache_dir = target_cache_dir(target, cache_root or paths.image_root(target.id))
         self.run_dir = _run_dir(self.cache_dir, profile)
         self.ssh_port = ssh_port or target.default_ssh_port
         # The phone's way in (the manager's port 8080 on the unit's Wi-Fi), beside SSH's.

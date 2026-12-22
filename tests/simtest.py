@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.manager import (  # noqa: E402,F401  (the gates import these from here)
-    LAUNCHER, MANAGER_PUBKEY, bootstrap_manager, newest_release, release_info, ssh_rc)
+    LAUNCHER, bootstrap_manager, manager_public_key, newest_release, release_info, ssh_rc)
 
 
 def check(cond: bool, msg: str) -> None:

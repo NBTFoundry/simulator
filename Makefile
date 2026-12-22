@@ -18,8 +18,9 @@ endif
 QNX65_TOOLS       ?= $(HOME)/src/tools/qnx-6.5sp1-tools
 BSP_DIR           ?= third_party/bsp-qnx65-qemu-virt-a15
 UBOOT_DIR         ?= third_party/u-boot
-UBOOT_CROSS       ?= arm-linux-gnueabihf-
-SDK_DIR           ?= ../sdk
+# Any ARM compiler builds U-Boot; each distribution has its own.
+UBOOT_CROSS       ?= $(firstword $(foreach p,arm-linux-gnueabihf- arm-linux-gnu- arm-none-eabi-,$(if $(shell command -v $(p)gcc),$(p))) arm-linux-gnueabihf-)
+SDK_DIR           ?= third_party/sdk
 GL_XML            ?= $(SDK_DIR)/third_party/OpenGL-Registry/xml/gl.xml
 GL_GEN_DIR        ?= build/gl-stream
 GL_INC_DIR        ?= build/gl-include
@@ -190,6 +191,9 @@ $(BUILD_DIR)/startup-virt $(BUILD_DIR)/libstartup.a $(BUILD_DIR)/devc-serdebug &
 # U-Boot for QEMU's virt board: loads ifs.bin from the FAT drive (host/nbtsim/uboot.py).
 $(BUILD_DIR)/u-boot.bin: $(UBOOT_DIR)/Makefile | $(BUILD_DIR)
 	$(MAKE) -s -C $(UBOOT_DIR) O=$(abspath build/u-boot) CROSS_COMPILE=$(UBOOT_CROSS) qemu_arm_defconfig
+	# Its host tools sign images, which nothing here uses: no OpenSSL or GnuTLS for them.
+	$(UBOOT_DIR)/scripts/config --file build/u-boot/.config -d TOOLS_KWBIMAGE -d TOOLS_LIBCRYPTO -d TOOLS_MKEFICAPSULE
+	$(MAKE) -s -C $(UBOOT_DIR) O=$(abspath build/u-boot) CROSS_COMPILE=$(UBOOT_CROSS) olddefconfig
 	$(MAKE) -s -C $(UBOOT_DIR) O=$(abspath build/u-boot) CROSS_COMPILE=$(UBOOT_CROSS) u-boot.bin
 	cp build/u-boot/u-boot.bin $@
 endif

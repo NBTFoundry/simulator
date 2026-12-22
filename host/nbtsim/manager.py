@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -12,14 +13,12 @@ import struct
 import urllib.request
 from typing import Optional
 
+from . import paths
 from .qemu import SimSupervisor
 from .ssh_util import run_ssh
 
-MANAGER_PUBKEY = os.environ.get(
-    "NBT_SIM_MANAGER_KEY", os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
-)
 LAUNCHER = "/var/opt/nbt-manager/manager/nbt-manager-launcher"
-RELEASES = os.path.expanduser("~/.cache/nbt-sim/releases")
+RELEASES = os.path.join(paths.CACHE_ROOT, "releases")
 
 
 def ssh_rc(
@@ -70,7 +69,28 @@ def newest_release(x86: bool = False) -> Optional[str]:
     return max(found, key=version) if found else None
 
 
-DOWNLOADS = "https://github.com/NBTFoundry/manager/releases/download"
+REPOSITORY = "NBTFoundry/manager"
+DOWNLOADS = f"https://github.com/{REPOSITORY}/releases/download"
+PUBLIC_KEY = os.path.join(RELEASES, "manager-public.pem")
+
+
+def manager_public_key() -> str:
+    """The key the releases are signed for: NBT_SIM_MANAGER_KEY, the one of a developer's own
+    builds, or the published releases' (fetch_release)."""
+    own = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
+    path = os.environ.get("NBT_SIM_MANAGER_KEY") or (own if os.path.exists(own) else PUBLIC_KEY)
+    if not os.path.exists(path):
+        raise RuntimeError("no public key of NBT Manager's releases: ./bin/nbt-sim get-manager")
+    return path
+
+
+def newest_version() -> str:
+    """The newest published NBT Manager, betas included."""
+    with urllib.request.urlopen(f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20", timeout=60) as response:
+        found = [r["tag_name"][1:] for r in json.load(response) if re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"])]
+    if not found:
+        raise RuntimeError("no published NBT Manager release found")
+    return max(found, key=lambda v: tuple(map(int, v.split("."))))
 
 
 def fetch_release(version: str, x86: bool = False) -> str:
@@ -84,13 +104,19 @@ def fetch_release(version: str, x86: bool = False) -> str:
     wanted = next((line.split()[0] for line in sums.splitlines() if line.split()[-1:] == [name]), "")
     if not wanted:
         raise RuntimeError(f"v{version} has no {name}")
+    os.makedirs(RELEASES, exist_ok=True)
+    if not os.path.exists(PUBLIC_KEY):
+        with urllib.request.urlopen(f"https://raw.githubusercontent.com/{REPOSITORY}/v{version}/release/manager-public.pem",
+                                    timeout=60) as response:
+            key = response.read()
+        with open(PUBLIC_KEY, "wb") as out:
+            out.write(key)
     if os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == wanted:
         return path
     with urllib.request.urlopen(f"{DOWNLOADS}/v{version}/{name}", timeout=300) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != wanted:
         raise RuntimeError(f"{name}: SHA-256 differs from the release's SHA256SUMS")
-    os.makedirs(RELEASES, exist_ok=True)
     with open(path + ".part", "wb") as out:
         out.write(data)
     os.replace(path + ".part", path)
@@ -104,7 +130,7 @@ def bootstrap_manager(
     `--bootstrap-manager` with the public key and `release` on its input."""
     launcher, _, _ = release_info(launcher_from)
     _, fields, sha = release_info(release)
-    key = open(MANAGER_PUBKEY, "rb").read()
+    key = open(manager_public_key(), "rb").read()
     rel = open(release, "rb").read()
     staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
     rc, out, err = ssh_rc(
