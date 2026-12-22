@@ -100,13 +100,13 @@ $(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DI
 $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
-$(BUILD_DIR)/sim-most: guest/common/sim_most.c | $(BUILD_DIR)
-	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -o "$@" "$<"'
+$(BUILD_DIR)/sim-most: guest/common/sim_most.c common/sim_conn_proto.h | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
 $(BUILD_DIR)/sim-coding: guest/evo/sim_coding.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -o "$@" "$<"'
 
-$(BUILD_DIR)/sim-ioamp: guest/evo/sim_ioamp.c common/sim_audio_proto.h common/sim_gpu_proto.h | $(BUILD_DIR)
+$(BUILD_DIR)/sim-ioamp: guest/evo/sim_ioamp.c common/sim_audio_proto.h common/sim_conn_proto.h common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
 $(BUILD_DIR)/audio-smoke: guest/common/audio_smoke.c | $(BUILD_DIR)

@@ -16,7 +16,10 @@
  *   sim-ioamp [-v]          log to stderr (-v: every call)
  *   sim-ioamp status        the inputs open now, from /dev/io-amp/.status (cat works too)
  *
- * Every input is heard, whatever the car's audio connections (no routing yet).
+ * An input is heard while the car has its audio connection built (common/sim_conn_proto.h,
+ * the state from sim-most), as in a car: without it the buffers play and come back in time,
+ * into silence. Where no sim-most runs, and for an input no known connection plays, all is
+ * heard.
  */
 #include <devctl.h>
 #include <errno.h>
@@ -41,6 +44,7 @@ struct stream;
 #include <sys/resmgr.h>
 
 #include "sim_audio_proto.h"
+#include "sim_conn_proto.h"
 
 #define IVSHMEM_VENDOR 0x1af4u
 #define IVSHMEM_DEVICE 0x1110u
@@ -90,13 +94,17 @@ struct stream {
     uint64_t played;           /* bytes */
     unsigned writes, underruns;
     int starved;
+    int heard;                 /* by the connections built now (sim_input_heard) */
+    uint64_t heard_loud, unheard_loud;   /* frames louder than 64, played and not */
 };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream *g_streams;
 static uint32_t g_next_id = 1;
 static SimAudioRing *g_ring;
+static const SimConnections *g_conns;
 static int g_verbose;
+static uint64_t g_closed_heard, g_closed_unheard;   /* of the inputs closed since the start */
 static iofunc_attr_t g_dir_attr, g_input_attr, g_status_attr;
 
 static void logf_(const char *fmt, ...) {
@@ -166,7 +174,42 @@ static void source_advance(struct stream *s) {
     }
 }
 
-/* Mixes n frames of every playing input; 1 when any had something to play. */
+/* sim-most starts beside us: its table is looked for until it is there. */
+static void map_connections(void) {
+    int fd = shm_open(SIM_CONN_SHM, O_RDONLY, 0);
+    struct stat st;
+    void *p;
+    if (fd == -1) return;
+    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof(SimConnections)) {
+        p = mmap(NULL, sizeof(SimConnections), PROT_READ, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED && ((const SimConnections *)p)->magic == SIM_CONN_MAGIC) g_conns = p;
+        else if (p != MAP_FAILED) munmap(p, sizeof(SimConnections));
+    }
+    close(fd);
+}
+
+/* Which inputs are heard now (g_lock held); as before while sim-most is writing. */
+static void follow_connections(void) {
+    uint16_t id[SIM_CONN_MAX];
+    uint32_t seq, count;
+    if (!g_conns) return;
+    seq = g_conns->seq;
+    __sync_synchronize();
+    count = g_conns->count;
+    if (count > SIM_CONN_MAX) return;
+    for (uint32_t i = 0; i < count; i++) id[i] = g_conns->id[i];
+    __sync_synchronize();
+    if ((seq & 1) || seq != g_conns->seq) return;
+    for (struct stream *s = g_streams; s; s = s->next) {
+        int heard = sim_input_heard(s->name, id, (int)count) != 0;
+        if (heard != s->heard && s->name[0] && s->started)
+            logf_("sim-ioamp: %s %s", s->name, heard ? "heard" : "not heard: its connection is not built, or interrupted");
+        s->heard = heard;
+    }
+}
+
+/* Mixes n frames of every playing input; 1 when any had something to play. An input that is
+ * not heard plays as the others, into nothing. */
 static int mix(int32_t *acc, int n) {
     int any = 0;
     memset(acc, 0, sizeof(int32_t) * 2 * (size_t)n);
@@ -182,8 +225,14 @@ static int mix(int32_t *acc, int n) {
         for (int i = 0; i < n && s->count > 0; i++) {
             int32_t l, r;
             source_frame(s, &l, &r);
-            acc[2 * i] += l;
-            acc[2 * i + 1] += r;
+            int loud = l > 64 || l < -64 || r > 64 || r < -64;
+            if (s->heard) {
+                acc[2 * i] += l;
+                acc[2 * i + 1] += r;
+                s->heard_loud += (uint64_t)loud;
+            } else {
+                s->unheard_loud += (uint64_t)loud;
+            }
             s->frac += s->step;
             while (s->frac >= 0x10000u && s->count > 0) {
                 s->frac -= 0x10000u;
@@ -212,7 +261,7 @@ static void ring_write(const int32_t *acc, int n, int inputs) {
 static void *mixer_thread(void *arg) {
     static int32_t acc[BLOCK_MAX * 2];
     struct timespec t0, now, tick = { 0, TICK_NS };
-    uint64_t done = 0;
+    uint64_t done = 0, looked = ~0ull;
     (void)arg;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
@@ -222,12 +271,17 @@ static void *mixer_thread(void *arg) {
                       (uint64_t)t0.tv_nsec;
         uint64_t due = ns * SIM_AUDIO_RATE / 1000000000ull;
         if (due - done > SIM_AUDIO_RATE / 5) done = due - SIM_AUDIO_RATE / 5; /* stalled: skip */
+        if (!g_conns && due / (SIM_AUDIO_RATE / 4) != looked) {
+            looked = due / (SIM_AUDIO_RATE / 4);
+            map_connections();
+        }
         while (done < due) {
             int n = due - done > BLOCK_MAX ? BLOCK_MAX : (int)(due - done);
             pthread_mutex_lock(&g_lock);
+            follow_connections();
             int inputs = 0;
             for (struct stream *s = g_streams; s; s = s->next)
-                if (s->started && !s->paused && s->count) inputs++;
+                if (s->started && !s->paused && s->count && s->heard) inputs++;
             if (mix(acc, n)) ring_write(acc, n, inputs);
             else if (g_ring) g_ring->inputs = 0;
             pthread_mutex_unlock(&g_lock);
@@ -375,9 +429,12 @@ static int status_text(char *buf, int len) {
     int n = snprintf(buf, (size_t)len, "ring %s\n", g_ring ? "mapped" : "missing (no host audio)");
     pthread_mutex_lock(&g_lock);
     for (struct stream *s = g_streams; s && n < len; s = s->next)
-        n += snprintf(buf + n, (size_t)(len - n), "%s: %d Hz x%d fmt %d, %s, %d queued, %u writes, %llu bytes, %u underruns\n",
+        n += snprintf(buf + n, (size_t)(len - n), "%s: %d Hz x%d fmt %d, %s, %d queued, %u writes, %llu bytes, %u underruns, %s, loud %llu heard %llu not\n",
                       s->name, s->rate, s->channels, s->format, s->started ? (s->paused ? "paused" : "started") : "stopped",
-                      s->count, s->writes, (unsigned long long)s->played, s->underruns);
+                      s->count, s->writes, (unsigned long long)s->played, s->underruns, s->heard ? "heard" : "not heard",
+                      (unsigned long long)s->heard_loud, (unsigned long long)s->unheard_loud);
+    if (n < len) n += snprintf(buf + n, (size_t)(len - n), "closed: loud %llu heard %llu not\n",
+                               (unsigned long long)g_closed_heard, (unsigned long long)g_closed_unheard);
     pthread_mutex_unlock(&g_lock);
     return n < len ? n : len;
 }
@@ -412,6 +469,7 @@ static int io_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handl
     if (sts != EOK) return sts;
     struct stream *s = calloc(1, sizeof *s);
     if (!s) return ENOMEM;
+    s->heard = 1;
     if (attr == &g_input_attr) strcpy(s->name, path);
     if ((sts = iofunc_ocb_attach(ctp, msg, &s->hdr, attr, NULL)) != EOK) { free(s); return sts; }
     if (s->name[0]) {
@@ -432,8 +490,11 @@ static int io_close_ocb(resmgr_context_t *ctp, void *reserved, struct stream *s)
         if (*p) *p = s->next;
         release_all(s);
         drop_shm(s);
-        if (s->writes) logf_("sim-ioamp: %s closed: %u buffers, %llu bytes, %u underruns", s->name, s->writes,
-                             (unsigned long long)s->played, s->underruns);
+        g_closed_heard += s->heard_loud;
+        g_closed_unheard += s->unheard_loud;
+        if (s->writes) logf_("sim-ioamp: %s closed: %u buffers, %llu bytes, %u underruns, loud frames %llu heard %llu not",
+                             s->name, s->writes, (unsigned long long)s->played, s->underruns,
+                             (unsigned long long)s->heard_loud, (unsigned long long)s->unheard_loud);
     }
     pthread_mutex_unlock(&g_lock);
     iofunc_ocb_detach(ctp, &s->hdr);

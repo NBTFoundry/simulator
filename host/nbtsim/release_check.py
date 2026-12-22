@@ -13,7 +13,8 @@ tools/manager_gate.py builds it), a published version (--version), or files
               leaves them out, --only picks some), then 64 of them at once (--fill)
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
-when every step passed. NBT EVO needs the full image (~/.cache/nbt-sim-full, README)."""
+when every step passed; an application's known problem (known-problems.json) is named there and
+does not fail it. NBT EVO needs the full image (~/.cache/nbt-sim-full, README)."""
 from __future__ import annotations
 
 import argparse
@@ -73,7 +74,7 @@ def last_line(log: str, *marks: str) -> str:
     for line in open(log, encoding="utf-8", errors="replace"):
         if any(mark in line for mark in marks):
             found = line.strip()
-    return found[:200]
+    return found[:400]
 
 
 def run(args: argparse.Namespace) -> int:
@@ -126,7 +127,7 @@ def run(args: argparse.Namespace) -> int:
                      f"(`{found[target]}`)")
     lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
     for name, passed, minutes, log in results:
-        summary = last_line(log, "ALL ", "self test:", "FAIL", "Error", "SystemExit")
+        summary = last_line(log, "summary: ").removeprefix("summary: ") or last_line(log, "ALL ", "self test:", "FAIL", "Error", "SystemExit")
         lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
     ok = all(passed for _, passed, _, _ in results)
     lines += ["", "PASSED" if ok else "FAILED", ""]

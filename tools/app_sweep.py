@@ -28,8 +28,14 @@ While each runs, a fixed piece of work is timed at priority 10, below applicatio
 an application that keeps the CPU starves it ("starved" in the report). The sweep's own SSH
 runs above the applications for that.
 
-Exit status 0 when every application installed, started, still ran at the end and starved
-nothing, and the self test (when run) passed all but what the simulator cannot give.
+On NBT EVO a driver's Bluetooth music plays from the start (its audio connection, sim-most):
+an application is heard only through a connection of its own, as in a car ("not heard" in the
+report: what it played without one), and the music's must be there again after it.
+
+Exit status 0 when every application installed, started, still ran at the end, was heard if it
+played, gave the driver's source back and starved nothing, and the self test (when run) passed
+all but what the simulator cannot give. A problem listed in host/nbtsim/known-problems.json is
+shown and does not count.
 """
 from __future__ import annotations
 
@@ -52,7 +58,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
-from nbtsim import fill, selftest  # noqa: E402
+from nbtsim import fill, known, selftest  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
@@ -97,6 +103,29 @@ def loud_frames(sup: SimSupervisor) -> int:
 
         return wav_tone(os.path.join(sup.run_dir, "sound.wav"))[1]
     return int(sup.gpu.audio().get("loud_frames", 0)) if sup.gpu else 0
+
+
+MUSIC = "0xc7"  # the driver's source: Bluetooth audio
+STATUS_LOUD = re.compile(r"loud (\d+) heard (\d+) not")
+
+
+def unheard_frames(sup: SimSupervisor) -> int:
+    """Loud frames played so far into an input whose audio connection was not built (NBT EVO)."""
+    if sup.target.qemu_sound:
+        return 0
+    return sum(int(n) for _, n in STATUS_LOUD.findall(ssh_rc(sup, "sim-ioamp status", timeout=60.0)[1]))
+
+
+def connections(sup: SimSupervisor) -> list[str]:
+    return [line.split()[0] for line in ssh_rc(sup, "sim-most ctl conn list", timeout=60.0)[1].splitlines() if line]
+
+
+def source_back(sup: SimSupervisor) -> Optional[bool]:
+    """Whether the car plays the driver's music again and nothing of ours is left built (None:
+    no audio connections on this unit). The manager's mixer closes 3 s after the last sound."""
+    if sup.target.qemu_sound:
+        return None
+    return wait_for(lambda: sorted(connections(sup)) == sorted(["0x1c1", MUSIC]), 15.0)
 
 
 def gui_live(sup: SimSupervisor) -> bool:
@@ -187,7 +216,7 @@ def crashes(phone: SimPhone, app: str) -> list[str]:
 
 def new_row(package: str) -> dict:
     return {"package": os.path.basename(package), "app": "?", "installed": False, "started": False,
-            "running": False, "picture": False, "sound": 0, "log": 0, "crashes": 0, "low": None, "stopped": "",
+            "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
             "note": ""}
 
 
@@ -267,7 +296,7 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
         row["note"] = " ".join(result[1:]) or "not installed"
         return
     app = row["app"] = added[0]
-    loud = loud_frames(sup)
+    loud, unheard = loud_frames(sup), unheard_frames(sup)
     time.sleep(1.5)  # the result on the screen: Open, left of OK
     ctl(sup, "turn -1")
     ctl(sup, "push")
@@ -278,6 +307,7 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
     row["picture"] = bool(shot.get("non_blank")) and open(shot["path"], "rb").read() != menu_bytes
     row["sound"] = loud_frames(sup) - loud
     row["low"] = low_priority_seconds(sup)
+    row["unheard"] = unheard_frames(sup) - unheard
     log = phone.app_log(app)
     row["log"] = len(log)
     with open(os.path.join(out, f"{app}.log"), "w", encoding="utf-8") as fh:
@@ -294,6 +324,13 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
         if not row["stopped"]:
             ended = end_app(sup, phone, app, entry)
             row["note"] = "ended by the sweep afterwards" if ended else "could not be ended"
+    row["source_back"] = source_back(sup)
+    if row["source_back"] is False:
+        row["note"] = f"{row['note']} connections left: {' '.join(connections(sup))}".strip()
+        for left in connections(sup):  # as a driver picks the music again
+            if left not in ("0x1c1", MUSIC):
+                ssh_rc(sup, f"sim-most ctl conn remove {left}")
+        ssh_rc(sup, f"sim-most ctl conn build {MUSIC}")
 
 
 def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tuple[list[str], str]:
@@ -369,17 +406,35 @@ def back_to_apps(sup: SimSupervisor) -> bool:
     return shown_screen(sup) == "apps"
 
 
+def apps_summary(rows: list[dict], target: str) -> tuple[bool, str]:
+    """(nothing new is wrong, one line on the applications)."""
+    entries = known.load()
+    new, old = [], []
+    for r in rows:
+        name = f"{r['app']} {known.version_of(r['package'])}" if r["app"] != "?" else r["package"]
+        bad, listed, _ = known.split(r, target, entries)
+        new += [f"{name} ({', '.join(bad)})"] if bad else []
+        old += [f"{name} ({', '.join(listed)})"] if listed else []
+    text = f"apps: {'FAILED: ' + '; '.join(new) if new else 'OK'}, {len(rows)} tried"
+    return not new, text + (f", known problem: {'; '.join(old)}" if old else "")
+
+
 def report(rows: list[dict], manager: str, target: str, out: str) -> str:
     yes = lambda v: "yes" if v else "**no**"  # noqa: E731
     lines = [f"# Application sweep: {target}, NBT Manager {manager}", "",
-             "| Package | Installed | Started | Running at the end | Picture | Sound (loud frames) | Log (bytes) | Crash reports | "
-             "Priority 10 work (s) | Left by | Note |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+             "| Package | Installed | Started | Running at the end | Picture | Sound (loud frames) | Played, not heard | "
+             "Driver's music back | Log (bytes) | Crash reports | Priority 10 work (s) | Left by | Result | Note |",
+             "|" + " --- |" * 14]
+    entries = known.load()
     for r in rows:
+        new, old, gone = known.split(r, target, entries)
+        result = "; ".join([f"**{p}**" for p in new] + [f"known: {p}" for p in old] +
+                           [f"known problem not seen: {p}" for p in gone]) or "pass"
+        back = "-" if r["source_back"] is None else yes(r["source_back"])
         lines.append(f"| {r['package']} | {yes(r['installed'])} | {yes(r['started'])} | {yes(r['running'])} | "
-                     f"{yes(r['picture'])} | {r['sound']} | {r['log']} | {r['crashes'] or 'none'} | "
+                     f"{yes(r['picture'])} | {r['sound']} | {r['unheard']} | {back} | {r['log']} | {r['crashes'] or 'none'} | "
                      f"{'-' if not r['started'] else r['low'] if r['low'] is not None else f'**starved** (> {STARVED:.0f})'} | "
-                     f"{(r['stopped'] or '**still running**') if r['running'] else '-'} | {r['note']} |")
+                     f"{(r['stopped'] or '**still running**') if r['running'] else '-'} | {result} | {r['note']} |")
     text = "\n".join(lines) + "\n"
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -451,6 +506,9 @@ def main() -> int:
             if ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D")[0] != 0:
                 raise SystemExit("app_sweep: this NBT EVO image has no iDrive, where the manager takes the "
                                  "controller: a full image (README, --cache-root ~/.cache/nbt-sim-full)")
+            # The driver's music, before iDrive starts: in a car it plays already then, and one that
+            # comes later takes iDrive to its screen.
+            ssh_rc(sup, f"sim-most ctl conn build {MUSIC}")
             print("app_sweep: starting iDrive (minutes)", flush=True)
             entry = start_idrive(sup)
         phone = SimPhone(sup)
@@ -498,15 +556,17 @@ def main() -> int:
         sup.stop()
     print("\n" + report(rows, manager, args.target, out), flush=True)
     print(f"app_sweep: {out}", flush=True)
-    ok = all(r["installed"] and r["started"] and r["running"] and r["low"] is not None for r in rows)
+    ok, line = apps_summary(rows, args.target)
+    summary = [line] if packages else []
     if args.fill:
-        print(filled or "fill: not reached", flush=True)
+        summary.append(filled or "fill: FAILED, not reached")
         ok = ok and filled.startswith("fill: OK")
     if args.self_test:
         with open(os.path.join(out, "report.md"), "a", encoding="utf-8") as fh:
             fh.write(f"\n{tested[1]} (selftest.md)\n")
-        print(tested[1], flush=True)
+        summary.append(tested[1])
         ok = ok and not tested[0]
+    print("summary: " + "; ".join(summary), flush=True)
     return 0 if ok else 1
 
 

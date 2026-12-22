@@ -105,6 +105,10 @@ def main() -> int:
             context = ssh_ok(sup, "cat /tmp/hmi-context", timeout=120.0)
             state = re.findall(r"StateID=(\d+)", context)
             pages[name] = (state[-1] if state else "", open(path, "rb").read())
+        # Gate 10: an entertainment source takes the one before it off, and iDrive is told in its table.
+        ssh_ok(sup, "/opt/mm/bin/audioconn -b 0xc7; /opt/mm/bin/audioconn -b 0x1d0; /opt/mm/bin/audioconn -r 0x1d0",
+               timeout=120.0)
+        time.sleep(5.0)
         shaders = ssh_ok(sup, "cat /tmp/sim-shaders.log", timeout=120.0)
         gl_stats = ssh_rc(sup, "cat /tmp/sim-gl.*.log", timeout=120.0)[1]
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
@@ -237,16 +241,30 @@ def main() -> int:
         check(re.search(r"05\.00 fn 21F op C len 3: 0A 00 00.* -> 1 client\(s\)", most_log, re.I) is not None,
               "iDrive asked for the terminal (Vehicle 05.00 TerminalStatus) and got 15: My Vehicle's rows are available")
         print("\n=== Gate 10: sound ===", flush=True)
-        before = sup.gpu.audio()
-        smoke = ssh_ok(sup, "LD_LIBRARY_PATH=/opt/mm/lib:$LD_LIBRARY_PATH audio-smoke 1 1000; sim-ioamp status; cat /tmp/sim-ioamp.log", timeout=120.0)
-        time.sleep(1.0)
-        after = sup.gpu.audio()
+        def smoke(connection: str) -> tuple[str, dict, dict]:
+            before = sup.gpu.audio()
+            out = ssh_ok(sup, f"{connection}LD_LIBRARY_PATH=/opt/mm/lib:$LD_LIBRARY_PATH audio-smoke 1 1000; "
+                              "sim-most ctl conn list; sim-ioamp status; cat /tmp/sim-ioamp.log", timeout=120.0)
+            time.sleep(1.0)
+            return out, before, sup.gpu.audio()
+
+        # As in a car: a program is heard once its audio connection is built (`audioconn`).
+        out, before, after = smoke("")
+        check("AUDIO_SMOKE: PASS" in out and after["loud_frames"] == before["loud_frames"],
+              f"without its connection a program plays, not heard: {after['loud_frames'] - before['loud_frames']} loud frames")
+        out, before, after = smoke("/opt/mm/bin/audioconn -b 0xb8; ")
         frames = after["frames"] - before["frames"]
         loud = after["loud_frames"] - before["loud_frames"]
-        check("AUDIO_SMOKE: PASS" in smoke and "input_stereo_3 opened by" in smoke,
-              f"a libasound program played through dev-libasound into sim-ioamp (A2I): {smoke.strip().splitlines()[:1]}")
+        check("BuildHighSyncConnection(0xb8) CMCommand successfully executed" in out and "AUDIO_SMOKE: PASS" in out and
+              "input_stereo_3 opened by" in out,
+              "with it (0xb8) a libasound program plays through dev-libasound into sim-ioamp (A2I)")
         check(after["ring"] and frames >= 40000 and loud >= 40000 and after["peak"] >= 6000,
               f"the host got its sound: {frames} frames, {loud} loud, peak {after['peak']}")
+        # The source changes made while iDrive ran (it is stopped in Gate 3).
+        tables = re.findall(r"03\.00 fn C03 op C len \d+: ([0-9A-F ]+?) from \w+ -> (\d+) client", most_log)
+        check([t[0] for t in tables[-3:]] == ["00 00 01 C1 00 00 C7 00", "00 00 01 C1 00 01 D0 00", "00 00 01 C1 00"]
+              and all(int(t[1]) >= 1 for t in tables[-3:]),
+              f"Bluetooth, then a program's source in its place, then none: iDrive reads each table: {tables[-3:]}")
         print("\nALL PHASE 2B GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
               "follows the controller, shows the car's time; the unit's sound reaches the host)", flush=True)
         return 0

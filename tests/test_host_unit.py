@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -350,6 +351,60 @@ class TestPhonePorts(unittest.TestCase):
                 conn.close()
             self.assertEqual(len(set(seen)), 4)
             self.assertTrue(all(FIRST_PORT <= port < FIRST_PORT + PORTS for port in seen))
+
+
+class TestConnections(unittest.TestCase):
+    """What the car plays, by its audio connections (common/sim_conn_proto.h)."""
+
+    CASES = (("input_stereo_3", (), 0), ("input_stereo_3", (0xb8,), 1), ("input_stereo_3", (0x1d0,), 0),
+             ("input_stereo_0", (0x1d0,), 1), ("input_stereo_0", (0x1c1, 0xc7), 0), ("input_stereo_0", (0x1d0, 0xb8), 0),
+             ("input_mono_0", (0x58,), 1), ("input_mono_0", (0xb8, 0x58), 1), ("input_stereo_9", (), -1))
+
+    def test_heard(self) -> None:
+        calls = "".join(f'{{ static const uint16_t id[] = {{ {", ".join(hex(i) for i in ids) or "0"} }}; '
+                        f'printf("%d ", sim_input_heard("{name}", id, {len(ids)})); }}\n' for name, ids, _ in self.CASES)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "t.c")
+            with open(source, "w", encoding="utf-8") as fh:
+                fh.write(f'#include <stdio.h>\n#include "sim_conn_proto.h"\nint main(void) {{\n{calls}return 0; }}\n')
+            subprocess.run(["cc", "-std=gnu99", "-Wall", "-I", os.path.join(ROOT, "common"), "-o", tmp + "/t", source], check=True)
+            out = subprocess.run([tmp + "/t"], check=True, capture_output=True, text=True).stdout
+        self.assertEqual([int(x) for x in out.split()], [want for _, _, want in self.CASES])
+
+
+class TestKnownProblems(unittest.TestCase):
+    ENTRY = {"app": "demo", "version": "1.0.0", "targets": ["evo"], "problem": "starves the unit", "why": "its own work"}
+
+    def row(self, **change) -> dict:
+        return {"package": "demo-1.0.0.nbt", "app": "demo", "installed": True, "started": True, "running": True,
+                "low": 0.4, "sound": 100, "unheard": 5, "source_back": True, **change}
+
+    def test_problems(self) -> None:
+        from nbtsim.known import problems
+
+        self.assertEqual(problems(self.row()), [])
+        self.assertEqual(problems(self.row(installed=False, started=False)), ["not installed"])
+        self.assertEqual(problems(self.row(low=None, running=False)), ["ended by itself", "starves the unit"])
+        self.assertEqual(problems(self.row(sound=0, unheard=9000, source_back=False)),
+                         ["not heard", "driver's source not back"])
+        self.assertEqual(problems(self.row(source_back=None)), [])
+
+    def test_only_that_version_unit_and_problem(self) -> None:
+        from nbtsim.known import split, version_of
+
+        starved = self.row(low=None)
+        self.assertEqual(split(starved, "evo", [self.ENTRY]), ([], ["starves the unit"], []))
+        self.assertEqual(split(starved, "nbt", [self.ENTRY])[0], ["starves the unit"])
+        self.assertEqual(split(self.row(low=None, package="demo-1.0.1.nbt"), "evo", [self.ENTRY])[0], ["starves the unit"])
+        self.assertEqual(split(self.row(low=None, running=False), "evo", [self.ENTRY]),
+                         (["ended by itself"], ["starves the unit"], []))
+        self.assertEqual(split(self.row(), "evo", [self.ENTRY]), ([], [], ["starves the unit"]))
+        self.assertEqual(version_of("doom-1.4.0-x86.nbt"), "1.4.0")
+
+    def test_the_list(self) -> None:
+        from nbtsim import known
+
+        self.assertTrue(known.load())
 
 
 class TestReleaseCheck(unittest.TestCase):

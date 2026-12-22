@@ -1,0 +1,9 @@
+[
+  {
+    "app": "mdeck-gauges",
+    "version": "0.8.16",
+    "targets": ["evo"],
+    "problem": "starves the unit",
+    "why": "the application's own work keeps a processor busy, on every manager release tried"
+  }
+]

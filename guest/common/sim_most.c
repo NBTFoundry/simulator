@@ -19,6 +19,14 @@
  * (iDrive's clock, coded "no automatic time", takes it from there), and trip computer
  * averages (My Vehicle's consumption and speed).
  *
+ * In NBT EVO it is also the car's ConnectionMaster (FBlock 03.00), which decides what is
+ * heard: a source is, while its audio connection is built (common/sim_conn_proto.h has the
+ * connections). Building an entertainment source removes the one before it, as in a car,
+ * and each change is reported in the table iDrive and the manager's shim read
+ * (HighSyncConnectionTableExt, C03). iDrive builds with the FBlock's own functions (053,
+ * 054); programs with the unit's `audioconn`, whose name this program takes: started as
+ * `audioconn` it takes that tool's arguments and gives its answers. sim-ioamp plays by it.
+ *
  * It speaks through the unit's own DSI library (NBT EVO's libsys_dsi_base.gpp.so.4, the
  * NBT's libsys_dsi_base.so.2, loaded at run time from /opt/sys/lib: the
  * simulator holds none of it), which registers the service at servicebroker and carries
@@ -42,9 +50,15 @@
  *   sim-most ctl push                    its press
  *   sim-most ctl tilt up|down|left|right
  *   sim-most ctl key menu|back|option [down|up]  its keys (down, up: held until up)
+ *   sim-most ctl conn build|remove <id>  an audio connection (hex): what a driver picking a
+ *                                        source does (c7 Bluetooth, 1 FM, be USB)
+ *   sim-most ctl conn list               the connections built now
  *   sim-most ctl quiet <0|1>             log every message, or not
+ *
+ *   audioconn -l | -b <id> | -r <id> | -b <src> <sink> [0|1] | -r <src> <sink>
  */
 #include <ctype.h>
+#include <fcntl.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
@@ -60,7 +74,11 @@
 #include <unistd.h>
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
+#include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/pathmgr.h>
+
+#include "sim_conn_proto.h"
 
 /* ---- the DSI library's C interface, as the unit's programs use it ---- */
 
@@ -225,6 +243,9 @@ static struct {
     uint16_t device_id;
     int      quiet;
     int      clock_by_hand;            /* E0.00 515 set by `ctl set`: no longer kept */
+    uint16_t conns[SIM_CONN_MAX];      /* the audio connections built, oldest first */
+    int      nconns;
+    SimConnections *shared;            /* the same, for sim-ioamp */
     unsigned routed, unrouted, lines;
 } S;
 
@@ -556,6 +577,91 @@ static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *d
     return added;
 }
 
+/*
+ * ---- the car's audio connections (ConnectionMaster, 03.00) ----
+ *
+ * The table (C03) as cars report it: two position bytes, then each connection's id and a
+ * zero byte. Only entertainment sources and the telephone's reference have been seen in it
+ * (car logs), so a source that interrupts or mixes is built but not listed.
+ */
+#ifndef __X86__
+static void conn_publish(dsi_server *s) {
+    struct car_value *v = NULL;
+    uint8_t row[32];
+    int i, n = 2;
+    row[0] = row[1] = 0;
+    for (i = 0; i < S.nconns; i++) {
+        const SimConnection *c = sim_connection(S.conns[i]);
+        if (c && (c->kind == SIM_CONN_INT || c->kind == SIM_CONN_MIX)) continue;
+        if (n + 3 > (int)sizeof row) break;
+        row[n++] = (uint8_t)(S.conns[i] >> 8); row[n++] = (uint8_t)S.conns[i]; row[n++] = 0;
+    }
+    if (S.shared) {
+        S.shared->seq++;
+        __sync_synchronize();
+        for (i = 0; i < S.nconns; i++) S.shared->id[i] = S.conns[i];
+        S.shared->count = (uint32_t)S.nconns;
+        __sync_synchronize();
+        S.shared->seq++;
+    }
+    for (i = 0; i < S.nvalues && !v; i++)
+        if (S.values[i].fblock == 0x03 && S.values[i].inst == 0x00 && S.values[i].fn == 0xc03) v = &S.values[i];
+    if (v && v->len == n && !memcmp(v->data, row, (size_t)n)) return;
+    if (car_store(0x03, 0x00, 0xc03, row, n, &v) >= 0 && s) car_report(s, v);
+}
+
+static int conn_drop(uint16_t id) {
+    int i;
+    for (i = 0; i < S.nconns && S.conns[i] != id; i++) {}
+    if (i == S.nconns) return 0;
+    memmove(&S.conns[i], &S.conns[i + 1], (size_t)(--S.nconns - i) * sizeof S.conns[0]);
+    return 1;
+}
+
+/* 1 done, 0 refused (no such connection of this car's to the speakers). */
+static int conn_change(dsi_server *s, uint16_t id, int build, const char *who) {
+    const SimConnection *c = sim_connection(id);
+    int i;
+    if (!c || c->kind == SIM_CONN_BASE) { logf_("connection 0x%x: %s by %s refused: unknown", id, build ? "build" : "remove", who); return 0; }
+    logf_("connection 0x%x %s: %s by %s", id, c->name, build ? "built" : "removed", who);
+    if (!build) {
+        conn_drop(id);
+    } else {
+        for (i = 0; c->kind == SIM_CONN_ENT && i < S.nconns; i++) {
+            const SimConnection *o = sim_connection(S.conns[i]);
+            if (o->kind != SIM_CONN_ENT || o->id == id) continue;
+            logf_("connection 0x%x %s: its place taken", o->id, o->name);
+            conn_drop(o->id);
+            i--;
+        }
+        for (i = 0; i < S.nconns && S.conns[i] != id; i++) {}
+        if (i == S.nconns && S.nconns < SIM_CONN_MAX) S.conns[S.nconns++] = id;
+    }
+    conn_publish(s);
+    return 1;
+}
+
+static void conn_init(void) {
+    int fd = shm_open(SIM_CONN_SHM, O_RDWR | O_CREAT, 0644);
+    if (fd != -1) {
+        void *p = ftruncate(fd, sizeof *S.shared) == -1 ? MAP_FAILED :
+                  mmap(NULL, sizeof *S.shared, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p != MAP_FAILED) {
+            S.shared = p;
+            S.shared->seq = 0;
+            S.shared->magic = SIM_CONN_MAGIC;
+        }
+    }
+    S.conns[S.nconns++] = 0x1c1;
+    conn_publish(NULL);
+    /* In front of the unit's own tool, which needs the real ConnectionMaster. */
+    if (pathmgr_symlink("/proc/boot/sim-most", "/fs/sda0/opt/mm/bin/audioconn") == -1 ||
+        pathmgr_symlink("/proc/boot/sim-most", "/opt/mm/bin/audioconn") == -1)
+        logf_("audioconn: pathmgr_symlink: %s", strerror(errno));
+}
+#endif
+
 /* Whether a command asks for this value. */
 static int car_wanted(const struct car_value *v, const struct most_msg *m) {
     int j;
@@ -591,6 +697,24 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
               set ? " (kept)" : sent ? "" : " (no value to give)");
     }
     S.routed++;
+#ifndef __X86__
+    /* BuildHighSyncConnection, RemoveHighSyncConnection: iDrive picking a source. */
+    if (m->fblock == 0x03 && (m->fn == 0x053 || m->fn == 0x054)) {
+        int at = m->op == 6 ? 2 : 0;       /* StartResultAck: the sender's handle first */
+        struct most_msg a;
+        if (m->len < at + 2) return 1;
+        i = conn_change(s, (uint16_t)(m->data[at] << 8 | m->data[at + 1]), m->fn == 0x053, from ? from->name : "ring");
+        if (m->op != 2 && m->op != 6) return 1;
+        memset(&a, 0, sizeof a);
+        a.src = CAR_NODE; a.dst = S.device_id; a.fblock = m->fblock; a.inst = m->inst; a.fn = m->fn;
+        a.op = i ? (at ? 0xd : 0xc) : (at ? 0x9 : 0xf);
+        a.len = at + (i ? 2 : 1);
+        a.data = i ? m->data : (uint8_t[3]){ m->data[0], m->data[at ? 1 : 0], 0x07 };
+        if (!i && !at) a.data[0] = 0x07;   /* parameter out of range */
+        route(s, NULL, &a);
+        return 1;
+    }
+#endif
     if (set) {
         struct car_value *v = NULL;
         int known = 0;
@@ -993,6 +1117,38 @@ static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
 }
 #endif
 
+/* `conn ...`, and `audioconn` through it; the answers are that tool's words (car logs). */
+static void conn_command(dsi_server *s, struct ctl_req *r, char *arg) {
+#ifdef __X86__
+    (void)s; (void)arg;
+    out_add(r, "sim-most: the NBT has no audio connections\n");
+#else
+    char verb[16] = "", who[32] = "ctl";
+    unsigned a = 0, b = 0;
+    int i, n = sscanf(arg, "%15s %x %x", verb, &a, &b), build = !strcmp(verb, "build") || !strcmp(verb, "focus");
+    if (!strncmp(r->cmd, "audioconn", 9)) snprintf(who, sizeof who, "audioconn");
+    if (!strcmp(verb, "list")) {
+        for (i = 0; i < S.nconns; i++) {
+            const SimConnection *c = sim_connection(S.conns[i]);
+            out_add(r, "0x%x %s\n", S.conns[i], c ? c->name : "?");
+        }
+    } else if (n >= 3 && (!strcmp(verb, "focus") || !strcmp(verb, "unfocus"))) {
+        for (i = 0; i < SIM_CONN_KNOWN && (b != 1 || kSimConnections[i].src != a); i++) {}
+        if (i < SIM_CONN_KNOWN && conn_change(s, kSimConnections[i].id, build, who))
+            out_add(r, "%s(0x%x,0x%x) CMCommand successfully executed\n", build ? "requestFocus" : "releaseFocus", a, b);
+        else
+            out_add(r, "sim-most: no connection from source 0x%x to sink 0x%x\n", a, b);
+    } else if (n >= 2 && (!strcmp(verb, "build") || !strcmp(verb, "remove"))) {
+        if (conn_change(s, (uint16_t)a, build, who))
+            out_add(r, "%sHighSyncConnection(0x%x) CMCommand successfully executed\n", build ? "Build" : "Remove", a);
+        else
+            out_add(r, "sim-most: no connection 0x%x\n", a);
+    } else {
+        out_add(r, "sim-most: conn build|remove <id> | list\n");
+    }
+#endif
+}
+
 static void most_internal_event(dsi_server *s, int a, int b) {
     struct ctl_req *r = (struct ctl_req *)(intptr_t)a;
     unsigned long v[6 + 64];
@@ -1006,6 +1162,11 @@ static void most_internal_event(dsi_server *s, int a, int b) {
     for (p = r->cmd; *p && !isspace((unsigned char)*p); p++) {}
     if (*p) *p++ = 0;
     while (isspace((unsigned char)*p)) p++;
+    if (!strcmp(r->cmd, "conn") || !strcmp(r->cmd, "audioconn")) {
+        conn_command(s, r, p);
+        sem_post(&r->done);
+        return;
+    }
     n = controller_command(s, r->cmd, p);
     if (n) {
         out_add(r, n > 0 ? "ok\n" : "sim-most: wrong argument: %s\n", p);
@@ -1127,6 +1288,29 @@ static int ctl_client(int argc, char **argv) {
     return strncmp(out, "sim-most:", 9) ? 0 : 1;
 }
 
+#ifndef __X86__
+/* The unit's `audioconn`, as its usage says (every number is hex). */
+static int audioconn_main(int argc, char **argv) {
+    const char *op = argc > 1 ? argv[1] : "";
+    char *cmd[4] = { "audioconn", NULL, NULL, NULL };
+    int i;
+    if (!strcmp(op, "-l")) {
+        for (i = 0; i < SIM_CONN_KNOWN; i++)
+            printf("ConnId=0x%x:  [0x%x] %s - [0x1] eSNK_SPEAKERS\n", kSimConnections[i].id, kSimConnections[i].src,
+                   kSimConnections[i].name);
+        return 0;
+    }
+    if (argc < 3 || (strcmp(op, "-b") && strcmp(op, "-r"))) {
+        fprintf(stderr, "use audioconn [-l]  [-b|-r <connId>]  [-b|-r <src> <snk> [0|1]]\n");
+        return 1;
+    }
+    cmd[1] = argc > 3 ? (op[1] == 'b' ? "focus" : "unfocus") : (op[1] == 'b' ? "build" : "remove");
+    cmd[2] = argv[2];
+    cmd[3] = argc > 3 ? argv[3] : NULL;
+    return ctl_client(argc > 3 ? 4 : 3, cmd);
+}
+#endif
+
 /* ---- start ---- */
 
 static void on_term(int sig) {
@@ -1163,6 +1347,12 @@ int main(int argc, char **argv) {
     pthread_t tid;
     int c, rc;
 
+#ifndef __X86__
+    {
+        const char *name = strrchr(argv[0], '/');
+        if (!strcmp(name ? name + 1 : argv[0], "audioconn")) return audioconn_main(argc, argv);
+    }
+#endif
     if (argc >= 2 && !strcmp(argv[1], "ctl")) return ctl_client(argc - 2, argv + 2);
 
     S.device_id = 0x0100;
@@ -1221,6 +1411,9 @@ int main(int argc, char **argv) {
         car_store(0xe0, 0x00, 0x515, now, car_time(now), NULL);
         car_store(0xe0, 0x00, 0x509, kAverage, sizeof kAverage, NULL);
     }
+#ifndef __X86__
+    conn_init();
+#endif
 
     D.Init();
     D.ServerInit(&S.dsi, "DSYSMOSTServer", MOST_ROLE, 4, MOST_MINOR);
