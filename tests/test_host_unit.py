@@ -316,5 +316,52 @@ class TestApp(unittest.TestCase):
                                                         "nbtfoundry-simulator.svg")))
 
 
+class FakePhone:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self.body, self.status = body, status
+
+    def request(self, method: str, path: str, body: bytes = b"", timeout: float = 30.0) -> tuple[int, bytes]:
+        return self.status, self.body
+
+
+class TestPhonePorts(unittest.TestCase):
+    def test_fresh_port_each_time(self) -> None:
+        import socket
+        from types import SimpleNamespace
+        from nbtsim.phone import FIRST_PORT, PORTS, SimPhone
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            phone = SimPhone.__new__(SimPhone)
+            phone.sup = SimpleNamespace(  # type: ignore[assignment]
+                target=SimpleNamespace(default_ssh_host="127.0.0.1"), phone_port=server.getsockname()[1])
+            phone._port = PORTS - 2  # over the end of the range and on from its start
+            seen = []
+            for _ in range(4):
+                conn = phone._connect(5.0)
+                seen.append(conn.sock.getsockname()[1])
+                conn.close()
+            self.assertEqual(len(set(seen)), 4)
+            self.assertTrue(all(FIRST_PORT <= port < FIRST_PORT + PORTS for port in seen))
+
+
+class TestReleaseCheck(unittest.TestCase):
+    def test_parser(self) -> None:
+        args = build_parser().parse_args(["release-check", "--version", "0.51.1", "--targets", "nbt", "--no-apps"])
+        self.assertEqual((args.subcmd, args.version, args.targets, args.no_apps), ("release-check", "0.51.1", "nbt", True))
+        self.assertTrue(args.manager.endswith(os.sep + "manager"))
+
+    def test_self_test_report(self) -> None:
+        from nbtsim import selftest
+        phone = FakePhone(b"SELFTEST1\t1766400000\t0.51.1\nmanager.release\tp\tverified 0.51.1\n"
+                          b"native.diag\ts\tno gateway\nmodule.screen\tf\t0 fps\nunit.firmware\ts\tunknown\n")
+        stamp, version, rows = selftest.last_report(phone)  # type: ignore[arg-type]
+        self.assertEqual((stamp, version, len(rows)), (1766400000, "0.51.1", 4))
+        self.assertEqual(rows[2], ("module.screen", "f", "0 fps"))
+        problems = selftest.judge(rows)
+        self.assertEqual(problems, ["module.screen FAIL: 0 fps", "unit.firmware skip: unknown"])
+        self.assertIn("no engine computer", selftest.markdown(rows, version))
+        self.assertEqual(selftest.last_report(FakePhone(b"SELFTEST1\tnone\n"))[0], 0)  # type: ignore[arg-type]
+        self.assertEqual(selftest.judge([]), ["manager.release missing from the report"])
+
+
 if __name__ == "__main__":
     unittest.main()

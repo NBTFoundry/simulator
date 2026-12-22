@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import struct
+import urllib.request
 from typing import Optional
 
 from .qemu import SimSupervisor
@@ -67,6 +68,33 @@ def newest_release(x86: bool = False) -> Optional[str]:
 
     found = [p for p in glob.glob(os.path.join(RELEASES, "nbt-manager-*.nbtr")) if version(p)]
     return max(found, key=version) if found else None
+
+
+DOWNLOADS = "https://github.com/NBTFoundry/manager/releases/download"
+
+
+def fetch_release(version: str, x86: bool = False) -> str:
+    """A published release (vX.Y.Z on NBTFoundry/manager) in the cache, checked against the
+    release's SHA256SUMS; its path."""
+    version = version.lstrip("v")
+    name = f"nbt-manager-{version}{'-x86' if x86 else ''}.nbtr"
+    path = os.path.join(RELEASES, name)
+    with urllib.request.urlopen(f"{DOWNLOADS}/v{version}/SHA256SUMS", timeout=60) as response:
+        sums = response.read().decode("utf-8", "replace")
+    wanted = next((line.split()[0] for line in sums.splitlines() if line.split()[-1:] == [name]), "")
+    if not wanted:
+        raise RuntimeError(f"v{version} has no {name}")
+    if os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == wanted:
+        return path
+    with urllib.request.urlopen(f"{DOWNLOADS}/v{version}/{name}", timeout=300) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != wanted:
+        raise RuntimeError(f"{name}: SHA-256 differs from the release's SHA256SUMS")
+    os.makedirs(RELEASES, exist_ok=True)
+    with open(path + ".part", "wb") as out:
+        out.write(data)
+    os.replace(path + ".part", path)
+    return path
 
 
 def bootstrap_manager(

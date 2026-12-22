@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: MPL-2.0
+"""`nbt-sim release-check`: everything the simulator checks before an NBT Manager release, on
+both units, the units side by side (their ports and caches differ), with one report.
+
+The releases: a build of a manager checkout's HEAD (default ../manager, as
+tools/manager_gate.py builds it), a published version (--version), or files
+(--evo-release, --nbt-release). Then for each unit:
+
+  gate        NBT EVO: tests/verify_manager.py (installed, opened from iDrive's menu with the
+              controller, closed); NBT: tests/verify_nbt.py (under the QEMU lock)
+  self test   the manager's self test, started from the phone (tools/app_sweep.py --self-test)
+  apps        every catalog application installed, opened and left (the same sweep; --no-apps
+              leaves them out, --only picks some)
+
+Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
+when every step passed. NBT EVO needs the full image (~/.cache/nbt-sim-full, README)."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from .manager import fetch_release, release_info
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FULL_CACHE = os.path.expanduser("~/.cache/nbt-sim-full")
+NBT_CACHE = os.path.expanduser("~/.cache/nbt-sim")
+LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
+
+
+def _manager_gate():
+    spec = importlib.util.spec_from_file_location("manager_gate", os.path.join(ROOT, "tools", "manager_gate.py"))
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def releases(args: argparse.Namespace, targets: list[str]) -> dict[str, str]:
+    """The release to check on each unit."""
+    given = {"evo": args.evo_release, "nbt": args.nbt_release}
+    found: dict[str, str] = {}
+    for target in targets:
+        if given[target]:
+            found[target] = os.path.abspath(given[target])
+        elif args.version:
+            print(f"release-check: fetching {args.version} for {target}", flush=True)
+            found[target] = fetch_release(args.version, x86=target == "nbt")
+        else:
+            found[target] = _manager_gate().build(os.path.abspath(args.manager), target == "nbt")
+    return found
+
+
+def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
+    """One step, its output in <out>/<name>.log: (name, passed, minutes, log)."""
+    log = os.path.join(out, f"{name}.log")
+    print(f"release-check: {name} (log {log})", flush=True)
+    start = time.monotonic()
+    with open(log, "w", encoding="utf-8") as fh:
+        rc = subprocess.run(command, env=env, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
+    minutes = (time.monotonic() - start) / 60.0
+    print(f"release-check: {name} {'passed' if rc == 0 else 'FAILED'} ({minutes:.1f} min)", flush=True)
+    return name, rc == 0, minutes, log
+
+
+def last_line(log: str, *marks: str) -> str:
+    """The step's own summary from its log: the last line with one of the marks."""
+    found = ""
+    for line in open(log, encoding="utf-8", errors="replace"):
+        if any(mark in line for mark in marks):
+            found = line.strip()
+    return found[:200]
+
+
+def run(args: argparse.Namespace) -> int:
+    targets = [t for t in args.targets.split(",") if t]
+    for target in targets:
+        if target not in ("evo", "nbt"):
+            raise SystemExit(f"release-check: unknown target {target}")
+    full = os.path.abspath(os.path.expanduser(args.evo_cache))
+    if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
+        raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
+    out = os.path.abspath(args.out or os.path.join(NBT_CACHE, "release-check", time.strftime("%Y%m%d-%H%M%S")))
+    os.makedirs(out, exist_ok=True)
+    found = releases(args, targets)
+    versions = {release_info(path)[1].get("version", "?") for path in found.values()}
+    if not (args.version or args.evo_release or args.nbt_release) and len(versions) > 1:
+        raise SystemExit(f"release-check: the checkout moved between the builds ({', '.join(sorted(versions))}): "
+                         "run it again")
+    py = sys.executable
+
+    def check_unit(target: str) -> list[tuple[str, bool, float, str]]:
+        release = found[target]
+        env = dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-gate"))
+        if target == "evo":
+            env.update(NBT_SIM_EVO_RELEASE=release, NBT_SIM_CACHE=full)
+            gate = [py, "tests/verify_manager.py"]
+        else:
+            env.update(NBT_SIM_X86_RELEASE=release, NBT_SIM_CACHE=NBT_CACHE)
+            if found.get("evo"):
+                env["NBT_SIM_EVO_RELEASE"] = found["evo"]  # for the check that NBT refuses it
+            os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+            gate = ["flock", LOCK, py, "tests/verify_nbt.py"]
+        results = [step(f"{target}-gate", gate, env, out)]
+        sweep = [py, "tools/app_sweep.py", "--target", target, "--release", release, "--self-test",
+                 "--out", os.path.join(out, f"{target}-sweep"), "--seconds", str(args.seconds)]
+        if target == "evo":
+            sweep += ["--cache-root", full]
+        if args.no_apps:
+            sweep.append("--no-apps")
+        elif args.only:
+            sweep += ["--only", args.only]
+        return results + [step(f"{target}-sweep", sweep, dict(os.environ), out)]
+
+    with ThreadPoolExecutor(len(targets)) as pool:
+        results = [row for rows in pool.map(check_unit, targets) for row in rows]
+
+    lines = ["# Release check", ""]
+    for target in targets:
+        fields = release_info(found[target])[1]
+        lines.append(f"- {'NBT EVO' if target == 'evo' else 'NBT'}: NBT Manager {fields.get('version', '?')} "
+                     f"(`{found[target]}`)")
+    lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
+    for name, passed, minutes, log in results:
+        summary = last_line(log, "ALL ", "self test:", "FAIL", "Error", "SystemExit")
+        lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
+    ok = all(passed for _, passed, _, _ in results)
+    lines += ["", "PASSED" if ok else "FAILED", ""]
+    text = "\n".join(lines)
+    with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print("\n" + text + f"\nrelease-check: {out}", flush=True)
+    return 0 if ok else 1
+
+
+def add_parser(sub: argparse._SubParsersAction) -> None:
+    p = sub.add_parser("release-check", help="Every gate before an NBT Manager release, both units",
+                       description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--manager", default=os.path.join(os.path.dirname(ROOT), "manager"),
+                   help="the manager checkout to build (default ../manager; needs QNX_ENV, QNX_SCREEN_LIBDIR, "
+                        "RHMI_LIBDIR, and _X86 ones for NBT)")
+    p.add_argument("--version", help="a published release instead (X.Y.Z)")
+    p.add_argument("--evo-release", help="NBT EVO's release file instead")
+    p.add_argument("--nbt-release", help="NBT's release file (-x86) instead")
+    p.add_argument("--targets", default="evo,nbt", help="evo,nbt (default both)")
+    p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
+    p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")
+    p.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
+    p.add_argument("--evo-cache", default=FULL_CACHE, help=f"NBT EVO's full image (default {FULL_CACHE})")
+    p.add_argument("--out", help="report folder (default ~/.cache/nbt-sim/release-check/<time>)")
+    p.set_defaults(func=run)

@@ -10,7 +10,11 @@ manager's forced escape stops it). A report (report.md) and the screenshots go t
 NBT EVO needs the full image (iDrive, where the manager takes the controller): the manager is
 opened from its entry in Media/Radio.
 
-  tools/app_sweep.py [--target nbt] [--only doom,gauges] [--seconds 15] [packages...]
+  tools/app_sweep.py [--target nbt] [--only doom,gauges] [--seconds 15] [--self-test] [packages...]
+
+--self-test first runs the manager's self test on the clean unit (host/nbtsim/selftest.py:
+started from the phone, answered with the controller), its report in selftest.md; --no-apps
+runs it alone.
 
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
@@ -22,7 +26,7 @@ an application that keeps the CPU starves it ("starved" in the report). The swee
 runs above the applications for that.
 
 Exit status 0 when every application installed, started, still ran at the end and starved
-nothing.
+nothing, and the self test (when run) passed all but what the simulator cannot give.
 """
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
+from nbtsim import selftest  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
@@ -97,6 +102,7 @@ def gui_live(sup: SimSupervisor) -> bool:
 
 CONTEXT = re.compile(r"StateID=(\d+), FocusIndex=(\d+), ListIndex=(\d+)")
 DEBUG_LOG = "/var/opt/nbt-manager/manager/debug.log"
+SCREEN = re.compile(r"gui\[\d+\] screen \S+ -> ([^\s:]+)")  # its lines on what it shows
 
 
 def context(sup: SimSupervisor) -> Optional[tuple[int, ...]]:
@@ -250,7 +256,8 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
     menu = sup.gpu.screenshot(os.path.join(out, "menu.png"))
     menu_bytes = open(menu["path"], "rb").read()
     before = phone.apps()
-    result = install_package(phone, package, log=lambda text: print(f"  {text}", flush=True))
+    result = install_package(phone, package, log=lambda text: print(f"  {text}", flush=True),
+                             shown=lambda: shown_screen(sup) == "review")
     row["installed"] = result[1:2] == ["installed"]
     added = sorted(set(phone.apps()) - set(before))
     if not row["installed"] or len(added) != 1:
@@ -286,6 +293,57 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
             row["note"] = "ended by the sweep afterwards" if ended else "could not be ended"
 
 
+def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tuple[list[str], str]:
+    """The manager's self test on the clean unit: (what did not pass as it should, a summary);
+    its report in selftest.md and selftest.txt."""
+    print("\n== the manager's self test", flush=True)
+    try:
+        show_manager(sup, entry)
+        loud = loud_frames(sup)
+        rows = selftest.run(phone, log=lambda text: print(f"  {text}", flush=True))
+    except Exception as exc:
+        problems = [f"{type(exc).__name__}: {exc}"[:200]]
+        try:
+            sup.gpu.screenshot(os.path.join(out, "selftest-failed.png"))
+        except Exception:
+            pass
+        return problems, f"self test: **did not run**: {problems[0]}"
+    sup.gpu.screenshot(os.path.join(out, "selftest.png"))
+    sound = loud_frames(sup) - loud
+    version = selftest.last_report(phone)[1]
+    _, text = phone.request("GET", "/v1/selftest")
+    with open(os.path.join(out, "selftest.txt"), "wb") as fh:
+        fh.write(text)
+    problems = selftest.judge(rows, sup.target.id)
+    if sound <= 0 and selftest.ran(rows):  # the module's rising tone
+        problems.append("no sound from the tone (loud frames)")
+    summary = (f"self test: {sum(r[1] == 'p' for r in rows)} passed, {sum(r[1] == 'f' for r in rows)} failed, "
+               f"{sum(r[1] == 's' for r in rows)} skipped; tone {sound} loud frames; "
+               + ("as expected in the simulator" if not problems else "**not as expected**: " + "; ".join(problems)))
+    with open(os.path.join(out, "selftest.md"), "w", encoding="utf-8") as fh:
+        fh.write(selftest.markdown(rows, version, sup.target.id) + "\n" + summary + "\n")
+    print(f"  {summary}", flush=True)
+    return problems, summary
+
+
+def shown_screen(sup: SimSupervisor) -> str:
+    """The manager's screen, as its log says ("" before the first change)."""
+    found = SCREEN.findall(ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
+    return found[-1] if found else ""
+
+
+def back_to_apps(sup: SimSupervisor) -> bool:
+    """The manager's Apps list on the screen again after the self test's results, where an uploaded
+    package's review does not show: BACK until its log says so (one more would close it)."""
+    for _ in range(5):
+        here = shown_screen(sup) or "apps"
+        if here == "apps":
+            return True
+        ctl(sup, "key back")
+        wait_for(lambda: shown_screen(sup) != here, 5.0, 0.5)
+    return shown_screen(sup) == "apps"
+
+
 def report(rows: list[dict], manager: str, target: str, out: str) -> str:
     yes = lambda v: "yes" if v else "**no**"  # noqa: E731
     lines = [f"# Application sweep: {target}, NBT Manager {manager}", "",
@@ -313,17 +371,20 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
     parser.add_argument("--out", default=os.path.expanduser("~/.cache/nbt-sim/sweep"))
     parser.add_argument("--cache-root", default=None)
+    parser.add_argument("--self-test", action="store_true", help="run the manager's self test first")
+    parser.add_argument("--no-apps", action="store_true", help="no applications (with --self-test)")
     args = parser.parse_args()
 
     target = get_target(args.target)
     if not target.phone_ip:
         raise SystemExit(f"app_sweep: target {args.target} has no phone Wi-Fi in the simulator yet")
     wanted = [w for w in args.only.split(",") if w]
-    packages = [os.path.abspath(p) for p in args.packages] or catalog_packages(args.catalog, PLATFORMS[args.target], wanted)
+    packages = [] if args.no_apps else [os.path.abspath(p) for p in args.packages] or \
+        catalog_packages(args.catalog, PLATFORMS[args.target], wanted)
     if wanted:
         packages = [p for p in packages if any(os.path.basename(p).startswith(w + "-") for w in wanted)]
     release = os.path.abspath(args.release) if args.release else newest_release(x86=args.target == "nbt")
-    if not packages or not release:
+    if (not packages and not args.self_test) or not release:
         raise SystemExit("app_sweep: nothing to sweep (no packages) or no manager release")
     out = os.path.join(args.out, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
@@ -339,6 +400,7 @@ def main() -> int:
     kwargs = {"cache_root": args.cache_root} if args.cache_root else {}
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
+    tested: tuple[list[str], str] = (["not run"], "self test: not run")
     sup.start()
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -367,6 +429,10 @@ def main() -> int:
         phone = SimPhone(sup)
         try:
             phone.trust()
+            if args.self_test:
+                tested = self_test(sup, phone, out, entry)
+                if packages and not back_to_apps(sup):
+                    print("app_sweep: the manager did not come back to its Apps list", flush=True)
             for package in packages:
                 print(f"\n== {os.path.basename(package)}", flush=True)
                 row = new_row(package)
@@ -404,6 +470,11 @@ def main() -> int:
     print("\n" + report(rows, manager, args.target, out), flush=True)
     print(f"app_sweep: {out}", flush=True)
     ok = all(r["installed"] and r["started"] and r["running"] and r["low"] is not None for r in rows)
+    if args.self_test:
+        with open(os.path.join(out, "report.md"), "a", encoding="utf-8") as fh:
+            fh.write(f"\n{tested[1]} (selftest.md)\n")
+        print(tested[1], flush=True)
+        ok = ok and not tested[0]
     return 0 if ok else 1
 
 

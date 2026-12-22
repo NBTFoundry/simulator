@@ -210,6 +210,9 @@ and keeps the 1.1 GB disk.
   ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
   shows the cluster's) and the trip computer's averages (`509`: 7.4 l/100 km, 48.5 km/h on the
   My Vehicle tile and in the On-board computer). A time set by hand (`ctl set e0 00 515 ...`) stays.
+  The car stands still (Vehicle `05.00` CarSpeed `221` = `00 00`, 1/64 km/h) at 20 °C outside
+  (Climate `71.00` TemperatureExterior `256` = `78`, half degrees from -40): iDrive's car data
+  `driving.speedActual` and `sensors.temperatureExterior`, which applications and the self test read.
 - **Sound** (`guest/evo/sim_ioamp.c`, `sim-ioamp`): the audio router's stand-in serves
   `/dev/io-amp/<input>` to the unit's own A2I client library, unmodified: the unit's
   `dev-libasound` (started at boot as in the car, `-x input_stereo_3`), so every libasound
@@ -228,17 +231,19 @@ and keeps the 1.1 GB disk.
   (`<hash>.glsl` in `$NBT_SIM_SHADER_DIR`, default `/tmp/shaders`, then `/proc/boot/hmi/shaders`),
   else a shader made from the interface alone (position through the matrices it names, its
   first texture, what it calls colour and opacity; a shape with neither picture nor colour
-  known is not drawn). The machine code is never read. `guest/evo/hmi/shaders/` holds the
+  known is not drawn; the 3D cars are lit from their normals and named lights, lists fade at
+  their ends). The machine code is never read. `guest/evo/hmi/shaders/` holds the
   replacements the image ships (the whole folder): text (the glyph picture's value is the
   coverage); the cursor's vertex stages, whose 64 x 60 mesh `size_x`/`size_z` stretch over the
   item; the cursor, background, tile and list materials, whose pictures pack masks in their
-  channels (one channel is the shape, the colour comes from the `CO*` uniform).
+  channels (one channel is the shape, the colour comes from the `CO*` uniform); popups,
+  scroll bars, and the car's shadow, badge and lamps.
   `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
   `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
   the binaries of a dump by hash and prints their interfaces.
 - **Draw log** (`guest/common/gles_stats.c`, in `libGLESv2.so.1`): with `NBT_SIM_GL_STATS=1`
   a program writes `/tmp/sim-gl.<pid>.log` as it presents frames (once a second at most): per
-  GL program its draw calls and vertices, the blend state, the texture of unit 0 with format
+  GL program its draw calls and vertices, the blend state, the textures of units 0-3 with format
   and size, the last values of its uniforms and the extents of its float attributes taken
   from buffers (`a_Position: x 0..64 ...`, the size of a mesh). For "is it drawn at all, in which colour".
   Its first lines count the round trips to the host (time, command bytes) and the calls that
@@ -357,12 +362,38 @@ python3 tools/app_sweep.py                       # NBT, 9 apps in 4.5 min
 python3 tools/app_sweep.py --target evo --cache-root ~/.cache/nbt-sim-full   # iDrive, ~20 min
 python3 tools/app_sweep.py --only doom,gauges --release nbt-manager-0.51.0-x86.nbtr
 python3 tools/app_sweep.py my-app-1.0.0-x86.nbt
+python3 tools/app_sweep.py --self-test --no-apps  # the manager's self test alone
 ```
+
+`--self-test` first runs the manager's self test (Settings > Self test) on the clean unit, as a
+driver with the phone app's Self test panel open does: the phone starts it and answers each test
+application's page, the controller presses Continue, turns and pushes for the module and answers
+Yes to both questions. The kept report (`GET /v1/selftest`) goes to `selftest.txt` and
+`selftest.md`; every check must pass except what the simulator cannot give (no engine computer
+or other units for diagnostics, no touch screen, emulation's gaps in the sound: `SIMULATOR` in
+`host/nbtsim/selftest.py`; on the NBT, whose release has no test applications, also what
+nothing ran leaves out), and the tone must be heard when they ran.
+
+## Before a manager release
+
+```sh
+./bin/nbt-sim release-check                    # a build of ../manager's HEAD, both units
+./bin/nbt-sim release-check --version 0.51.1   # a published release
+./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
+```
+
+For NBT EVO and NBT, side by side: the manager gate (`tests/verify_manager.py`,
+`tests/verify_nbt.py`), then the sweep with the self test on a clean unit. Building needs
+`QNX_ENV`, `QNX_SCREEN_LIBDIR`, `RHMI_LIBDIR` (and `QNX_SCREEN_LIBDIR_X86`,
+`RHMI_LIBDIR_X86` for NBT), as `tools/manager_gate.py`. NBT EVO needs the full image
+(`--evo-cache`, default `~/.cache/nbt-sim-full`). One report,
+the steps' logs and pictures in `~/.cache/nbt-sim/release-check/<time>/`; exit 0 when every
+step passed.
 
 ## Tests
 
 ```sh
-# Pure host unit tests (18, including GpuDaemon IPC, window input, the sound ring, the phone card and CLI flags)
+# Pure host unit tests (21, including GpuDaemon IPC, window input, the sound ring, the phone card and CLI flags)
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 # Live QEMU Phase 1 verification gates (9/9, 28 s)

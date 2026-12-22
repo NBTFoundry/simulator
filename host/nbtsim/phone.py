@@ -8,9 +8,11 @@ manager keeps one after a pairing. What a phone asks for is still confirmed on t
 (install_package drives the review with the controller, through `sim-most ctl`)."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import os
+import random
 import subprocess
 import tempfile
 import time
@@ -21,6 +23,8 @@ from .qemu import SimSupervisor
 
 MANAGER_ROOT = "/var/opt/nbt-manager"
 DOMAIN = "NBT-REQ-1"
+# The phone's own ports, taken in turn: 20000 and up, below those the host gives out itself.
+FIRST_PORT, PORTS = 20000, 12000
 
 
 def _openssl(*args: str, data: Optional[bytes] = None) -> bytes:
@@ -42,6 +46,8 @@ class SimPhone:
         self.public = _openssl("pkey", "-in", self.key, "-pubout", "-outform", "DER")[-65:]
         self.id = hashlib.sha256(self.public).hexdigest()
         self._nonce: Optional[str] = None
+        self._port = random.randrange(PORTS)
+        self.refused = 0  # requests sent again with a new nonce (403)
 
     def close(self) -> None:
         self._dir.cleanup()
@@ -59,9 +65,26 @@ class SimPhone:
         if rc:
             raise RuntimeError(f"phone record not written: {(out + err).strip()}")
 
+    def _connect(self, timeout: float) -> http.client.HTTPConnection:
+        """A connection from a port this phone has not used lately. QEMU shows the unit the
+        host's source port, and the unit can leave one unanswered for about two minutes after
+        its last connection closed; the host's own choice came back within that time now and then."""
+        for _ in range(100):
+            self._port = (self._port + 1) % PORTS
+            conn = http.client.HTTPConnection(self.sup.target.default_ssh_host, self.sup.phone_port, timeout=timeout,
+                                              source_address=("", FIRST_PORT + self._port))
+            try:
+                conn.connect()
+                return conn
+            except OSError as exc:
+                conn.close()
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+        raise RuntimeError("no free port for the simulated phone")
+
     def _http(self, method: str, path: str, body: bytes = b"", headers: Optional[dict] = None,
               timeout: float = 30.0) -> tuple[int, bytes, dict]:
-        conn = http.client.HTTPConnection(self.sup.target.default_ssh_host, self.sup.phone_port, timeout=timeout)
+        conn = self._connect(timeout)
         try:
             conn.putrequest(method, path, skip_host=True)
             conn.putheader("Host", self.host)
@@ -83,6 +106,7 @@ class SimPhone:
         longer knows (it started again since): sent again with a new one."""
         status, data = self._request(method, path, body, timeout)
         if status == 403:
+            self.refused += 1
             self._nonce = None
             status, data = self._request(method, path, body, timeout)
         return status, data
@@ -141,10 +165,11 @@ def wait_for(probe: Callable[[], bool], timeout: float, step: float = 0.5) -> bo
 
 
 def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: Callable[[str], None] = print,
-                    confirm: bool = True) -> list[str]:
+                    confirm: bool = True, shown: Optional[Callable[[], bool]] = None) -> list[str]:
     """Upload an application package (.nbt) from the phone and confirm it on the car:
     Install on the review (Cancel has the focus: one turn up, a press; confirm=False leaves
-    that to a person). The manager must be on the screen. The last status:
+    that to a person; shown: whether the review is on the screen, waited for first). The
+    manager must be on the screen. The last status:
     ["STATUS", "installed", ...] when it worked."""
     body = open(package, "rb").read()
     status, data = phone.request("POST", "/v1/upload", body, timeout=timeout)
@@ -170,6 +195,8 @@ def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: 
     if confirm:
         # A press on a review drawn before the package was verified only redraws it (focus back
         # on Cancel): pressed again then, as a driver would.
+        if shown:
+            wait_for(shown, 15.0, 0.3)
         for _ in range(3):
             time.sleep(1.0)  # the review on the screen
             ctl(phone.sup, "turn -1")

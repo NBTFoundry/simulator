@@ -21,6 +21,7 @@ from .init_cmd import (
 )
 from .qemu import SimSupervisor, _run_dir
 from .qmp import QmpClient
+from .release_check import add_parser as add_release_check_parser
 from .ssh_util import interactive_ssh, wait_for_ssh
 from .targets import get_target
 
@@ -273,6 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     psc.add_argument("output", help="Destination PNG or BMP file path")
     psc.set_defaults(func=cmd_screenshot)
     add_app_parsers(sub, common)
+    add_release_check_parser(sub)
     return p
 
 
