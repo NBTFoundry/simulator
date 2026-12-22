@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Live gates for the original NBT target (`--target nbt`, qnx6.5-x86).
+"""Live gates for NBT target (`--target nbt`, qnx6.5-x86).
 
 A published x86 NBT Manager release installed as the installer installs it, its
 display probe and its menu on the simulator's WAL compositor, the controller through
@@ -426,7 +426,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
               f"SSH live after the snapshot reset ({reset_ms:.1f} ms)")
         check(ssh_rc(sup, f"test ! -e /var/opt/nbt-manager && test ! -e {PLUGIN_DIR}")[0] == 0, "stock again: no manager, no plugin")
-        print("\nALL ORIGINAL NBT GATES PASSED", flush=True)
+        print("\nALL NBT GATES PASSED", flush=True)
     finally:
         sup.stop()
 

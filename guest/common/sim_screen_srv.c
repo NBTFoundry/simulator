@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Clean-room QNX 6.5 display & GPU mailbox server (`sim-screen`) on /dev/sim-screen.
- * Shared across ARMv7 NBT EVO and future x86 Original NBT targets.
+ * Shared across ARMv7 NBT EVO and future x86 NBT targets.
  *
  * - Owns PCI 1af4:1110 BAR2 mapping (32 MiB ivshmem-plain) and serializes
  *   all guest processes via a single mutex.
@@ -10,7 +10,7 @@
  * - Shadows /opt/sys/bin/LayerManagerControl -> /proc/boot/sim-lmc via
  *   pathmgr_symlink unless NBT_REAL_LAYERMGR=1.
  * - Degrades gracefully without hanging when host_ready != SIM_GPU_HOST_MAGIC.
- * - NBT_SIM_COMPOSITOR=wal (the original NBT): no LayerManager. Windows are
+ * - NBT_SIM_COMPOSITOR=wal (NBT): no LayerManager. Windows are
  *   WAL windows (id, z, visible; a lower z in front, invisible until shown),
  *   the firmware's own are in the table, /dev/WAL exists, changes are written
  *   to the system log as WalServer's notices, and /opt/sys/bin/WalControl is
@@ -782,7 +782,7 @@ static int init_backing_memory(void)
     g_hdr->version = SIM_GPU_VERSION;
     g_hdr->host_ready = saved_ready;
     /* The host compositor's panel when it is there (it wrote it before the guest
-     * started), else NBT_SIM_PANEL=WxH, else NBT Evo's. */
+     * started), else NBT_SIM_PANEL=WxH, else NBT EVO's. */
     uint32_t host_w = g_hdr->panel_w, host_h = g_hdr->panel_h;
     const char *panel = getenv("NBT_SIM_PANEL");
     unsigned env_w = 0, env_h = 0;

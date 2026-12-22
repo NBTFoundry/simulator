@@ -79,7 +79,7 @@ class TestTargets(unittest.TestCase):
                                               "/o.qcow2", phone_port=8223))
             self.assertIn(f"e1000,netdev=wifi,addr={target.pci_addrs['wifi']}", cmd)
             self.assertIn("restrict=on,hostfwd=tcp:127.0.0.1:8223-172.16.222.1:8080", cmd)
-        # NBT Evo's pci-virt: INTx (slot + pin - 1) % 4; the phone's card shares no line
+        # NBT EVO's pci-virt: INTx (slot + pin - 1) % 4; the phone's card shares no line
         slots = get_target("evo").pci_addrs
         lines = {(int(slots["usb_ehci"], 16) + 3) % 4, int(slots["e1000"], 16) % 4}
         self.assertNotIn(int(slots["wifi"], 16) % 4, lines)
@@ -253,7 +253,7 @@ class TestGpuAndCli(unittest.TestCase):
                 daemon.input("drop /tmp/a b\\c.nbtr")
                 self.assertEqual(daemon.events(), ["turn 1", "drop /tmp/a b\\c.nbtr"])
                 self.assertEqual(daemon.events(), [])
-                daemon.set_title("NBT Evo simulator - ready")  # no window: accepted, nothing to do
+                daemon.set_title("NBT EVO simulator - ready")  # no window: accepted, nothing to do
             finally:
                 daemon.stop()
 
@@ -309,7 +309,7 @@ class TestApp(unittest.TestCase):
                 else:
                     os.environ["XDG_DATA_HOME"] = old
             evo = open(os.path.join(td, "applications", "nbtfoundry-simulator-evo.desktop")).read()
-            self.assertIn("Name=NBT Evo simulator", evo)
+            self.assertIn("Name=NBT EVO simulator", evo)
             self.assertIn(os.path.join(ROOT, "bin", "nbt-sim") + " app --target evo --log ", evo)
             self.assertTrue(os.path.exists(os.path.join(td, "applications", "nbtfoundry-simulator-nbt.desktop")))
             self.assertTrue(os.path.exists(os.path.join(td, "icons", "hicolor", "scalable", "apps",

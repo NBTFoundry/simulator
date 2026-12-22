@@ -6,7 +6,7 @@ from .base import TargetSpec
 
 NBT_TARGET = TargetSpec(
     id="nbt",
-    display_name="BMW original NBT (HU_NBT)",
+    display_name="BMW NBT (HU_NBT)",
     platform="qnx6.5-x86",
     qnx_cpu="x86",
     qnx_variant="gcc_ntox86",

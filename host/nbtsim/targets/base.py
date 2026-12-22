@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Target specification shared across NBT EVO and Original NBT simulators."""
+"""Target specification shared across NBT EVO and NBT simulators."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

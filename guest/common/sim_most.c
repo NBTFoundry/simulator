@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
- * sim-most: the unit's MOST service (DSYSMOSTServer) for the simulator: NBT Evo's
- * MOSTSubSystem 4.5, the original NBT's MOSTSubSystemIntel 4.4 (x86 build).
+ * sim-most: the unit's MOST service (DSYSMOSTServer) for the simulator: NBT EVO's
+ * MOSTSubSystem 4.5, NBT's MOSTSubSystemIntel 4.4 (x86 build).
  *
  * iDrive and NBT Manager are clients of that service: iDrive waits for it during its
  * start, the manager takes its controller input and its MOST bridge from it. No ring
@@ -19,13 +19,13 @@
  * (iDrive's clock, coded "no automatic time", takes it from there), and trip computer
  * averages (My Vehicle's consumption and speed).
  *
- * It speaks through the unit's own DSI library (NBT Evo's libsys_dsi_base.gpp.so.4, the
- * original NBT's libsys_dsi_base.so.2, loaded at run time from /opt/sys/lib: the
+ * It speaks through the unit's own DSI library (NBT EVO's libsys_dsi_base.gpp.so.4, the
+ * NBT's libsys_dsi_base.so.2, loaded at run time from /opt/sys/lib: the
  * simulator holds none of it), which registers the service at servicebroker and carries
  * the connections. Both libraries lay out their server alike (the asserts below).
  *
- * The controller: NBT Evo's iDrive reads CentralControlSystem35up (E5.03 C46/C47), the
- * original NBT's only the older CentralControlSystem (E5.01 C10/C20); each build reports
+ * The controller: NBT EVO's iDrive reads CentralControlSystem35up (E5.03 C46/C47), the
+ * NBT's only the older CentralControlSystem (E5.01 C10/C20); each build reports
  * its unit's.
  *
  *   sim-most [-d <device id>] [-q]       the server
@@ -295,7 +295,7 @@ static void out_queue(struct out_item *it) {
 
 /*
  * The answer to the request being served, to its client alone, queued as the rest: the
- * original NBT's client library sends its next request from the thread that takes our
+ * NBT's client library sends its next request from the thread that takes our
  * answers (the manager registers its controllers as soon as it is registered), so an
  * answer sent from here would stop both. Sequence number: the client's subscription to
  * the answer, else its request's.
@@ -650,7 +650,7 @@ static void *clock_thread(void *arg) {
 
 /*
  * The library's writer: it asks for an attribute's value when a client subscribes and
- * sends it from this thread when we return 1, which stops the original NBT's client as an
+ * sends it from this thread when we return 1, which stops NBT's client as an
  * answer would (see respond). The value is queued to the subscriber instead and 0 tells
  * the library there is nothing to send.
  */
@@ -752,11 +752,18 @@ static void keys_request(dsi_server *s, dsi_stream *in, unsigned id) {
     }
     logf_("req %s client %u \"%s\":%s", kReqNames[id], (unsigned)cid, c ? c->name : "?", text);
     if (changed) registry_changed(s);
+    /* The knob's position, for a client registering the controller: its base. NBT's controller
+     * reports it on start-up; in NBT EVO the manager's GUI, which stays started while hidden,
+     * has heard it go by long before it is shown (a car's debug log: "input down (ignored:
+     * hidden)"), where here it starts with the manager shown. */
 #ifdef __X86__
-    /* The knob's position as the controller reports it on start-up: the client's base. */
     if (c && id == REQ_REGISTER_DEVCTRLS && strstr(text, " E501"))
         for (i = 0; i < S.nvalues; i++)
             if (S.values[i].fblock == 0xe5 && S.values[i].inst == 0x01 && S.values[i].fn == 0xc10) car_report(s, &S.values[i]);
+#else
+    if (c && id == REQ_REGISTER_DEVCTRLS && strstr(text, " E503"))
+        for (i = 0; i < S.nvalues; i++)
+            if (S.values[i].fblock == 0xe5 && S.values[i].inst == 0x03 && S.values[i].fn == 0xc46) car_report(s, &S.values[i]);
 #endif
 }
 
@@ -876,7 +883,7 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
 }
 
 /*
- * The controller as NBT Evo's iDrive and NBT Manager read it: CentralControlSystem35up,
+ * The controller as NBT EVO's iDrive and NBT Manager read it: CentralControlSystem35up,
  * FBlock E5 instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,
  * position (2, absolute), press, tilt (0 centred, 1 up, 4 right, 7 down, 10 left), 3 unused;
  * iDrive drops a shorter one and keeps asking) and PushButtonsState (C47: one byte a key,
@@ -904,7 +911,7 @@ static int key_arg(const char *arg, int *state) {
 
 #ifdef __X86__
 /*
- * The original NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
+ * NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
  * the knob's position in ccsRotaryEncoder (C10, 7 bytes: counter, 0, 0 (FF: no value),
  * position (2), 1E, 0 (else a new base)) and each key in ccsPushButton (C20, 7 bytes:
  * counter, 0, 0, state (1 pressed, 0 released), direction (tilt: 1 up, 2 right, 4 down,

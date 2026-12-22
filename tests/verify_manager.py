@@ -157,7 +157,7 @@ def main() -> int:
 
         print("\n=== Gate 4: the controller reaches the manager, not iDrive ===", flush=True)
         held_at = context()
-        for step in ("turn 1", "turn 1", "push"):
+        for step in ("turn 1", "push"):  # the second item, as a driver would reach it
             ctl(step)
             time.sleep(4.0)
         debug = debug_log()

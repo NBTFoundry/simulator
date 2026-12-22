@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# QNX 6.5 x86 boot image head for a QEMU PC (the original NBT's Intel Atom).
+# QNX 6.5 x86 boot image head for a QEMU PC (NBT's Intel Atom).
 # host/nbtsim/init_cmd.py joins it with guest/common/image.body.in and
 # image.tail.in, and puts a multiboot header in front (host/nbtsim/multiboot.py):
 # QEMU's -kernel loads the image at 4 MiB and enters startup-apic.

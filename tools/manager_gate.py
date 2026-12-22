@@ -3,15 +3,15 @@
 """The pre-release gate on a build of an NBT Manager checkout (default: ../manager).
 
 Builds a release of the checkout's HEAD as the release workflow does (launcher, GUI,
-worker, plugin, runner; on NBT Evo the capture shim and the self-test applications
+worker, plugin, runner; on NBT EVO the capture shim and the self-test applications
 too), signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/
-(the checkout is not written to), then gates it: NBT Evo with tests/verify_manager.py
-in the full image, the original NBT (--target nbt) with tests/verify_nbt.py.
+(the checkout is not written to), then gates it: NBT EVO with tests/verify_manager.py
+in the full image, NBT (--target nbt) with tests/verify_nbt.py.
 
   QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
   QNX_ENV=... QNX_SCREEN_LIBDIR_X86=... RHMI_LIBDIR_X86=... python3 tools/manager_gate.py --target nbt
 
-  --target evo|nbt NBT Evo (default) or the original NBT (x86; the unit's libraries in
+  --target evo|nbt NBT EVO (default) or NBT (x86; the unit's libraries in
                    QNX_SCREEN_LIBDIR_X86 and RHMI_LIBDIR_X86, as the release workflow)
   --manager DIR    the checkout (default ../manager)
   --release FILE   gate this release, build nothing
@@ -20,7 +20,7 @@ in the full image, the original NBT (--target nbt) with tests/verify_nbt.py.
 Keys (defaults in ~/.local/share/nbt-manager/keys): NBT_SIM_MANAGER_SIGNING_KEY
 (manager-private.pem), NBT_SIM_MANAGER_KEY (manager-public.pem), NBT_SIM_APPS_KEY
 (test-app-public.pem). The image: NBT_SIM_CACHE (default ~/.cache/nbt-sim-full on
-Evo, ~/.cache/nbt-sim on the original NBT, which runs under the QEMU lock
+Evo, ~/.cache/nbt-sim on NBT, which runs under the QEMU lock
 /tmp/user/<uid>/nbt-qnx-vm.lock as every QNX VM of this machine).
 """
 from __future__ import annotations
@@ -78,7 +78,7 @@ def build(checkout: str, x86: bool) -> str:
     )
     if not x86:
         # The capture shim is a component only when named (as tools/make_kit.py does);
-        # it hooks NBT Evo's DSI library, the original NBT's release has none.
+        # it hooks NBT EVO's DSI library, NBT's release has none.
         variables["MANAGER_CAPTURE_LIB"] = os.path.join(out, "build", "libnbt-capture.so")
     make = " ".join(f"{k}='{v}'" for k, v in variables.items())
     log = os.path.join(out, "build.log")

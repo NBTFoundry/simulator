@@ -19,7 +19,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 DEFAULT_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim")
 DEFAULT_QNX_TOOLS = os.path.expanduser("~/src/tools/qnx-6.5sp1-tools")
 DEFAULT_OPT_DIR = os.path.expanduser("~/src/reverse/opt")
-# The original NBT's few /opt files (tools/nbt_unit_opt.py), taken when there.
+# NBT's few /opt files (tools/nbt_unit_opt.py), taken when there.
 DEFAULT_NBT_OPT_DIR = os.path.expanduser("~/src/reverse/nbt-original/opt")
 
 

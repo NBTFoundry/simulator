@@ -204,7 +204,7 @@ typedef struct SimDevDump {
     char     shm_name[SIM_GPU_SHM_MAX];
 } SimDevDump;
 
-/* WAL mode (the original NBT's compositor): windows by WAL id, a lower z in
+/* WAL mode (NBT's compositor): windows by WAL id, a lower z in
  * front, invisible until shown. The firmware's own windows (iDrive's 0x100, the
  * videos') are in the table without pixels of ours. */
 /* A KD window's pixels, posted by name: owner pid, WAL id. */

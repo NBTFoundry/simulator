@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# QNX 6.5 SP1 ARMv7 boot image head for QEMU "virt,highmem=off" (NBT Evo).
+# QNX 6.5 SP1 ARMv7 boot image head for QEMU "virt,highmem=off" (NBT EVO).
 # host/nbtsim/init_cmd.py joins it with guest/common/image.body.in and image.tail.in.
 # Substitutions filled by host/nbtsim/init_cmd.py:
 #   @WORK@          staging directory containing startup-virt, libstartup.a, devc-serdebug, guest bins, etc/

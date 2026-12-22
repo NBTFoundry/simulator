@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
- * sim-rtc: sets the clock of the emulated NBT Evo from QEMU's real-time clock.
+ * sim-rtc: sets the clock of the emulated NBT EVO from QEMU's real-time clock.
  *
  * QNX starts at 1970 on QEMU's "virt" machine: nothing reads its PL031 RTC. The
  * simulator starts QEMU with the host's local time in that RTC (-rtc base=localtime),

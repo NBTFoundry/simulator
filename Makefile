@@ -28,7 +28,7 @@ NBT_SIM_RAM_BYTES ?= 0x60000000
 BUILD_DIR         ?= build/$(TARGET)
 
 # Every target: the unit's services, the display server, and the QNX Screen,
-# EGL and GLES 2 libraries (Evo's screen; the original NBT's SGX path, which
+# EGL and GLES 2 libraries (Evo's screen; NBT's SGX path, which
 # nbt-runner links).
 COMMON_BINS := \
 	$(BUILD_DIR)/OnOffDSICommander \

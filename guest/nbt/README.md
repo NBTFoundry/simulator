@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Original NBT (`HU_NBT`, `qnx6.5-x86`) target
+# NBT (`HU_NBT`, `qnx6.5-x86`) target
 
 Guest files of `--target nbt`. Everything else is shared: `guest/common/`, `host/nbtsim/`.
 

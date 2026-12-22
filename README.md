@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # NBTFoundry Simulator
 
-Clean-room multi-target BMW **NBT EVO (`qnx6.5-armv7le`)** and **Original NBT (`qnx6.5-x86`)** QNX 6.5 simulator for pre-release testing of NBT Manager, plugins, iDrive modifications, and the Installer.
+Clean-room multi-target BMW **NBT EVO (`qnx6.5-armv7le`)** and **NBT (`qnx6.5-x86`)** QNX 6.5 simulator for pre-release testing of NBT Manager, plugins, iDrive modifications, and the Installer.
 
 Licensed under **MPL-2.0**. This repository contains **zero** BMW binaries, PSdZData, QNX SDP binaries, or generated disk images/keys. `nbt-sim init` ingests your local firmware dump and QNX 6.5 SP1 toolchain into `~/.cache/nbt-sim/<target>/` outside this repository.
 
@@ -13,19 +13,19 @@ project is not affiliated with or endorsed by either.
 All host orchestration, QCOW2/CoW image generation, QMP snapshot management, SSH utilities, and shared QNX 6.5 guest tools (`guest/common/`) are parameterized by `--target evo | nbt` (default: `evo`):
 
 - `host/nbtsim/targets/evo.py` — BMW NBT EVO (`HU_NBT2`, ARMv7 Cortex-A15, stock `qemu-system-arm -M virt,highmem=off`, `CACHE_NOP=1`, `pci-virt` + stock `devnp-e1000.so`, stock USB EHCI + `devb-umass` over real MBR-partitioned `qnx6` QCOW2, `ivshmem-plain,master=on`).
-- `host/nbtsim/targets/nbt.py` — original NBT (`HU_NBT`, Intel Atom x86, `qemu-system-i386 -M pc` under KVM, `startup-apic` started as a multiboot kernel, stock `pci-bios`, WAL/KD display stand-ins, 1280×480, writable `/var/opt/hmi/data/rw/Plugins`). See [Original NBT target](#original-nbt-target).
+- `host/nbtsim/targets/nbt.py` — NBT (`HU_NBT`, Intel Atom x86, `qemu-system-i386 -M pc` under KVM, `startup-apic` started as a multiboot kernel, stock `pci-bios`, WAL/KD display stand-ins, 1280×480, writable `/var/opt/hmi/data/rw/Plugins`). See [NBT target](#original-nbt-target).
 
 ## As a desktop application
 
 ```sh
 make host                       # the window's compositor (once, and after host/gpu changes)
-./bin/nbt-sim install-desktop   # "NBT Evo simulator" and "NBT simulator" in the application menu
+./bin/nbt-sim install-desktop   # "NBT EVO simulator" and "NBT simulator" in the application menu
 ./bin/nbt-sim app               # or from a terminal (--target nbt, --release FILE|none, --keep)
 ```
 
 One window shows the unit's screen. Evo with the full image starts the unit's iDrive with
 the newest release in `~/.cache/nbt-sim/releases` installed (MENU > Media/Radio > App Manager);
-without iDrive, or on the original NBT, the manager shows on its own. Each start is a clean unit.
+without iDrive, or on NBT, the manager shows on its own. Each start is a clean unit.
 
 | Keyboard / mouse | iDrive controller |
 | --- | --- |
@@ -39,12 +39,12 @@ Drop a release (`.nbtr`) on the window: installed as the installer does (Install
 over one installed; a lower release sequence is refused as on a car), then iDrive starts again
 with it. `tools/manager_gate.py --build-only` makes one from a manager checkout. On the
 application package (`.nbt`) dropped on the window comes from a phone paired earlier, the
-manager on the screen (NBT Evo: the full image, opened from iDrive's menu): confirm Install on
+manager on the screen (NBT EVO: the full image, opened from iDrive's menu): confirm Install on
 the screen (Up, Enter), then Open. Closing the window stops the
-simulator. The unit's sound plays on the host's default output (NBT Evo's
-full image; the original NBT through QEMU's PipeWire, PulseAudio or SDL output). The window runs
+simulator. The unit's sound plays on the host's default output (NBT EVO's
+full image; NBT through QEMU's PipeWire, PulseAudio or SDL output). The window runs
 the guest on the host's clock, the gates count instructions (`NBT_SIM_ICOUNT`): under load a
-counted clock runs slow, and sound with it. Needs X11 or XWayland. The original NBT's controller
+counted clock runs slow, and sound with it. Needs X11 or XWayland. NBT's controller
 needs the unit's `/opt/sys` files (below). Log of a menu start:
 `~/.cache/nbt-sim/app-<target>.log`.
 
@@ -55,13 +55,13 @@ None of these are in this repository; `nbt-sim init` reads them where they are.
 | Input | Where `init` looks (option) | For |
 | --- | --- | --- |
 | QNX 6.5 SP1 toolchain (`env.sh`, `qcc`, `mkifs`) | `~/src/tools/qnx-6.5sp1-tools` (`--qnx-env`) | both targets |
-| An NBT Evo firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
-| The original NBT's servicebroker and DSI libraries (`opt/sys`), for MOST and the controller: `tools/nbt_unit_opt.py <psdzdata>/swe <dir>` takes them from BMW's flash data | `~/src/reverse/nbt-original/opt` (`--opt`) | original NBT |
+| An NBT EVO firmware's `/opt` (and `/etc` for iDrive) | `~/src/reverse/opt` (`--opt`, `--etc`) | Evo |
+| NBT's servicebroker and DSI libraries (`opt/sys`), for MOST and the controller: `tools/nbt_unit_opt.py <psdzdata>/swe <dir>` takes them from BMW's flash data | `~/src/reverse/nbt-original/opt` (`--opt`) | NBT |
 | QEMU (`qemu-system-arm`, `qemu-system-i386`), SDL2, Mesa EGL/GLES 2, Python 3, `openssl` | the system | host |
-| An x86 application package (`*-x86.nbt`, e.g. a release's `doom-<version>-x86.nbt`), for the application gate | `~/.cache/nbt-sim/apps` (`NBT_SIM_X86_APP`) | original NBT |
+| An x86 application package (`*-x86.nbt`, e.g. a release's `doom-<version>-x86.nbt`), for the application gate | `~/.cache/nbt-sim/apps` (`NBT_SIM_X86_APP`) | NBT |
 | `arm-linux-gnueabihf-gcc` and what U-Boot's build needs (its `doc/build/gcc.rst`) | the system (`UBOOT_CROSS`) | Evo |
 
-NBT Evo's boot pieces are built from the submodules (`git submodule update --init`):
+NBT EVO's boot pieces are built from the submodules (`git submodule update --init`):
 
 - `third_party/u-boot`: U-Boot v2026.10 (GPL-2.0), `qemu_arm_defconfig`, as `u-boot.bin`.
 - `third_party/bsp-qnx65-qemu-virt-a15`: the QNX 6.5 BSP for QEMU's `virt` board (Apache-2.0),
@@ -75,7 +75,7 @@ NBT Evo's boot pieces are built from the submodules (`git submodule update --ini
 ./bin/nbt-sim init --target evo --minimal-opt \
   --opt ~/src/reverse/opt \
   --qnx-env ~/src/tools/qnx-6.5sp1-tools
-# Original NBT: no firmware dump needed (a skeleton /opt), about 3 s
+# NBT: no firmware dump needed (a skeleton /opt), about 3 s
 ./bin/nbt-sim init --target nbt --qnx-env ~/src/tools/qnx-6.5sp1-tools
 
 # 2. Boot an ephemeral CoW overlay (base.qcow2 stays untouched)
@@ -184,7 +184,7 @@ and keeps the 1.1 GB disk.
   for iDrive alone: with `libKD.so.1` loadable, the wrappers the unit preloads (`libKD_X`,
   `libEGL_X`, `libGLESv2_X_FORWARD`) load into every process started with the HMI's environment,
   the manager's included.
-- **MOST service** (`guest/common/sim_most.c` → `sim-most`, started at boot; the original NBT's below):
+- **MOST service** (`guest/common/sim_most.c` → `sim-most`, started at boot; NBT's below):
   `MOSTSubSystem.DSYSMOSTServer` 4.5, the service iDrive waits for and NBT Manager takes its
   controller input from. It runs on the unit's own DSI library, loaded from `/opt/sys/lib` at
   run time, and registers at the unit's servicebroker. No ring exists, so it is the ring: client
@@ -203,8 +203,9 @@ and keeps the 1.1 GB disk.
   for the display. The terminal is 15 (Vehicle `05.00` TerminalStatus `21F` = `0A 00 00`): with
   none My Vehicle's screens say "Function currently not available". The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`
-  (`key back down`, then `key back up`: held between). The manager counts turns from the
-  first position it sees: `turn 0` gives it one without a step.
+  (`key back down`, then `key back up`: held between). A client registering the controller
+  gets the knob's position (its base for counting turns), as the manager's GUI in a car has
+  heard it before it is shown.
   The instrument cluster (KombiInterface `E0.00`) gives iDrive the time of day (`515`
   ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
   shows the cluster's) and the trip computer's averages (`509`: 7.4 l/100 km, 48.5 km/h on the
@@ -274,7 +275,7 @@ and keeps the 1.1 GB disk.
   from the USB disk on first use, a coded iDrive stopped the guest for good in most runs
   (the pager waiting for the disk driver, the disk driver for a page).
 
-## Original NBT target
+## NBT target
 
 `--target nbt`: QNX 6.5 SP1 x86 under KVM (TCG without `/dev/kvm`), SSH up 3 s after QEMU starts.
 It runs the published x86 manager release unmodified; nothing of it has run on a unit yet, so the
@@ -332,7 +333,7 @@ Measured by `tests/verify_nbt.py` (14 gates, 86 checks, manager 0.51.0, Doom 1.4
     in front of iDrive, its picture, its sound, its log read back.
 14. `appreset` restart keeps the install; snapshot reset returns to stock.
 
-On NBT Evo the phone reaches the manager on the Wi-Fi Direct group `wfd0` (172.16.222.1), a
+On NBT EVO the phone reaches the manager on the Wi-Fi Direct group `wfd0` (172.16.222.1), a
 second card forwarded the same way; the manager takes the controller only through its shim
 in iDrive, so applications need the full image.
 
@@ -352,7 +353,7 @@ that fails keeps the unit's threads (`<app>.threads.txt`). The sweep's own SSH r
 30 for the probe.
 
 ```sh
-python3 tools/app_sweep.py                       # original NBT, 9 apps in 4.5 min
+python3 tools/app_sweep.py                       # NBT, 9 apps in 4.5 min
 python3 tools/app_sweep.py --target evo --cache-root ~/.cache/nbt-sim-full   # iDrive, ~20 min
 python3 tools/app_sweep.py --only doom,gauges --release nbt-manager-0.51.0-x86.nbtr
 python3 tools/app_sweep.py my-app-1.0.0-x86.nbt
@@ -380,10 +381,10 @@ NBT_SIM_CACHE=~/.cache/nbt-sim-full python3 tests/verify_manager.py
 # does, signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/; 2 min
 # after the first build. --release FILE gates a release, --build-only builds one.
 QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
-# The original NBT's release of it, through tests/verify_nbt.py (under the QEMU lock)
+# NBT's release of it, through tests/verify_nbt.py (under the QEMU lock)
 QNX_ENV=... QNX_SCREEN_LIBDIR_X86=... RHMI_LIBDIR_X86=... python3 tools/manager_gate.py --target nbt
 
-# Original NBT gates (14/14, 75 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
+# NBT gates (14/14, 75 s); releases from NBT_SIM_X86_RELEASE and NBT_SIM_EVO_RELEASE,
 # else ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr; the application from
 # NBT_SIM_X86_APP, else the newest ~/.cache/nbt-sim/apps/*-x86.nbt
 NBT_SIM_SAVE_SHOTS=build/shots python3 tests/verify_nbt.py

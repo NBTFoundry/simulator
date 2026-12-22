@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# NBT Evo only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
+# NBT EVO only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
 # QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
 # MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf);
 # the clock from QEMU's RTC (sim-rtc); the audio router's stand-in (sim-ioamp); the packet

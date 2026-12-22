@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * Clean-room stand-in for the original NBT's /opt/sys/bin/WalControl, on the
+ * Clean-room stand-in for NBT's /opt/sys/bin/WalControl, on the
  * simulator's compositor (sim-screen in WAL mode). What NBT Manager runs:
  *
  *   WalControl info                 the window table, to the system log only

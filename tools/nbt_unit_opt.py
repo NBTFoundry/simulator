@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""The original NBT's /opt files the simulator uses, out of BMW's flash data (PSdZData).
+"""NBT's /opt files the simulator uses, out of BMW's flash data (PSdZData).
 
     tools/nbt_unit_opt.py <psdzdata>/swe <out>        then: nbt-sim init --target nbt --opt <out>
 

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Clean-room ivshmem-plain probe via /dev/pci (1af4:1110, BAR2).
- * Shared between ARMv7 NBT EVO and future x86 Original NBT targets.
+ * Shared between ARMv7 NBT EVO and future x86 NBT targets.
  */
 #include <hw/pci.h>
 #include <stdint.h>

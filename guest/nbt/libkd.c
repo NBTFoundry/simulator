@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * Clean-room libKD.so for the simulator's original NBT target: the OpenKODE
+ * Clean-room libKD.so for the simulator's NBT target: the OpenKODE
  * window calls and NVIDIA's desktop calls that NBT Manager and the SDK make
  * (sdk/src/video_kd_api.cpp), on the simulator's compositor. A window is
  * captioned with its WAL id; realized, it is a CPU surface of sim-screen,

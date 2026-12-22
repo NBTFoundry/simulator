@@ -22,7 +22,7 @@ from typing import Iterable, Optional, Sequence, Tuple
 
 from .targets.base import TargetSpec
 
-# NBT Evo's /opt layout, the default (targets/base.py; other units pass their own).
+# NBT EVO's /opt layout, the default (targets/base.py; other units pass their own).
 EVO_LAYOUT_DIRS = ("hmi/ID5/data/ro/Plugins", "sys/etc")
 EVO_LAYOUT_LINKS = (("hmi/bin", "ID5/bin"), ("hmi/data", "ID5/data"), ("hmi/lib", "ID5/lib"))
 EVO_MINIMAL_PREFIXES = (

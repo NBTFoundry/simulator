@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Host GPU command-stream executor & Layer 0x80000000 compositor (`nbt-sim-gpu`).
- * Shared by ARMv7 NBT EVO and future x86 Original NBT targets.
+ * Shared by ARMv7 NBT EVO and future x86 NBT targets.
  *
  * - Maps the 32 MiB QEMU ivshmem-plain file shared with guest `sim-screen`.
  * - Executes guest GLES 2.0 command batches via NBTFoundry SDK's gl_runner.c

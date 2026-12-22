@@ -14,7 +14,7 @@ export TERM=qansi
 TARGET="${NBT_TARGET:-evo}"
 case "$TARGET" in
 nbt)
-    # The original NBT (hu-intel, x86 PC): BIOS PCI, iDrive's folders without ID5.
+    # NBT (hu-intel, x86 PC): BIOS PCI, iDrive's folders without ID5.
     DEFAULT_HOST=hu-intel
     PCI_SERVER=pci-bios
     HMI_RO=/opt/hmi/data/ro
@@ -29,7 +29,7 @@ nbt)
     export NBT_SIM_PANEL=1280x480
     ;;
 *)
-    # NBT Evo (hu-omap, ARMv7 "virt"): the clean-room ECAM PCI server.
+    # NBT EVO (hu-omap, ARMv7 "virt"): the clean-room ECAM PCI server.
     DEFAULT_HOST=hu-omap
     PCI_SERVER=pci-virt
     HMI_RO=/opt/hmi/ID5/data/ro
@@ -52,7 +52,7 @@ if ! uname -s >/dev/null 2>&1; then
     fi
 fi
 echo "[boot] target=$TARGET hostname=$HOST mode=$MODE"
-# The time of day: QEMU's RTC holds the host's (NBT Evo; QNX does not read it itself).
+# The time of day: QEMU's RTC holds the host's (NBT EVO; QNX does not read it itself).
 if test -x /proc/boot/sim-rtc; then
     echo "[boot] clock: $(sim-rtc 2>&1)"
 fi
@@ -240,7 +240,7 @@ fi
 # 5. Start real servicebroker (verified clean) + clean-room /dev/starter.
 # Unmodified BMW starter stays blocked on Interface 36 (OMAP5 NET / WAIT_VARIANT),
 # so starter-sim serves /dev/starter/start and OPT_DEBUG until Phase 2/3 adds variant stubs.
-# Its configuration: NBT Evo's in /etc, the original NBT's in /opt/sys/etc.
+# Its configuration: NBT EVO's in /etc, NBT's in /opt/sys/etc.
 SB_CFG=/etc/servicebroker.cfg
 test -r $SB_CFG || SB_CFG=/opt/sys/etc/servicebroker.cfg
 if test -x /opt/sys/bin/servicebroker -a -r $SB_CFG; then
@@ -249,7 +249,7 @@ if test -x /opt/sys/bin/servicebroker -a -r $SB_CFG; then
     echo "[boot] started real servicebroker"
 fi
 # The MOST service iDrive and NBT Manager are clients of (it speaks through the unit's own
-# DSI library, so only where /opt holds it: NBT Evo's gpp library, the original NBT's C one).
+# DSI library, so only where /opt holds it: NBT EVO's gpp library, NBT's C one).
 if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
     sim-most >/tmp/sim-most.log 2>&1 &
     echo "[boot] started sim-most (DSYSMOSTServer)"
@@ -257,13 +257,13 @@ elif test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.so.2; then
     LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-most >/tmp/sim-most.log 2>&1 &
     echo "[boot] started sim-most (DSYSMOSTServer)"
 fi
-# Sound on the original NBT: io-audio on the PC's AC97 card (libasound programs).
+# Sound on NBT: io-audio on the PC's AC97 card (libasound programs).
 if test -x /proc/boot/io-audio -a -e /proc/boot/deva-ctrl-i8x0.so; then
     io-audio -d i8x0 >/tmp/io-audio.log 2>&1 &
     waitfor /dev/snd/pcmPreferredp 5
     echo "[boot] started io-audio (i8x0)"
 fi
-# The audio router's stand-in (NBT Evo: A2I inputs under /dev/io-amp, played to the host)
+# The audio router's stand-in (NBT EVO: A2I inputs under /dev/io-amp, played to the host)
 # and the unit's own dev-libasound on it, as the car starts it (libasound programs).
 if test -x /proc/boot/sim-ioamp; then
     sim-ioamp >/tmp/sim-ioamp.log 2>&1 &
@@ -274,7 +274,7 @@ if test -x /proc/boot/sim-ioamp; then
         echo "[boot] started dev-libasound (input_stereo_3)"
     fi
 fi
-# The car's coding, read by iDrive at its start (NBT Evo; the positions and the content
+# The car's coding, read by iDrive at its start (NBT EVO; the positions and the content
 # for a car with nothing chosen come from iDrive's own library, so only where /opt holds it).
 if test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then
     sim-coding make >/tmp/sim-coding.log 2>&1

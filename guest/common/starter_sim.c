@@ -3,7 +3,7 @@
  * Clean-room fallback /dev/starter resource manager for QNX 6.5 simulator.
  * Exposes /dev/starter/start (devctl 0x800c050f RUN/STOP, 0xc0080508 query) and
  * /dev/starter/status/overview. Used only if unmodified BMW starter cannot run
- * cleanly without OMAP5 hardware (and reusable on future x86 Original NBT).
+ * cleanly without OMAP5 hardware (and reusable on future x86 NBT).
  */
 #include <devctl.h>
 #include <errno.h>

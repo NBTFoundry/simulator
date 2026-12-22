@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Original NBT only: the PC's PCI server and serial driver; pax (QNX 6.5's
+# NBT only: the PC's PCI server and serial driver; pax (QNX 6.5's
 # x86 target has no tar); the MOST service's stand-in (sim-most, on the unit's own
 # DSI library from /opt); sound as on the unit's x86 node, io-audio with libasound
 # (here QNX's AC97 driver for QEMU's card); the packet filter the manager opens its

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * Clean-room libEGL.so for the simulator's original NBT target: EGL 1.4 window
+ * Clean-room libEGL.so for the simulator's NBT target: EGL 1.4 window
  * surfaces on KD windows (libkd.c), written by the CPU through
  * EGL_KHR_lock_surface and shown by eglSwapBuffers on the simulator's
  * compositor. No GL: the unit's GLES 2 compiles no shader, so the manager and

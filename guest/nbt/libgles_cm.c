@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * Clean-room libGLESv2_CM.so for the simulator's original NBT target: the three
+ * Clean-room libGLESv2_CM.so for the simulator's NBT target: the three
  * calls NBT Manager's display probe makes. The unit's GLES 2 compiles no
  * shader, so nothing else of GL is used there; glClear fills the current
  * draw surface (libegl_kd.c).

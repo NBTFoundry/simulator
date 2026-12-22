@@ -3,7 +3,7 @@
 
 One window shows the unit's screen. The Evo target with the unit's iDrive (the full
 image) starts iDrive with NBT Manager installed in it; without iDrive (the minimal
-image, the original NBT) the manager is shown on its own. The keyboard and the mouse
+image, NBT) the manager is shown on its own. The keyboard and the mouse
 are the iDrive controller:
 
   Up / Down, mouse wheel      turn the knob
@@ -15,12 +15,12 @@ are the iDrive controller:
 
 A release (.nbtr) dropped on the window is installed and iDrive started again with it.
 An application package (.nbt) dropped on the window comes from a phone paired earlier
-(the manager on the screen; NBT Evo: opened from iDrive's menu): confirm Install on the
+(the manager on the screen; NBT EVO: opened from iDrive's menu): confirm Install on the
 screen (Up, then Enter), as in a car.
 Closing the window stops the simulator. Each start is a clean unit (--keep: the
 previous run's disk).
 
-The unit's sound plays on the host's default output (NBT Evo with iDrive: sim-ioamp).
+The unit's sound plays on the host's default output (NBT EVO with iDrive: sim-ioamp).
 The guest keeps the host's clock (no instruction counting, unlike the gates), so sound
 plays at its pitch and speed; NBT_SIM_ICOUNT=0 counts instructions as the gates do.
 """
@@ -46,7 +46,7 @@ from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
 from .targets import get_target
 
 FULL_CACHE_ROOT = os.path.expanduser("~/.cache/nbt-sim-full")
-NAMES = {"evo": "NBT Evo simulator", "nbt": "NBT simulator"}
+NAMES = {"evo": "NBT EVO simulator", "nbt": "NBT simulator"}
 PROFILE = "app"
 
 
@@ -186,7 +186,7 @@ class App:
     def dropped(self, path: str) -> Optional[str]:
         if path.endswith(".nbt") and os.path.isfile(path):
             if not self.target.phone_ip:
-                self.title(f"{os.path.basename(path)}: this target has no phone Wi-Fi yet; install apps on the original NBT")
+                self.title(f"{os.path.basename(path)}: this target has no phone Wi-Fi yet; install apps on NBT")
             elif self.uploading:
                 self.title(f"{os.path.basename(path)}: one package at a time")
             else:
@@ -319,8 +319,8 @@ def cmd_install_desktop(args: argparse.Namespace) -> int:
     with open(os.path.join(icons, "nbtfoundry-simulator.svg"), "w", encoding="utf-8") as fh:
         fh.write(ICON)
     entries = {
-        "evo": ("NBT Evo simulator", "The NBT Evo head unit with its iDrive and NBT Manager"),
-        "nbt": ("NBT simulator", "The original NBT head unit (x86) with NBT Manager"),
+        "evo": ("NBT EVO simulator", "The NBT EVO head unit with its iDrive and NBT Manager"),
+        "nbt": ("NBT simulator", "NBT head unit (x86) with NBT Manager"),
     }
     for target, (name, comment) in entries.items():
         path = os.path.join(apps, f"nbtfoundry-simulator-{target}.desktop")

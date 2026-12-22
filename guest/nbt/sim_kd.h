@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Shared by the simulator's clean-room libKD.so, libEGL.so and libGLESv2_CM.so
- * for the original NBT: the window a KD call makes and an EGL surface draws
+ * for NBT: the window a KD call makes and an EGL surface draws
  * to, and the test switches read from /dev/shmem/sim-kd.conf.
  *
  * Written from the Khronos OpenKODE 1.0 and EGL 1.4 specifications, the

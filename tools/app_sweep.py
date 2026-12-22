@@ -7,14 +7,14 @@ One clean unit with NBT Manager (the newest release in ~/.cache/nbt-sim/releases
 car), opened with the controller, left running --seconds, its picture, sound, log and
 crash reports taken, then left with BACK, held until it goes (at most the 5 s after which the
 manager's forced escape stops it). A report (report.md) and the screenshots go to --out.
-NBT Evo needs the full image (iDrive, where the manager takes the controller): the manager is
+NBT EVO needs the full image (iDrive, where the manager takes the controller): the manager is
 opened from its entry in Media/Radio.
 
   tools/app_sweep.py [--target nbt] [--only doom,gauges] [--seconds 15] [packages...]
 
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
-~/.cache/nbt-sim/apps/catalog. The original NBT runs under the QEMU lock
+~/.cache/nbt-sim/apps/catalog. NBT runs under the QEMU lock
 /tmp/user/<uid>/nbt-qnx-vm.lock, as every QNX VM of this machine.
 
 While each runs, a fixed piece of work is timed at priority 10, below applications and iDrive:
@@ -100,13 +100,13 @@ DEBUG_LOG = "/var/opt/nbt-manager/manager/debug.log"
 
 
 def context(sup: SimSupervisor) -> Optional[tuple[int, ...]]:
-    """iDrive's screen (state) and focus, as its stand-in MOST service last saw them (NBT Evo)."""
+    """iDrive's screen (state) and focus, as its stand-in MOST service last saw them (NBT EVO)."""
     found = CONTEXT.search(ssh_rc(sup, "cat /tmp/hmi-context", timeout=60.0)[1])
     return tuple(int(x) for x in found.groups()) if found else None
 
 
 def start_idrive(sup: SimSupervisor) -> int:
-    """NBT Evo: iDrive started with the manager's plugin and shim, as the unit starts it; the
+    """NBT EVO: iDrive started with the manager's plugin and shim, as the unit starts it; the
     focus id of the manager's entry in Media/Radio."""
     ssh_rc(sup, f"umask 077; : > {DEBUG_LOG}; rm -f /tmp/hmi.log; "
                 "( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
@@ -128,8 +128,8 @@ def start_idrive(sup: SimSupervisor) -> int:
 
 
 def show_manager(sup: SimSupervisor, entry: int = 0) -> None:
-    """The manager on the screen, as iDrive's entry opens it (NBT Evo: from Media/Radio with the
-    controller, `entry` its focus id; the original NBT: the plugin's signal)."""
+    """The manager on the screen, as iDrive's entry opens it (NBT EVO: from Media/Radio with the
+    controller, `entry` its focus id; NBT: the plugin's signal)."""
     from verify_nbt import hmi_signal, start_gui, stop_gui
 
     if not entry:
@@ -169,9 +169,6 @@ def show_manager(sup: SimSupervisor, entry: int = 0) -> None:
     if not gui_live(sup):
         raise RuntimeError(f"the manager did not open from iDrive's entry (iDrive at {context(sup)})")
     time.sleep(5.0)
-    # The knob's position without a step: the manager counts turns from the first report it
-    # sees, and the press that opened it went to iDrive.
-    ctl(sup, "turn 0")
 
 
 def crashes(phone: SimPhone, app: str) -> list[str]:
@@ -363,7 +360,7 @@ def main() -> int:
         entry = 0
         if target.hmi_partition:
             if ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D")[0] != 0:
-                raise SystemExit("app_sweep: this NBT Evo image has no iDrive, where the manager takes the "
+                raise SystemExit("app_sweep: this NBT EVO image has no iDrive, where the manager takes the "
                                  "controller: a full image (README, --cache-root ~/.cache/nbt-sim-full)")
             print("app_sweep: starting iDrive (minutes)", flush=True)
             entry = start_idrive(sup)
@@ -380,7 +377,19 @@ def main() -> int:
                     try:  # the unit's threads then, for whoever reads the report
                         name = row["app"] if row["app"] != "?" else os.path.basename(package)
                         with open(os.path.join(out, f"{name}.threads.txt"), "w", encoding="utf-8") as fh:
-                            fh.write(ssh_rc(sup, "pidin -f anpJB; pidin -f a arg", timeout=60.0)[1])
+                            listing = ssh_rc(sup, "pidin -f anpJB; pidin -f a arg", timeout=60.0)[1]
+                            fh.write(listing)
+                            # The manager's processes' registers: where a hung one waits.
+                            pids = sorted({l.split()[0] for l in listing.splitlines()
+                                           if "/nbt-manager/" in l and l.split()[0].isdigit()})
+                            for pid in pids:
+                                fh.write(f"\n== {pid}\n")
+                                fh.write(ssh_rc(sup, f"pidin -p {pid} regs", timeout=60.0)[1])
+                            # Who has the CPU: times twice, 10 s apart.
+                            for _ in range(2):
+                                fh.write("\n== times\n")
+                                fh.write(ssh_rc(sup, "pidin times", timeout=60.0)[1])
+                                time.sleep(10.0)
                     except Exception:
                         pass
                 print(f"  {row}", flush=True)
