@@ -14,7 +14,9 @@
  *   2. else a shader made from the interface alone: position through the matrices it
  *      names, texture by its first sampler and coordinate, colour by what it calls colour
  *      (the unit's materials: CO uniforms, base_co/mixed_co/cm/mc from the vertex stage);
- *      a shape with neither a picture nor a colour known is not drawn.
+ *      a shape with neither a picture nor a colour known is not drawn. The 3D vehicles'
+ *      materials (a normal, the world matrix, the camera) are lit: their base colour by
+ *      the light they name, their EnvTex by the reflection, glass see-through.
  *
  * Nothing of the binary's machine code is read. /tmp/sim-shaders.log lists every program
  * (hashes, where each source came from, compile and link results); with
@@ -384,12 +386,166 @@ static void sb_varying_value(struct sb_text *t, const struct sb_shader *vs, cons
     }
 }
 
+/* With NBT_SIM_GL_STATS: every uniform and attribute is used, by nothing the eye sees, so that
+ * none is dropped by the compiler and the statistics show what the program is given. */
+static void sb_touch(struct sb_text *t, const struct sb_shader *sh, const char *into)
+{
+    const char *e = getenv("NBT_SIM_GL_STATS");
+    int i;
+    if (!e || !*e || *e == '0') {
+        return;
+    }
+    for (i = 0; i < sh->nsyms; i++) {
+        const struct sb_sym *s = &sh->syms[i];
+        const char *of = s->type == SB_FLOAT ? "" : s->type <= SB_VEC4 ? ".x" : s->type == SB_MAT4 ? "[0].x" : NULL;
+        if (s->builtin || s->array || !of || (s->qualifier != SB_UNIFORM && s->qualifier != SB_ATTRIBUTE)) {
+            continue;
+        }
+        sb_add(t, "  %s += 1.0e-20 * clamp(%s%s, -1.0, 1.0);\n", into, s->name, of);
+    }
+}
+
+/*
+ * The 3D vehicles' materials. The vertex stage hands on (both stages are made here, so what
+ * the names hold is this file's choice):
+ *   v_BaseShade            the lit base colour,
+ *   v_Refl                 x, y: where the reflection meets EnvTex (its rows go from the sky
+ *                          to the ground), z: how much it reflects (Fresnel),
+ *   varCoordUVColRG        x, y: the picture's coordinate, z: opacity, w: the vertex colour's
+ *                          red, the materials' own occlusion,
+ *   v_highlight, glasscol  colours to add.
+ */
+static const struct sb_sym *sb_lit(const struct sb_shader *vs)
+{
+    const struct sb_sym *shade = sb_sym_named(vs, SB_VERT_OUT, "v_BaseShade");
+    return shade && shade->type == SB_VEC3 && sb_sym_named(vs, SB_ATTRIBUTE, "a_Normal")
+        && sb_sym_named(vs, SB_UNIFORM, "u_MMatrix") && sb_sym_named(vs, SB_UNIFORM, "u_CameraWorldPosition") ? shade : NULL;
+}
+
+static int sb_lit_value(struct sb_text *t, const struct sb_shader *vs, const struct sb_sym *v)
+{
+    if (!strcmp(v->name, "v_BaseShade")) {
+        const struct sb_sym *base = sb_sym_named(vs, SB_UNIFORM, "diffColor");
+        const struct sb_sym *light = sb_sym_named(vs, SB_UNIFORM, "LightADir");
+        const struct sb_sym *col = sb_sym_named(vs, SB_ATTRIBUTE, "a_Color");
+        sb_add(t, "  v_BaseShade = %s", base ? base->name : "vec3(0.04)");
+        if (light) sb_add(t, " * (0.25 + 0.75 * max(dot(lit_n, normalize(%s + vec3(0.0, 0.0, 1.0e-4))), 0.0))", light->name);
+        else sb_add(t, " * (0.6 + 0.4 * lit_n.z)");
+        if (col) sb_add(t, " * clamp(%s.r, 0.0, 1.0)", col->name);
+        sb_add(t, ";\n");
+    } else if (!strcmp(v->name, "v_Refl") && (v->type == SB_VEC3 || v->type == SB_VEC4)) {
+        sb_add(t, "  v_Refl%s = vec3(0.5 + 0.5 * lit_r.x, 0.5 - 0.5 * lit_r.z, 0.15 + 0.85 * pow(1.0 - max(dot(lit_n, lit_v), 0.0), 3.0));\n",
+               v->type == SB_VEC4 ? ".xyz" : "");
+        if (v->type == SB_VEC4) sb_add(t, "  v_Refl.w = 1.0;\n");
+    } else if (!strcmp(v->name, "varCoordUVColRG") && v->type == SB_VEC4) {
+        const struct sb_sym *uv = sb_sym_named(vs, SB_ATTRIBUTE, "a_TextureCoordinate");
+        const struct sb_sym *col = sb_sym_named(vs, SB_ATTRIBUTE, "a_Color");
+        const struct sb_sym *opacity = sb_sym_named(vs, SB_UNIFORM, "u_Opacity");
+        sb_add(t, "  varCoordUVColRG = vec4(%s, %s, %s%s);\n", uv && uv->type == SB_VEC2 ? uv->name : "0.0, 0.0",
+               opacity ? "u_Opacity" : "1.0", col ? col->name : "1.0", col ? ".r" : "");
+    } else if (!strcmp(v->name, "v_highlight") && v->type == SB_VEC3) {
+        if (sb_sym_named(vs, SB_UNIFORM, "HighlightColor") && sb_sym_named(vs, SB_UNIFORM, "Highlight"))
+            sb_add(t, "  v_highlight = HighlightColor * Highlight;\n");
+        else
+            sb_add(t, "  v_highlight = vec3(0.0);\n");
+    } else if (!strcmp(v->name, "glasscol") && v->type == SB_VEC3) {
+        sb_add(t, "  glasscol = vec3(0.0);\n");
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+/* Text and pictures of a scrolling list fade out within 1 / u_scrollAreaFadeParameters.y (.w)
+ * pixels before its start .x (after its end .z). Which axis scrolls is in the binary's file name
+ * only (..._vertex_fadeHorizontal.shd): those binaries, by their hash. */
+static int sb_fade_value(struct sb_text *t, const struct sb_shader *vs, const struct sb_sym *v, const char *pos)
+{
+    static const uint64_t horizontal[] = {
+        0x00b485f05a05cbe0u, 0x20595e1eb1ccc2dau, 0x39e610e5fa1cc182u,
+        0xb510adf5f9cb1f38u, 0xbefb6913ba4a5acfu, 0xf827c0b16b37982cu,
+    };
+    const struct sb_sym *area = sb_sym_named(vs, SB_UNIFORM, "u_scrollAreaFadeParameters");
+    const struct sb_sym *list = sb_sym_named(vs, SB_UNIFORM, "u_MC1Matrix");
+    const char *axis = "z";
+    size_t i;
+    if (strcmp(v->name, "vFading") || (v->type != SB_VEC2 && v->type != SB_VEC3) || !area || area->type != SB_VEC4
+        || !list || list->type != SB_MAT4) {
+        return 0;
+    }
+    for (i = 0; i < sizeof horizontal / sizeof horizontal[0]; i++) {
+        if (vs->hash == horizontal[i]) axis = "x";
+    }
+    sb_add(t, "  float fade_at = (u_MC1Matrix * %s).%s;\n", pos, axis);
+    sb_add(t, "  vFading%s = vec2(1.0 + (fade_at - u_scrollAreaFadeParameters.x) * u_scrollAreaFadeParameters.y,\n"
+              "    1.0 + (u_scrollAreaFadeParameters.z - fade_at) * u_scrollAreaFadeParameters.w);\n",
+           v->type == SB_VEC3 ? ".xy" : "");
+    if (v->type == SB_VEC3) sb_add(t, "  vFading.z = 1.0;\n");
+    return 1;
+}
+
+/* The vehicles' lamps: how bright (lightup) and in which colour (col), off unless a uniform says so. */
+static int sb_lamp_value(struct sb_text *t, const struct sb_shader *vs, const struct sb_sym *v)
+{
+    static const char *const lamps[] = { "lamp1", "lamp2", "indicator", "u_EcoLight" };
+    size_t k;
+    int i, n = 0;
+    if (!strcmp(v->name, "lightup") && v->type == SB_FLOAT) {
+        sb_add(t, "  lightup = clamp(0.0");
+        for (k = 0; k < sizeof lamps / sizeof lamps[0]; k++) {
+            const struct sb_sym *u = sb_sym_named(vs, SB_UNIFORM, lamps[k]);
+            if (u && u->type == SB_FLOAT) sb_add(t, " + %s", u->name);
+        }
+        sb_add(t, ", 0.0, 1.0);\n");
+        return 1;
+    }
+    if (strcmp(v->name, "col") || (v->type != SB_VEC3 && v->type != SB_VEC4)) {
+        return 0;
+    }
+    for (i = 0; i < vs->nsyms; i++) {
+        const struct sb_sym *u = &vs->syms[i];
+        if (u->qualifier == SB_UNIFORM && u->type == SB_VEC3 && !u->array && sb_has(u, "lightcol")) {
+            sb_add(t, n++ ? " + %s" : "  col.rgb = (%s", u->name);
+        }
+    }
+    if (n) {
+        const struct sb_sym *eco = sb_sym_named(vs, SB_UNIFORM, "u_EcoLight");
+        sb_add(t, eco && eco->type == SB_FLOAT ? ") * u_EcoLight;\n" : ");\n");
+        if (v->type == SB_VEC4) sb_add(t, "  col.a = 1.0;\n");
+    }
+    return n > 0;
+}
+
+static void sb_lit_colour(struct sb_text *t, const struct sb_shader *fs)
+{
+    const struct sb_sym *uv = sb_sym_named(fs, SB_FRAG_IN, "varCoordUVColRG");
+    int i;
+    sb_add(t, "  c.rgb = %s;\n", sb_sym_named(fs, SB_FRAG_IN, "v_BaseShade") ? "v_BaseShade" : "vec3(0.04)");
+    if (uv && sb_sym_named(fs, SB_UNIFORM, "DiffuseTex")) {
+        sb_add(t, "  c.rgb *= texture2D(DiffuseTex, varCoordUVColRG.xy).rgb;\n");
+    }
+    if (sb_sym_named(fs, SB_UNIFORM, "EnvTex") && sb_sym_named(fs, SB_FRAG_IN, "v_Refl")) {
+        sb_add(t, "  c.rgb += texture2D(EnvTex, v_Refl.xy).rgb * v_Refl.z%s;\n", uv ? " * clamp(varCoordUVColRG.w, 0.0, 1.0)" : "");
+    }
+    if (sb_sym_named(fs, SB_FRAG_IN, "v_highlight")) sb_add(t, "  c.rgb += v_highlight;\n");
+    if (uv) sb_add(t, "  c.a = varCoordUVColRG.z;\n");
+    /* iDrive gives its pictures to the samplers in their order: one the compiler dropped
+     * would hand the next its neighbour's picture (a bump map for the reflection). */
+    for (i = 0; uv && i < fs->nsyms; i++) {
+        const struct sb_sym *s = &fs->syms[i];
+        if (s->qualifier == SB_UNIFORM && s->type == SB_SAMPLER2D && !s->array
+            && strcmp(s->name, "DiffuseTex") && strcmp(s->name, "EnvTex")) {
+            sb_add(t, "  c.r += 1.0e-20 * texture2D(%s, varCoordUVColRG.xy).r;\n", s->name);
+        }
+    }
+}
+
 static char *sb_vertex_source(const struct sb_shader *vs)
 {
     struct sb_text t = { NULL, 0, 0 };
     const struct sb_sym *pos, *m;
     char p[SB_NAME + 32];
-    int i;
+    int i, lit;
 
     sb_add(&t, "/* made from the interface of binary %016llx */\n", (unsigned long long)vs->hash);
     sb_declare(&t, vs, SB_ATTRIBUTE, "attribute");
@@ -433,12 +589,21 @@ static char *sb_vertex_source(const struct sb_shader *vs)
         if (model) sb_add(&t, "%s * ", model->name);
         sb_add(&t, "%s;\n", p);
     }
+    lit = sb_lit(vs) != NULL && pos;
+    if (lit) {
+        sb_add(&t, "  vec3 lit_n = normalize((u_MMatrix * vec4(a_Normal, 0.0)).xyz);\n"
+                   "  vec3 lit_v = normalize(u_CameraWorldPosition - (u_MMatrix * %s).xyz);\n"
+                   "  vec3 lit_r = reflect(-lit_v, lit_n);\n", p);
+    }
     for (i = 0; i < vs->nsyms; i++) {
         const struct sb_sym *v = &vs->syms[i];
-        if (v->qualifier == SB_VERT_OUT && !v->builtin && sb_type(v->type) && !v->array && strncmp(v->name, "gl_", 3)) {
+        if (v->qualifier == SB_VERT_OUT && !v->builtin && sb_type(v->type) && !v->array && strncmp(v->name, "gl_", 3)
+            && !(lit && sb_lit_value(&t, vs, v)) && !sb_lamp_value(&t, vs, v)
+            && !(pos && sb_fade_value(&t, vs, v, p))) {
             sb_varying_value(&t, vs, v);
         }
     }
+    sb_touch(&t, vs, "gl_Position.x");
     sb_add(&t, "}\n");
     return t.s;
 }
@@ -469,6 +634,12 @@ static char *sb_fragment_source(const struct sb_shader *fs, const struct sb_shad
     }
     sb_add(&t, "void main() {\n  vec4 c = vec4(1.0);\n");
 
+    if (vs && sb_lit(vs) && (sb_sym_named(fs, SB_FRAG_IN, "v_BaseShade") || sb_sym_named(fs, SB_FRAG_IN, "varCoordUVColRG"))) {
+        sb_lit_colour(&t, fs);
+        sb_touch(&t, fs, "c.r");
+        sb_add(&t, "  gl_FragColor = c;\n}\n");
+        return t.s;
+    }
     sampler = sb_pick(fs, SB_UNIFORM, SB_SAMPLER2D, NULL);
     if (!sampler) sampler = sb_pick(fs, SB_UNIFORM, SB_SAMPLEREXT, NULL);
     if (sampler) {
@@ -501,11 +672,20 @@ static char *sb_fragment_source(const struct sb_shader *fs, const struct sb_shad
     c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "bright");
     if (!c) c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "intensity");
     if (c) sb_add(&t, "  c.rgb *= %s;\n", c->name);
+    c = sb_sym_named(fs, SB_UNIFORM, "LightOn");
+    if (c && c->type == SB_FLOAT) sb_add(&t, "  c.rgb *= LightOn;\n");
+    c = sb_sym_named(fs, SB_FRAG_IN, "lightup");
+    if (c && c->type == SB_FLOAT) sb_add(&t, "  c.rgb *= lightup;\n");
     c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "alpha");
     if (!c) c = sb_pick(fs, SB_UNIFORM, SB_FLOAT, "opacity");
     if (c) sb_add(&t, "  c.a *= %s;\n", c->name);
+    c = sb_sym_named(fs, SB_FRAG_IN, "vFading");
+    if (c && (c->type == SB_VEC2 || c->type == SB_VEC3)) {
+        sb_add(&t, "  c.a *= clamp(vFading.x, 0.0, 1.0) * clamp(vFading.y, 0.0, 1.0);\n");
+    }
     /* Neither a picture nor a colour is known: nothing, not a white shape. */
     if (!known) sb_add(&t, "  c = vec4(0.0);\n");
+    sb_touch(&t, fs, "c.r");
     sb_add(&t, "  gl_FragColor = c;\n}\n");
     return t.s;
 }

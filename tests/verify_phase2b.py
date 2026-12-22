@@ -93,6 +93,18 @@ def main() -> int:
         time.sleep(10.0)
         sup.gpu.screenshot(os.path.join(shot_dir, "phase2b_menu.png"))
         menu_after = open(os.path.join(shot_dir, "phase2b_menu.png"), "rb").read()
+        # My Vehicle > Vehicle status > Service requirements, a page iDrive draws with its own
+        # framebuffers, and out of it: once the picture stayed on it while iDrive went on.
+        pages = {}
+        for name, steps in (("status", ("turn 3", "push", "key back")), ("service", ("turn 1", "push")), ("left", ("key back",))):
+            for step in steps:
+                ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
+                time.sleep(5.0)
+            path = os.path.join(shot_dir, f"phase2b_{name}.png")
+            sup.gpu.screenshot(path)
+            context = ssh_ok(sup, "cat /tmp/hmi-context", timeout=120.0)
+            state = re.findall(r"StateID=(\d+)", context)
+            pages[name] = (state[-1] if state else "", open(path, "rb").read())
         shaders = ssh_ok(sup, "cat /tmp/sim-shaders.log", timeout=120.0)
         gl_stats = ssh_rc(sup, "cat /tmp/sim-gl.*.log", timeout=120.0)[1]
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
@@ -200,6 +212,10 @@ def main() -> int:
         states = re.findall(r"GraphicalContext: StateID=(\d+)", trace)
         check(bool(states) and states[-1] != "3" and menu_after != menu_before,
               f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
+        opened = [pages[name][0] for name in ("status", "service", "left")]
+        check(opened == ["580", "1307", "580"] and pages["service"][1] != pages["status"][1]
+              and pages["left"][1] != pages["service"][1],
+              f"My Vehicle's service requirements open and close, the picture with them: states {opened}")
         # The cursor's bar (CursorBG mat_bg), by its hashes: the shaders written for it, its
         # mesh stretched over the item by size_x.
         cursor = re.search(r"^program (\d+): vertex bd0d8799b21557fc \(replacement\) "

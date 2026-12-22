@@ -15,6 +15,7 @@
 
 #define ST_PROGRAMS 160
 #define ST_UNIFORMS 24
+#define ST_UNITS 4            /* texture units reported */
 #define ST_TEXTURES 1024
 #define ST_NAME 40
 #define ST_ATTRIBS 8
@@ -46,7 +47,7 @@ struct st_program {
     int na;
     unsigned draws, vertices;
     unsigned frame, frame_draws;  /* the last frame it drew in, and its draws there */
-    GLuint texture;     /* unit 0 at its last draw */
+    GLuint texture[ST_UNITS];  /* the units' at its last draw */
     int blend;
     GLenum src, dst;
     struct st_uniform u[ST_UNIFORMS];
@@ -205,7 +206,7 @@ static void st_draw(GLsizei count)
     }
     st_cur->frame_draws++;
     st_cur->vertices += count > 0 ? (unsigned)count : 0u;
-    st_cur->texture = st_bound[0];
+    memcpy(st_cur->texture, st_bound, sizeof st_cur->texture);
     st_cur->blend = st_blend;
     st_cur->src = st_src;
     st_cur->dst = st_dst;
@@ -258,13 +259,16 @@ static void st_frame(void)
     fprintf(f, "\n");
     for (i = 0; i < st_nprog; i++) {
         struct st_program *p = &st_prog[i];
-        const struct st_texture *t = st_texture(p->texture, 0);
         if (!p->draws) continue;
         fprintf(f, "program %u: %u draws, %u vertices, last in frame %u (%u draws), blend %s", (unsigned)p->id,
                 p->draws, p->vertices, p->frame + 1u, p->frame_draws, p->blend ? "on" : "off");
         if (p->blend) fprintf(f, " 0x%04x 0x%04x", (unsigned)p->src, (unsigned)p->dst);
-        if (p->texture) fprintf(f, ", texture %u (%s %dx%d)", (unsigned)p->texture, st_format(t ? t->format : 0),
-                                t ? t->w : 0, t ? t->h : 0);
+        for (k = 0; k < ST_UNITS; k++) {
+            const struct st_texture *t = st_texture(p->texture[k], 0);
+            if (!p->texture[k]) continue;
+            fprintf(f, k ? "; unit %d: %u (%s %dx%d)" : ", texture unit %d: %u (%s %dx%d)", k, (unsigned)p->texture[k],
+                    st_format(t ? t->format : 0), t ? t->w : 0, t ? t->h : 0);
+        }
         fprintf(f, "\n");
         for (k = 0; k < p->nu; k++) {
             const struct st_uniform *u = &p->u[k];
@@ -405,6 +409,12 @@ GL_APICALL void GL_APIENTRY glUniform1i(GLint location, GLint v0)
 {
     st_set(location, 1, NULL, &v0);
     sim_raw_glUniform1i(location, v0);
+}
+
+GL_APICALL void GL_APIENTRY glUniform1iv(GLint location, GLsizei count, const GLint *value)
+{
+    if (count > 0 && value) st_set(location, 1, NULL, value);
+    sim_raw_glUniform1iv(location, count, value);
 }
 
 GL_APICALL void GL_APIENTRY glUniform2f(GLint location, GLfloat v0, GLfloat v1)

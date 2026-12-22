@@ -1191,6 +1191,13 @@ int main(int argc, char **argv) {
         /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
          * is and a key only asks for the display. */
         car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
+        /* Vehicle (05.00) CarSpeed (221): u16, 1/64 km/h (car data driving.speedActual):
+         * standing still. Climate (71.00) TemperatureExterior (256): u8, half degrees from
+         * -40 (sensors.temperatureExterior; FF none): 20 °C. */
+        static const uint8_t kStill[] = { 0x00, 0x00 };
+        static const uint8_t kOutside[] = { 0x78 };
+        car_store(0x05, 0x00, 0x221, kStill, sizeof kStill, NULL);
+        car_store(0x71, 0x00, 0x256, kOutside, sizeof kOutside, NULL);
         /* The controller at rest: its knob (C46) and its keys (C47); the older one's
          * (C10, C20). */
 #ifdef __X86__

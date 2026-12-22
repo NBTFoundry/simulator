@@ -61,6 +61,7 @@ struct HostGlSurface {
     GLuint color_tex;
     GLuint depth_rbo;
     GLuint stencil_rbo;
+    GLuint guest_fbo; /* the framebuffer the guest has bound (0: its window, `fbo`) */
 };
 
 struct HostCpuTex {
@@ -154,6 +155,9 @@ static FnPixelStorei g_real_pixel_storei = NULL;
 static FnGetInfoLog g_real_get_shader_log = NULL;
 static FnGetInfoLog g_real_get_program_log = NULL;
 static FnGetInfoLog g_real_get_shader_src = NULL;
+static void (GL_APIENTRY *g_real_delete_fbs)(GLsizei, const GLuint *) = NULL;
+static void (GL_APIENTRY *g_real_get_integerv)(GLenum, GLint *) = NULL;
+static struct HostGlSurface *g_run_surf = NULL; /* whose batch runs */
 static GLuint g_active_fbo = 0;
 static uint32_t g_result_bytes = 0;
 static uint32_t g_pack_align = 4;
@@ -176,7 +180,30 @@ static void bump_result_bytes(uint64_t bytes)
 
 static void GL_APIENTRY wrap_bind_framebuffer(GLenum target, GLuint fb)
 {
+    if (g_run_surf) {
+        g_run_surf->guest_fbo = fb;
+    }
     g_real_bind_fb(target, fb == 0 ? g_active_fbo : fb);
+}
+
+/* Deleting the bound framebuffer binds 0, the guest's window. */
+static void GL_APIENTRY wrap_delete_framebuffers(GLsizei n, const GLuint *fbs)
+{
+    g_real_delete_fbs(n, fbs);
+    for (GLsizei i = 0; g_run_surf && fbs && i < n; ++i) {
+        if (fbs[i] != 0 && fbs[i] == g_run_surf->guest_fbo) {
+            wrap_bind_framebuffer(GL_FRAMEBUFFER, 0);
+        }
+    }
+}
+
+/* The guest's window is its framebuffer 0, whatever holds it here. */
+static void GL_APIENTRY wrap_get_integerv(GLenum pname, GLint *v)
+{
+    g_real_get_integerv(pname, v);
+    if (pname == GL_FRAMEBUFFER_BINDING && v && (GLuint)*v == g_active_fbo) {
+        *v = 0;
+    }
 }
 
 static void GL_APIENTRY wrap_pixel_storei(GLenum pname, GLint param)
@@ -475,6 +502,10 @@ static int init_egl(void)
     g_real_get_shader_log = nbtgl_fn.GetShaderInfoLog;
     g_real_get_program_log = nbtgl_fn.GetProgramInfoLog;
     g_real_get_shader_src = nbtgl_fn.GetShaderSource;
+    g_real_delete_fbs = nbtgl_fn.DeleteFramebuffers;
+    g_real_get_integerv = nbtgl_fn.GetIntegerv;
+    nbtgl_fn.DeleteFramebuffers = wrap_delete_framebuffers;
+    nbtgl_fn.GetIntegerv = wrap_get_integerv;
     nbtgl_fn.BindFramebuffer = wrap_bind_framebuffer;
     nbtgl_fn.ReadPixels = wrap_read_pixels;
     nbtgl_fn.PixelStorei = wrap_pixel_storei;
@@ -673,7 +704,11 @@ static int op_gl_run(uint32_t sid, uint32_t cmd_bytes, int is_swap, uint32_t *ou
     g_active_fbo = s->fbo;
     g_result_bytes = is_swap ? 0u : (4u + 4096u);
     g_pack_align = 4u;
-    g_real_bind_fb(GL_FRAMEBUFFER, s->fbo);
+    /* A batch ends wherever the command buffer fills or the guest asks something: the next
+     * one goes on with the guest's framebuffer. (Bound to the window instead, an attachment
+     * meant for the guest's own would replace the window's picture.) */
+    g_run_surf = s;
+    g_real_bind_fb(GL_FRAMEBUFFER, s->guest_fbo ? s->guest_fbo : s->fbo);
 
     int rc = 0;
     if (cmd_bytes > 0) {
@@ -682,6 +717,7 @@ static int op_gl_run(uint32_t sid, uint32_t cmd_bytes, int is_swap, uint32_t *ou
     if (is_swap) {
         glFinish();
     }
+    g_run_surf = NULL;
     g_active_fbo = 0;
     make_comp_current();
 
