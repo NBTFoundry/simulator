@@ -150,7 +150,7 @@ class SimPhone:
 
 def ctl(sup: SimSupervisor, command: str) -> None:
     """The controller (sim-most), as a driver uses it."""
-    rc, out, err = ssh_rc(sup, f"sim-most ctl {command}")
+    rc, out, err = ssh_rc(sup, f"{sup.target.controller} ctl {command}")
     if rc:
         raise RuntimeError(f"sim-most ctl {command}: {(out + err).strip()}")
 

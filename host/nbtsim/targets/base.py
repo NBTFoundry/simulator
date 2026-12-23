@@ -74,6 +74,8 @@ class TargetSpec:
 
     # "qnx", or "linux": the EntryNav2 (entrynav2.py makes its disks and QEMU's command).
     os: str = "qnx"
+    # The simulated car's controller on the unit; `<controller> ctl key menu` presses MENU.
+    controller: str = "/proc/boot/sim-most"
 
     @property
     def plugins_dir(self) -> str:

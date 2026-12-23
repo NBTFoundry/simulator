@@ -24,10 +24,12 @@ import tarfile
 import zlib
 from typing import Iterator, NamedTuple, Optional
 
-# Base system, system, browser and media, pictures (BMW, MINI), iDrive's programs. A later
-# package's file replaces an earlier one's.
+# Base system, system, browser and media, pictures (BMW, MINI), what every brand draws with
+# (templates, fonts, shaders), the cars' pictures, iDrive's programs. A later package's file
+# replaces an earlier one's.
 PACKAGES = (("btld", "000034ac"), ("swfl", "00003bb8"), ("swfl", "00003bbc"),
-            ("swfl", "00003bbd"), ("swfl", "00003bbe"), ("swfl", "00003bbf"))
+            ("swfl", "00003bbd"), ("swfl", "00003bbe"), ("swfl", "00003bc0"),
+            ("swfl", "00003bc2"), ("swfl", "00003bbf"))
 PICTURES = {"bmw": "00003bbd", "mini": "00003bbe"}
 RECORD = re.compile(rb"/tmp/rootfs/([ -~]{1,300})\x00")
 

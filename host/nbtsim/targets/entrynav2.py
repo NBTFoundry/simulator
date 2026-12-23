@@ -38,4 +38,5 @@ ENTRYNAV2_TARGET = TargetSpec(
     opt_layout_dirs=(),
     opt_layout_links=(),
     opt_minimal_prefixes=(),
+    controller="/nbt-sim/bin/sim-most",
 )
