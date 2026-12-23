@@ -26,7 +26,7 @@ from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
-from simtest import changed, check, read_bmp, ssh_ok, ssh_rc  # noqa: E402
+from simtest import changed, check, chosen_tile, read_bmp, ssh_ok, ssh_rc  # noqa: E402
 
 
 def main() -> int:
@@ -83,6 +83,14 @@ def main() -> int:
                     print(f"  (no answer yet: {type(exc).__name__})", flush=True)
         running = "rc=" not in log
         drawn = sup.gpu.screenshot(os.path.join(shot_dir, "idrive_drawn.png"))
+        # MENU in the main menu: the overview of the tiles, left with a press.
+        ssh_ok(sup, "sim-most ctl key menu", timeout=120.0)
+        time.sleep(8.0)
+        overview = os.path.join(shot_dir, "idrive_overview.bmp")
+        sup.gpu.screenshot(overview)
+        tile = chosen_tile(read_bmp(overview)[2], (24, 210, 222, 396))
+        ssh_ok(sup, "sim-most ctl push", timeout=120.0)
+        time.sleep(8.0)
         # The controller: two turns to the right and a press open a menu of the main menu.
         menu_before = open(os.path.join(shot_dir, "idrive_drawn.png"), "rb").read()
         for step in ("turn 1", "turn 1", "push"):
@@ -233,6 +241,8 @@ def main() -> int:
         check("MsgTooShort" not in trace and len(events) >= 3,
               f"iDrive decodes the controller's reports (E5.03) into events: {len(events)}")
         states = re.findall(r"GraphicalContext: StateID=(\d+)", trace)
+        check(tile[0] > 0.5 and tile[1] < 0.05, "MENU in the main menu shows its tiles, the chosen one lit in orange "
+              f"({tile[0]:.0%} of it) over its reflection ({tile[1]:.0%} black)")
         check(bool(states) and states[-1] != "3" and menu_after != menu_before,
               f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
         opened = [pages[name][0] for name in ("status", "service", "left")]

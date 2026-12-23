@@ -128,7 +128,8 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   coverage); the cursor's vertex stages, whose 64 x 60 mesh `size_x`/`size_z` stretch over the
   item; the cursor, background, tile and list materials, whose pictures pack masks in their
   channels (one channel is the shape, the colour comes from the `CO*` uniform); popups,
-  scroll bars, and the car's shadow, badge and lamps.
+  scroll bars, the chosen tile in the overview of the tiles (MENU in the main menu), and the
+  car's shadow, badge and lamps.
   `/tmp/sim-shaders.log` lists each program; `NBT_SIM_SHADER_DUMP=1` writes the made sources to
   `/tmp/shaders-gen/` to start a replacement from. `tools/shd_info.py index|show|find` names
   the binaries of a dump by hash and prints their interfaces.

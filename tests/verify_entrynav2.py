@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from simtest import changed, check, read_bmp, ssh_ok, ssh_rc, wait_until
+from simtest import changed, check, chosen_tile, read_bmp, ssh_ok, ssh_rc, wait_until
 
 from nbtsim.qemu import SimSupervisor
 from nbtsim.ssh_util import wait_for_ssh
@@ -92,6 +92,14 @@ def gates(sup: SimSupervisor, screen: Screen) -> None:
 
     print("\n=== Gate 3: the controller ===", flush=True)
     time.sleep(3.0)
+    ctl(sup, "key menu")
+    time.sleep(3.0)
+    tile = chosen_tile(screen.take("overview").rows, (22, 186, 198, 350))
+    check(tile[0] > 0.5 and tile[1] < 0.05,
+          f"MENU shows all tiles, the chosen one lit in orange ({tile[0]:.0%}) over its reflection ({tile[1]:.0%} black)")
+    ctl(sup, "push")
+    check(wait_until(lambda: main_menu(screen), 15.0, 1.0), "a press goes back to the main menu")
+    time.sleep(2.0)
     first = screen.take("first").cursor()
     ctl(sup, "turn 1")
     time.sleep(1.0)

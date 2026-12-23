@@ -67,6 +67,17 @@ def changed(a: Rows, b: Rows, top: int = 60) -> int:
     return count
 
 
+def chosen_tile(rows: Rows, box: tuple[int, int, int, int]) -> tuple[float, float]:
+    """iDrive's overview of its tiles: the part of the chosen tile (left, top, right, bottom)
+    that is orange or brown, and the part of the strip below it that is quite black (its floor is
+    a dark grey: black there is a shape drawn without its mask)."""
+    left, top, right, bottom = box
+    points = [tuple(rows[y][3 * x:3 * x + 3]) for y in range(top, bottom, 3) for x in range(left, right, 3)]
+    below = [tuple(rows[y][3 * x:3 * x + 3]) for y in range(bottom + 12, bottom + 90, 3) for x in range(left, right, 3)]
+    return (sum(r > 60 and r > 2 * g and g >= b for r, g, b in points) / len(points),
+            sum(max(p) < 4 for p in below) / len(below))
+
+
 class Background:
     """An SSH command running while the test looks at the guest."""
 
