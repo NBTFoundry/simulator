@@ -58,13 +58,17 @@ def run_logged(command: list[str], checkout: str, log: str, mode: str = "w") -> 
         raise SystemExit("manager_gate: the build failed:\n" + "\n".join(tail))
 
 
+def apps_key() -> str:
+    return os.environ.get("NBT_SIM_APPS_KEY", os.path.join(KEYS, "test-app-public.pem"))
+
+
 def build_linux(checkout: str, out: str, name: str, key: str) -> str:
     """EntryNav2's programs (the manager's linux.mk), packed as its release."""
     toolchain, log = setting("NBT_TOOLCHAIN"), os.path.join(out, "build.log")
     built, release = os.path.join(out, "build", "entrynav2"), os.path.join(out, "manager.nbtr")
     print(f"manager_gate: building {checkout} at {name} for EntryNav2 (log {log})", flush=True)
     run_logged(["nice", "make", f"-j{os.cpu_count() or 1}", "linux", f"NBT_TOOLCHAIN={toolchain}",
-                f"BUILD_DIR={os.path.join(out, 'build')}"], checkout, log)
+                f"APPS_PUBLIC_KEY={apps_key()}", f"BUILD_DIR={os.path.join(out, 'build')}"], checkout, log)
     run_logged([sys.executable, "-B", os.path.join(checkout, "tools", "package_release.py"),
                 "--launcher", f"{built}/nbt-manager-launcher", "--gui", f"{built}/nbt-manager-gui",
                 "--worker", f"{built}/nbt-managerd", "--plugin-dir", f"{built}/NbtManager",
@@ -92,7 +96,7 @@ def build(checkout: str, target: str) -> str:
     keys = {
         "MANAGER_SIGNING_KEY": signing_key,
         "MANAGER_PUBLIC_KEY": os.environ.get("NBT_SIM_MANAGER_KEY", os.path.join(KEYS, "manager-public.pem")),
-        "APPS_PUBLIC_KEY": os.environ.get("NBT_SIM_APPS_KEY", os.path.join(KEYS, "test-app-public.pem")),
+        "APPS_PUBLIC_KEY": apps_key(),
     }
     variables = dict(
         keys,
