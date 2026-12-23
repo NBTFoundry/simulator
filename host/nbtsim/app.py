@@ -309,7 +309,7 @@ def cmd_install_desktop(args: argparse.Namespace) -> int:
     exec_ = os.path.join(paths.ROOT, "bin", "nbt-sim")
     if "/.worktrees/" in exec_:
         print(f"note: {exec_} is in a task worktree; run this from the main checkout for lasting entries")
-    data = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     apps = os.path.join(data, "applications")
     icons = os.path.join(data, "icons", "hicolor", "scalable", "apps")
     os.makedirs(apps, exist_ok=True)

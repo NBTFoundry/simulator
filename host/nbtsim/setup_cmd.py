@@ -35,7 +35,7 @@ QNX_UNITS = ("evo", "nbt")
 SUBMODULES = {"": ["third_party/sdk"], "evo": ["third_party/u-boot", "third_party/bsp-qnx65-qemu-virt-a15"]}
 # What the shared parts, the two QNX units and each unit need: (what is looked for,
 # Debian/Ubuntu, Fedora, Arch). A name is a program (or one of several, "|"), "pc:" a pkg-config
-# module, "lib:" a library, "lib32:" a 32-bit one, "/" a file.
+# module, "lib:" a library, "lib32:" a 32-bit one, "/" a file; "aur:" is a package pacman does not have.
 PACKAGES = {
     "": (
         ("git", "git", "git", "git"),
@@ -72,7 +72,7 @@ PACKAGES = {
     "entrynav2": (
         ("qemu-system-arm", "qemu-system-arm", "qemu-system-arm", "qemu-system-arm"),
         ("arm-linux-gnueabihf-gcc|arm-linux-gnu-gcc", "gcc-arm-linux-gnueabihf", "gcc-arm-linux-gnu",
-         "arm-linux-gnueabihf-gcc"),
+         "aur:arm-linux-gnueabihf-gcc"),
         ("bc", "bc", "bc", "bc"),
         ("perl", "perl", "perl", "perl"),
         ("patch", "patch", "patch", "patch"),
@@ -137,7 +137,11 @@ def parts(units: list[str]) -> list[str]:
 def install_line(rows: list[tuple[str, ...]]) -> str:
     for tool, column, command in INSTALL:
         if shutil.which(tool):
-            return f"{command} {' '.join(dict.fromkeys(row[column] for row in rows))}"
+            names = list(dict.fromkeys(row[column] for row in rows))
+            aur = [name[4:] for name in names if name.startswith("aur:")]
+            listed = [name for name in names if not name.startswith("aur:")]
+            return "\n  ".join(([f"{command} {' '.join(listed)}"] if listed else [])
+                               + ([f"and from the AUR: {' '.join(aur)}"] if aur else []))
     return "install (Debian's names): " + " ".join(dict.fromkeys(row[1] for row in rows))
 
 

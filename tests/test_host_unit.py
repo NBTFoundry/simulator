@@ -449,6 +449,13 @@ class TestSetup(unittest.TestCase):
             self._folders("--units", "evo2")
         self.assertNotIn("qnx", setup_cmd.parts(["entrynav2"]))
 
+    def test_the_install_line_names_the_aur_apart(self) -> None:
+        rows = [("bc", "bc", "bc", "bc"), ("x", "gcc-x", "gcc-x", "aur:x-gcc")]
+        with mock.patch.object(setup_cmd.shutil, "which", lambda tool, path=None: tool == "pacman"):
+            self.assertEqual(setup_cmd.install_line(rows), "sudo pacman -S --needed bc\n  and from the AUR: x-gcc")
+        with mock.patch.object(setup_cmd.shutil, "which", lambda tool, path=None: tool == "dnf"):
+            self.assertEqual(setup_cmd.install_line(rows), "sudo dnf install bc gcc-x")
+
     def test_every_package_has_a_name_for_each_system(self) -> None:
         for rows in setup_cmd.PACKAGES.values():
             for row in rows:
