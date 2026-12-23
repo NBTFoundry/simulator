@@ -75,7 +75,8 @@ host: $(HOST_BIN)
 $(BUILD_DIR) $(GL_GEN_DIR) $(GL_INC_DIR) $(HOST_BUILD_DIR):
 	mkdir -p $@
 
-$(GL_INC_DIR)/.stamp: | $(GL_INC_DIR)
+# Of the Makefile too: an older checkout's folder lacks the headers added since.
+$(GL_INC_DIR)/.stamp: Makefile | $(GL_INC_DIR)
 	mkdir -p $(GL_INC_DIR)/GLES2 $(GL_INC_DIR)/KHR $(GL_INC_DIR)/EGL
 	cp /usr/include/EGL/egl.h /usr/include/EGL/eglplatform.h $(GL_INC_DIR)/EGL/
 	cp /usr/include/GLES2/gl2.h /usr/include/GLES2/gl2platform.h $(GL_INC_DIR)/GLES2/
