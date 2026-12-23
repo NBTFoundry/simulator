@@ -67,6 +67,15 @@ def _coding(cache: str) -> bytes:
         return entrynav2_coding.coding(tables, entrynav2_coding.read_conf(fh))
 
 
+def _shaders() -> dict[str, str]:
+    """GLSL for the unit's binary shaders: the NBT EVO's files, under this unit's hashes too."""
+    evo = os.path.join(paths.ROOT, "guest", "evo", "hmi", "shaders")
+    files = {name: os.path.join(evo, name) for name in sorted(os.listdir(evo)) if name.endswith(".glsl")}
+    with open(os.path.join(GUEST, "shaders.map"), encoding="utf-8") as fh:
+        rows = [line.split() for line in fh if line.strip() and not line.startswith("#")]
+    return files | {f"{here}.glsl": files[f"{there}.glsl"] for here, there, _ in rows}
+
+
 def build_sim_disk(target: TargetSpec, cache: str) -> None:
     """/nbt-sim: guest/entrynav2 and the Makefile's programs (build/entrynav2/root)."""
     tar_path = os.path.join(cache, "sim.tar")
@@ -83,6 +92,11 @@ def build_sim_disk(target: TargetSpec, cache: str) -> None:
         built = os.path.join(paths.ROOT, "build", target.id, "root")
         for name in sorted(os.listdir(built)) if os.path.isdir(built) else []:
             tar.add(os.path.join(built, name), name, filter=plain)
+        folder = tarfile.TarInfo("shaders")
+        folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+        tar.addfile(folder)
+        for name, path in _shaders().items():
+            tar.add(path, f"shaders/{name}", filter=plain)
         with open(os.path.join(cache, "passwd"), encoding="utf-8") as fh:
             shadow = _shadow(fh.read(), target.default_ssh_password)
         for name, body in ("shadow", shadow), ("coding.bin", _coding(cache)):

@@ -9,7 +9,8 @@
  * when both stages of a program are known, gives the host GLSL for them:
  *
  *   1. a replacement written for that very binary, if one exists:
- *      $NBT_SIM_SHADER_DIR (default /tmp/shaders), then /proc/boot/hmi/shaders,
+ *      $NBT_SIM_SHADER_DIR (default /tmp/shaders), then /proc/boot/hmi/shaders
+ *      (Linux: /nbt-sim/shaders),
  *      file <hash>.glsl, <hash> = 16 hex digits, FNV-1a 64 of the binary;
  *   2. else a shader made from the interface alone: position through the matrices it
  *      names, texture by its first sampler and coordinate, colour by what it calls colour
@@ -28,6 +29,11 @@
 #include <sys/stat.h>
 
 #define SB_FORMAT_SGX 0x8C0Au
+#ifdef __linux__
+#define SB_SHADERS "/nbt-sim/shaders"
+#else
+#define SB_SHADERS "/proc/boot/hmi/shaders"
+#endif
 #define SB_MAGIC 0x38B4FA10u
 #define SB_MAX_SYMS 96
 #define SB_NAME 64
@@ -721,7 +727,7 @@ static char *sb_replacement(uint64_t hash)
 {
     const char *dir = getenv("NBT_SIM_SHADER_DIR");
     char *text = sb_read_file(dir && *dir ? dir : "/tmp/shaders", hash);
-    return text ? text : sb_read_file("/proc/boot/hmi/shaders", hash);
+    return text ? text : sb_read_file(SB_SHADERS, hash);
 }
 
 static void sb_dump(uint64_t hash, const char *text)

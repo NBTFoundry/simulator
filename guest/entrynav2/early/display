@@ -8,5 +8,5 @@ export NOTIFY_SOCKET=@/org/freedesktop/systemd1/notify WL_COMPOSITOR_CONFIG=/nbt
 # winston looks for its plugins in one folder: the unit's, and the simulator's output.
 mkdir -p /run/nbt-sim/winston
 ln -s /usr/lib/libwlxs-*.so /nbt-sim/lib/libwlxs-*.so /run/nbt-sim/winston/
-NBT_SIM_DEBUG=1 /usr/bin/winston > /tmp/nbt-sim/winston.log 2>&1 &
+/usr/bin/winston > /tmp/nbt-sim/winston.log 2>&1 &
 echo $! > /tmp/winston.pid

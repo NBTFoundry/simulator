@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MPL-2.0
+# The NBT EVO's shader replacements (guest/evo/hmi/shaders) for this unit's binaries of the same
+# name and interface: <hash here> <hash there> <name>. Equal hashes need no line.
+bc70a38a97c30318 3e18bccfd95fbb9d M_CAR_MGRO_GROUND.frag.shd
+0cad6644670110b5 6f1426beb3800bfe M_CAR_MLFG_LIGHTFOG.frag.shd
+8732681db1c384e1 1d33d248c6ed2c60 Text_fragment.shd
+c65c3a7c835e31cd f096d48abf0a5fa4 Text_fragment_fade.shd
+6f27a28cbf506562 235af1c11864a5ed mat_bg.frag.shd
+75f74bd2b47cac4a 235af1c11864a5ed mat_bg.frag.shd
+1634b3b4c1421409 8014e77c35d3d563 mat_dotglow.frag.shd
+a58252fb38a59a08 6c1f6c79dad94816 mat_edge.frag.shd
+8e66af4ab145d7a1 2bb4f2a418d2b58b mat_edge.vert.shd
+ba412dac0a0b20a9 2bb4f2a418d2b58b mat_edge.vert.shd
+584c10090e1c2135 29923bfc35672c18 mat_edge1.vert.shd
+ea765cd2742e603e 818ad7dc6a97cdd3 mat_edge_inner_touch.vert.shd
+28feede1e9a85bf4 818ad7dc6a97cdd3 mat_edge_inner_touch_b.vert.shd
+45c3f04f59bbf615 055e7864b65cb0de mat_fb_mirrored.frag.shd
+7f5bb53de9288822 259a41efd4e88909 mat_fb_popup_bg.frag.shd
+36dd9475f0f71286 971f03593108ff01 mat_fb_popup_shadow1.frag.shd
+4fbfc72827b98f9a 2bb4f2a418d2b58b mat_flare1.vert.shd
+205af5fb2d431544 58dc72f251fb2966 mat_frame_touch.vert.shd
+659e4c2047d827f7 131c298a9f148a47 mat_glow.frag.shd
+bc799c90f317e53e c52ae464ad188001 mat_highlight_main.frag.shd
+33a2f291d86a0a48 24f13799dbe33c34 mat_hl.frag.shd
+6652b689db7176ca b7ca803900af63c7 mat_line.frag.shd
+2680b7c1ad7e479a 1d3a1943ba2c2c29 mat_list_edge_l.frag.shd
+50afbee0acbf4a51 287527f0b901f74e mat_list_edge_l1.frag.shd
+06f3f1900466deff c6f82731005ce8ec mat_main_edge_glow4.frag.shd
+1820738f8647d5d7 22a6a25e46d148d6 mat_player_mirrored.frag.shd
+7213cd5dfa33ad0f d280d24301cc2f98 mat_popup_bg.frag.shd
+74d6e6c063a531df 0ad5c0f9dd09d760 mat_reflection.frag.shd
+32addc4c4c8c9632 f084a465580c1f65 mat_sky.frag.shd
+3a1c4dd8ce054a81 34d1a45a81bd1d9f mat_subline.frag.shd
