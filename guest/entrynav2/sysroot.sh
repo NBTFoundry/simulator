@@ -24,5 +24,7 @@ LIST
 find "$out.new" -type l -lname '/*' | while read -r link; do
     ln -sfn "$(realpath -m --relative-to="$(dirname "$link")" "$out.new$(readlink "$link")")" "$link"
 done
+# GCC 16 links this by itself, with nothing in it these programs use.
+printf '!<arch>\n' > "$out.new/usr/lib/arm-linux-gnueabihf/libatomic_asneeded.a"
 rm -rf "$out"
 mv "$out.new" "$out"

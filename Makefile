@@ -194,7 +194,7 @@ SYSROOT_LIB := $(SYSROOT)/usr/lib/arm-linux-gnueabihf
 # A distribution's cross compiler looks at its own C library first: these come before it.
 GUEST_CC     = $(GUEST_CROSS)gcc --sysroot=$(abspath $(SYSROOT)) -nostdinc -isystem $(shell $(GUEST_CROSS)gcc -print-file-name=include) \
                -isystem $(SYSROOT)/usr/include/arm-linux-gnueabihf -isystem $(SYSROOT)/usr/include \
-               -B$(SYSROOT_LIB) -L$(SYSROOT_LIB) -L$(SYSROOT)/lib/arm-linux-gnueabihf -march=armv7-a -mfpu=neon -mfloat-abi=hard \
+               -B$(SYSROOT_LIB) -L$(SYSROOT_LIB) -L$(SYSROOT)/lib/arm-linux-gnueabihf -Wl,-rpath-link,$(SYSROOT)/lib/arm-linux-gnueabihf -march=armv7-a -mfpu=neon -mfloat-abi=hard \
                -std=gnu11 -O2 -Wall -Wextra -Wno-unused-result -static-libgcc -Icommon -Iguest/entrynav2
 GUEST_LIB    = $(GUEST_CC) -shared -fPIC
 SCREEN_H    := guest/entrynav2/screen_proto.h guest/entrynav2/screen_client.h common/sim_gpu_proto.h
