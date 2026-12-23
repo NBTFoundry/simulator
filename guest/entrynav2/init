@@ -53,7 +53,7 @@ units=/run/nbt-sim/system
 mkdir -p "$units"
 cp -a /etc/systemd/system/. "$units"
 rm -rf "$units"/*.wants
-cp /nbt-sim/units/* "$units"
+cp -r /nbt-sim/units/* "$units"
 # It forwards the kernel's log and /proc to the diagnostic log, for a whole processor's work.
 ln -sf /dev/null "$units/dlt-system.service"
 while read -r target service; do
