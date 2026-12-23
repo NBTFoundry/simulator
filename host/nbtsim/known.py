@@ -15,7 +15,10 @@ MANAGER = "nbt-manager"
 FOCUS = "loses iDrive's focus after ten uses"
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
             "driver's source not back", "check broke off", FOCUS)
-VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86)?\.nbt$")
+VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86|-entrynav2)?\.nbt$")
+# NBT EVO's applications are tried on the EntryNav2, which runs those made with a recent SDK. What
+# the manager, or its runner, says of the others.
+OTHER_UNIT = re.compile("this application is for another head unit|made before this head unit was supported")
 
 
 def load(path: str = FILE) -> list[dict]:
@@ -39,8 +42,15 @@ def of_manager(problem: str, version: str, target: str) -> bool:
                for e in load())
 
 
+def for_other_unit(package: str, target: str, said: str) -> bool:
+    """The EntryNav2 rightly does not run this one: an NBT EVO package, refused as such."""
+    return target == "entrynav2" and not package.endswith("-entrynav2.nbt") and OTHER_UNIT.search(said) is not None
+
+
 def problems(row: dict) -> list[str]:
     """What is wrong with one application of the sweep, in the words of PROBLEMS."""
+    if row.get("other_unit"):
+        return []
     if not row["installed"]:
         return ["not installed"]
     if not row["started"]:

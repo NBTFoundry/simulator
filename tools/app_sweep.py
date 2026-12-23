@@ -8,7 +8,8 @@ car), opened with the controller, left running --seconds, its picture, sound, lo
 crash reports taken, then left with BACK, held until it goes (at most the 5 s after which the
 manager's forced escape stops it). A report (report.md) and the screenshots go to --out.
 NBT EVO needs the full image (iDrive, where the manager takes the controller): the manager is
-opened from its entry in Media/Radio.
+opened from its entry in Media/Radio. The EntryNav2 gets NBT EVO's packages where the catalog has
+none of its own; those the manager or its runner refuses as made for another unit do not count.
 
   tools/app_sweep.py [--target nbt] [--only doom,gauges] [--seconds 15] [--self-test] [packages...]
 
@@ -75,7 +76,7 @@ STATUS_LOUD = re.compile(r"loud (\d+) heard (\d+) not")
 
 def unheard_frames(sup: SimSupervisor) -> int:
     """Loud frames played so far into an input whose audio connection was not built (NBT EVO)."""
-    if sup.target.qemu_sound:
+    if sup.target.qemu_sound or sup.target.os == "linux":
         return 0
     return sum(int(n) for _, n in STATUS_LOUD.findall(ssh_rc(sup, "sim-ioamp status", timeout=60.0)[1]))
 
@@ -87,7 +88,7 @@ def connections(sup: SimSupervisor) -> list[str]:
 def source_back(sup: SimSupervisor) -> Optional[bool]:
     """Whether the car plays the driver's music again and nothing of ours is left built (None:
     no audio connections on this unit). The manager's mixer closes 3 s after the last sound."""
-    if sup.target.qemu_sound:
+    if sup.target.qemu_sound or sup.target.os == "linux":
         return None
     return wait_for(lambda: sorted(connections(sup)) == sorted(["0x1c1", MUSIC]), 15.0)
 
@@ -134,12 +135,13 @@ def crashes(phone: SimPhone, app: str) -> list[str]:
 def new_row(package: str) -> dict:
     return {"package": os.path.basename(package), "app": "?", "installed": False, "started": False,
             "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
-            "broke_off": False,
+            "broke_off": False, "other_unit": False,
             "note": ""}
 
 
 # A fixed amount of shell work, timed at priority 10 (the unit's default, below applications and
-# iDrive): an application that keeps the CPU at its own priority starves it.
+# iDrive; as any other program on the EntryNav2): an application that keeps the CPU at its own
+# priority starves it.
 BUSY = "/tmp/sweep-busy.sh"
 BUSY_SCRIPT = b"i=0\nwhile test $i -lt 3000\ndo i=$((i+1))\ndone\n"
 STARVED = 20.0
@@ -149,7 +151,7 @@ def low_priority_seconds(sup: SimSupervisor) -> Optional[float]:
     """How long the work takes at priority 10 now (None: not done in STARVED seconds)."""
     start = time.monotonic()
     try:
-        rc = ssh_rc(sup, f"on -p 10 sh {BUSY}", timeout=STARVED)[0]
+        rc = ssh_rc(sup, f"{'' if sup.target.os == 'linux' else 'on -p 10 '}sh {BUSY}", timeout=STARVED)[0]
     except subprocess.TimeoutExpired:
         return None
     return round(time.monotonic() - start, 1) if rc == 0 else None
@@ -180,7 +182,7 @@ def end_app(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> bool:
     its processes ended from the shell, as no driver can, so the next one starts clean."""
 
     def pids() -> list[str]:  # not from the manager, which may be closed
-        listing = ssh_rc(sup, "pidin -f a arg", timeout=60.0)[1]
+        listing = ssh_rc(sup, "ps -o pid,args" if sup.target.os == "linux" else "pidin -f a arg", timeout=60.0)[1]
         return [line.split()[0] for line in listing.splitlines()
                 if f"/apps/{app}/" in line and line.split()[0].isdigit()]
 
@@ -191,6 +193,21 @@ def end_app(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> bool:
             wait_for(lambda: not pids(), seconds, 1.0)
     open_manager(sup, entry)
     return wait_for(lambda: not phone.apps().get(app, ("", False))[1], 10.0)
+
+
+def what_runs(sup: SimSupervisor) -> str:
+    """The unit's threads, where the manager's processes wait, and who has the CPU (times twice, 10 s
+    apart), for whoever reads the report of an application that broke the sweep off."""
+    if sup.target.os == "linux":
+        return ssh_rc(sup, "top -b -n 1; for t in /proc/[0-9]*/task/*; do echo $t $(cat $t/comm $t/wchan); done", timeout=60.0)[1]
+    listing = ssh_rc(sup, "pidin -f anpJB; pidin -f a arg", timeout=60.0)[1]
+    text = [listing]
+    for pid in sorted({l.split()[0] for l in listing.splitlines() if "/nbt-manager/" in l and l.split()[0].isdigit()}):
+        text.append(f"\n== {pid}\n" + ssh_rc(sup, f"pidin -p {pid} regs", timeout=60.0)[1])
+    for _ in range(2):
+        text.append("\n== times\n" + ssh_rc(sup, "pidin times", timeout=60.0)[1])
+        time.sleep(10.0)
+    return "".join(text)
 
 
 def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float, out: str, row: dict,
@@ -205,6 +222,13 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
     added = sorted(set(phone.apps()) - set(before))
     if not row["installed"] or len(added) != 1:
         row["note"] = " ".join(result[1:]) or "not installed"
+        row["other_unit"] = known.for_other_unit(package, sup.target.id, row["note"])
+        if row["other_unit"]:  # OK, as a driver: the manager still ends this session, and with it a next upload
+            wait_for(lambda: shown_screen(sup) == "result", 10.0)
+            time.sleep(1.5)
+            ctl(sup, "push")
+            wait_for(lambda: shown_screen(sup) == "apps", 5.0)
+            return
         name = os.path.basename(package)
         sup.gpu.screenshot(os.path.join(out, f"{name}.not-installed.png"))
         with open(os.path.join(out, f"{name}.manager.log"), "w", encoding="utf-8") as fh:
@@ -225,6 +249,7 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
     row["unheard"] = unheard_frames(sup) - unheard
     log = phone.app_log(app)
     row["log"] = len(log)
+    row["other_unit"] = not row["running"] and known.for_other_unit(package, sup.target.id, log)
     with open(os.path.join(out, f"{app}.log"), "w", encoding="utf-8") as fh:
         fh.write(log)
     found = crashes(phone, app)
@@ -315,6 +340,8 @@ def apps_summary(rows: list[dict], target: str) -> tuple[bool, str]:
         new += [f"{name} ({', '.join(bad)})"] if bad else []
         old += [f"{name} ({', '.join(listed)})"] if listed else []
     text = f"apps: {'FAILED: ' + '; '.join(new) if new else 'OK'}, {len(rows)} tried"
+    others = sum(r["other_unit"] for r in rows)
+    text += f", {others} of them not made for this unit" if others else ""
     return not new, text + (f", known problem: {'; '.join(old)}" if old else "")
 
 
@@ -328,7 +355,8 @@ def report(rows: list[dict], manager: str, target: str, out: str) -> str:
     for r in rows:
         new, old, gone = known.split(r, target, entries)
         result = "; ".join([f"**{p}**" for p in new] + [f"known: {p}" for p in old] +
-                           [f"known problem not seen: {p}" for p in gone]) or "pass"
+                           [f"known problem not seen: {p}" for p in gone]) or \
+            ("not made for this unit" if r["other_unit"] else "pass")
         back = "-" if r["source_back"] is None else yes(r["source_back"])
         lines.append(f"| {r['package']} | {yes(r['installed'])} | {yes(r['started'])} | {yes(r['running'])} | "
                      f"{yes(r['picture'])} | {r['sound']} | {r['unheard']} | {back} | {r['log']} | {r['crashes'] or 'none'} | "
@@ -343,7 +371,7 @@ def report(rows: list[dict], manager: str, target: str, out: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("packages", nargs="*")
-    parser.add_argument("--target", choices=("nbt", "evo"), default="nbt")
+    parser.add_argument("--target", choices=("nbt", "evo", "entrynav2"), default="nbt")
     parser.add_argument("--release", help="the manager release (default: the newest cached one)")
     parser.add_argument("--catalog", default=catalog.CATALOG)
     parser.add_argument("--only", default="", help="application ids, comma-separated (catalog names' prefix)")
@@ -389,14 +417,18 @@ def main() -> int:
             raise SystemExit("app_sweep: the guest's SSH did not come up")
         if target.hmi_partition:  # iDrive's partition, where the plugin goes
             ssh_rc(sup, f"mount -uw {target.hmi_partition}")
-        rc, text, err = bootstrap_manager(sup, release, release, timeout=300.0)
-        if rc or "INSTALLED" not in text:
-            raise SystemExit(f"app_sweep: NBT Manager {manager} not installed: {(text + err).strip()[:300]}")
-        ssh_rc(sup, f"{LAUNCHER} --refresh-setup", timeout=300.0)
-        ssh_rc(sup, f"touch {DEBUG_LOG} && chmod 600 {DEBUG_LOG}")
-        # The sweep's own way in (sshd from inetd) above the applications' priorities, so that one
-        # keeping the CPU cannot lock it out; the priority 10 work above shows that one instead.
-        ssh_rc(sup, "slay inetd; on -p 30 /bin/inetd")
+        linux = target.os == "linux"
+        if linux:
+            drive.install_release(sup, release)  # and the unit restarted, iDrive up with it
+        else:
+            rc, text, err = bootstrap_manager(sup, release, release, timeout=300.0)
+            if rc or "INSTALLED" not in text:
+                raise SystemExit(f"app_sweep: NBT Manager {manager} not installed: {(text + err).strip()[:300]}")
+            ssh_rc(sup, f"{LAUNCHER} --refresh-setup", timeout=300.0)
+            ssh_rc(sup, f"touch {DEBUG_LOG} && chmod 600 {DEBUG_LOG}")
+            # The sweep's own way in (sshd from inetd) above the applications' priorities, so that one
+            # keeping the CPU cannot lock it out; the priority 10 work above shows that one instead.
+            ssh_rc(sup, "slay inetd; on -p 30 /bin/inetd")
         ssh_rc(sup, f"cat > {BUSY}", stdin_data=BUSY_SCRIPT)
         base = low_priority_seconds(sup)
         print(f"app_sweep: priority 10 work takes {base} s with no application", flush=True)
@@ -409,7 +441,7 @@ def main() -> int:
             # The driver's music, before iDrive starts: in a car it plays already then, and one that
             # comes later takes iDrive to its screen.
             ssh_rc(sup, f"sim-most ctl conn build {MUSIC}")
-        if idrive:
+        if idrive and not linux:
             print("app_sweep: starting iDrive", flush=True)
             entry = start_idrive(sup)
         phone = SimPhone(sup)
@@ -432,19 +464,7 @@ def main() -> int:
                     try:  # the unit's threads then, for whoever reads the report
                         name = row["app"] if row["app"] != "?" else os.path.basename(package)
                         with open(os.path.join(out, f"{name}.threads.txt"), "w", encoding="utf-8") as fh:
-                            listing = ssh_rc(sup, "pidin -f anpJB; pidin -f a arg", timeout=60.0)[1]
-                            fh.write(listing)
-                            # The manager's processes' registers: where a hung one waits.
-                            pids = sorted({l.split()[0] for l in listing.splitlines()
-                                           if "/nbt-manager/" in l and l.split()[0].isdigit()})
-                            for pid in pids:
-                                fh.write(f"\n== {pid}\n")
-                                fh.write(ssh_rc(sup, f"pidin -p {pid} regs", timeout=60.0)[1])
-                            # Who has the CPU: times twice, 10 s apart.
-                            for _ in range(2):
-                                fh.write("\n== times\n")
-                                fh.write(ssh_rc(sup, "pidin times", timeout=60.0)[1])
-                                time.sleep(10.0)
+                            fh.write(what_runs(sup))
                     except Exception:
                         pass
                     if row["app"] != "?":  # not left running under the next ones

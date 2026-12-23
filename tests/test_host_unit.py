@@ -868,6 +868,16 @@ class TestKnownProblems(unittest.TestCase):
                          (["ended by itself"], ["starves the unit"], []))
         self.assertEqual(split(self.row(), "evo", [self.ENTRY]), ([], [], ["starves the unit"]))
         self.assertEqual(version_of("doom-1.4.0-x86.nbt"), "1.4.0")
+        self.assertEqual(version_of("doom-1.5.0-entrynav2.nbt"), "1.5.0")
+
+    def test_made_for_another_unit(self) -> None:
+        from nbtsim.known import for_other_unit
+
+        said = "failed Package rejected: this application is for another head unit"
+        self.assertTrue(for_other_unit("gauges-0.21.1.nbt", "entrynav2", said))
+        self.assertFalse(for_other_unit("gauges-0.21.1.nbt", "evo", said))
+        self.assertFalse(for_other_unit("gauges-0.22.0-entrynav2.nbt", "entrynav2", said))
+        self.assertFalse(for_other_unit("gauges-0.21.1.nbt", "entrynav2", "failed Package rejected"))
 
     def test_the_list(self) -> None:
         from nbtsim import known

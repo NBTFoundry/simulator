@@ -44,6 +44,11 @@ SIMULATOR_NBT: dict[str, tuple[str, str, str]] = {
     "unit.wifi": ("s", r"^no Wi-Fi Direct$", "no Wi-Fi Direct in the NBT simulator"),
 }
 
+# The EntryNav2's phones use its own access point.
+SIMULATOR_ENTRYNAV2: dict[str, tuple[str, str, str]] = {
+    "unit.wifi": ("s", r"^no Wi-Fi Direct$", "the EntryNav2 has no Wi-Fi Direct"),
+}
+
 # With no test application in the release nothing plays and nothing is asked.
 NOTHING_RAN: dict[str, tuple[str, str, str]] = {
     "manager.audio": ("s", r"^no mixer$", "no test application: nothing played"),
@@ -67,7 +72,8 @@ def accepted(key: str, result: str, detail: str, target: str = "evo", nothing_ra
         return None
     if result == "s" and detail in NOT_HERE:
         return "not for this unit"
-    tables = [SIMULATOR] + ([SIMULATOR_NBT] if target == "nbt" else []) + ([NOTHING_RAN] if nothing_ran else [])
+    tables = [SIMULATOR] + ([SIMULATOR_NBT] if target == "nbt" else []) + \
+        ([SIMULATOR_ENTRYNAV2] if target == "entrynav2" else []) + ([NOTHING_RAN] if nothing_ran else [])
     for table in tables:
         known = table.get(key)
         if known and result in known[0] and (not known[1] or re.search(known[1], detail)):

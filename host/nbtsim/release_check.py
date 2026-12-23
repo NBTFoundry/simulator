@@ -13,8 +13,7 @@ tools/manager_gate.py builds it), a published version (--version), or files
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
               leaves them out, --only picks some), then 64 of them at once (--fill)
 
-EntryNav2 has the gate alone, and only when --targets names it: NBT Manager for it is being
-written (no release, no window, no applications yet).
+EntryNav2 only when --targets names it, until NBT Manager is released for it.
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed; an application's known problem (known-problems.json) is named there and
@@ -105,8 +104,8 @@ def run(args: argparse.Namespace) -> int:
             env.update(NBT_SIM_ENTRYNAV2_RELEASE=release, NBT_SIM_CACHE=paths.CACHE_ROOT)
             if found.get("evo"):
                 env["NBT_SIM_EVO_RELEASE"] = found["evo"]  # for the check that EntryNav2 refuses it
-            return [step(f"{target}-gate", [py, "tests/verify_entrynav2_manager.py"], env, out)]
-        if target == "evo":
+            gate = [py, "tests/verify_entrynav2_manager.py"]
+        elif target == "evo":
             env.update(NBT_SIM_EVO_RELEASE=release, NBT_SIM_CACHE=full)
             gate = [py, "tests/verify_manager.py"]
         else:

@@ -55,12 +55,30 @@ def cpu_times(listing: str) -> dict[tuple[str, str], float]:
     return used
 
 
+def linux_times(listing: str) -> dict[tuple[str, str], float]:
+    """The EntryNav2's /proc/*/stat: seconds of CPU per process (id, name)."""
+    used: dict[tuple[str, str], float] = {}
+    for line in listing.splitlines():
+        head, _, rest = line.rpartition(") ")
+        pid, _, name = head.partition(" (")
+        words = rest.split()
+        if pid.isdigit() and len(words) > 12:
+            used[pid, name] = (int(words[11]) + int(words[12])) / 100.0
+    return used
+
+
+def unit_times(sup: SimSupervisor) -> dict[tuple[str, str], float]:
+    if sup.target.os == "linux":
+        return linux_times(ssh_rc(sup, "cat /proc/[0-9]*/stat 2>/dev/null", timeout=60.0)[1])
+    return cpu_times(ssh_rc(sup, "pidin times", timeout=60.0)[1])
+
+
 def menu_cost(sup: SimSupervisor, seconds: float = 20.0) -> tuple[dict[str, float], dict[str, float]]:
     """Each process's share of one CPU, in percent, those under 0.3 left out: the manager's menu
     left alone, then while the knob goes through it. The kernel's idle time is in procnto's."""
     shares = []
     for turning in (False, True):
-        before, start = cpu_times(ssh_rc(sup, "pidin times", timeout=60.0)[1]), time.monotonic()
+        before, start = unit_times(sup), time.monotonic()
         turned = 0
         while time.monotonic() - start < seconds or turned:
             if turning:  # there and back: iDrive's next key would move its cursor by the difference
@@ -69,7 +87,7 @@ def menu_cost(sup: SimSupervisor, seconds: float = 20.0) -> tuple[dict[str, floa
                     ctl(sup, f"turn {step}")
                 turned += step
             time.sleep(0.4)
-        took, after = time.monotonic() - start, cpu_times(ssh_rc(sup, "pidin times", timeout=60.0)[1])
+        took, after = time.monotonic() - start, unit_times(sup)
         used = {key: 100 * (after[key] - before[key]) / took for key in after if key in before}
         shares.append({key[1]: round(share, 1) for key, share in
                        sorted(used.items(), key=lambda i: -i[1]) if share >= 0.3 and key[0] != "1"})

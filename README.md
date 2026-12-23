@@ -97,7 +97,7 @@ More: [docs/agents.md](docs/agents.md).
 ./bin/nbt-sim release-check                    # a build of ../manager's HEAD, NBT EVO and NBT
 ./bin/nbt-sim release-check --version 0.51.1   # a published release
 ./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
-./bin/nbt-sim release-check --targets entrynav2   # its gate alone; needs NBT_TOOLCHAIN
+./bin/nbt-sim release-check --targets entrynav2   # needs NBT_TOOLCHAIN
 ```
 
 On NBT EVO and NBT side by side, about 15 minutes:
