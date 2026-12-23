@@ -157,3 +157,5 @@ CONFIG_INET_TCP_DIAG=y
 CONFIG_RTC_INTF_SYSFS=y
 CONFIG_RTC_INTF_PROC=y
 CONFIG_RTC_INTF_DEV=y
+# /proc/mtd, over which early/flash puts its own list.
+CONFIG_MTD=y

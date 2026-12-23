@@ -16,13 +16,14 @@ simshm= and mapped through /dev/mem in the guest.
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
 import tarfile
 from typing import Optional
 
-from . import paths
+from . import entrynav2_coding, paths
 from .entrynav2_firmware import Firmware, newest_version
 from .targets.base import TargetSpec
 
@@ -59,6 +60,13 @@ def _shadow(passwd: str, password: str) -> bytes:
     return "".join(f"{n}:{_des_crypt(password) if n == 'root' else '*'}:16000:0:99999:7:::\n" for n in names).encode()
 
 
+def _coding(cache: str) -> bytes:
+    with open(os.path.join(cache, "coding.json"), encoding="utf-8") as fh:
+        tables = json.load(fh)
+    with open(os.path.join(GUEST, "coding.conf"), encoding="utf-8") as fh:
+        return entrynav2_coding.coding(tables, entrynav2_coding.read_conf(fh))
+
+
 def build_sim_disk(target: TargetSpec, cache: str) -> None:
     """/nbt-sim: guest/entrynav2 and the Makefile's programs (build/entrynav2/root)."""
     tar_path = os.path.join(cache, "sim.tar")
@@ -70,16 +78,17 @@ def build_sim_disk(target: TargetSpec, cache: str) -> None:
         return info
 
     with tarfile.open(tar_path, "w") as tar:
-        for name in ("init", "services.conf", "compositor.conf", "units", "bin", "early"):
+        for name in ("init", "services.conf", "compositor.conf", "vmostd.conf", "units", "bin", "early"):
             tar.add(os.path.join(GUEST, name), name, filter=plain)
         built = os.path.join(paths.ROOT, "build", target.id, "root")
         for name in sorted(os.listdir(built)) if os.path.isdir(built) else []:
             tar.add(os.path.join(built, name), name, filter=plain)
         with open(os.path.join(cache, "passwd"), encoding="utf-8") as fh:
-            body = _shadow(fh.read(), target.default_ssh_password)
-        info = tarfile.TarInfo("shadow")
-        info.mode, info.size = 0o600, len(body)
-        tar.addfile(info, io.BytesIO(body))
+            shadow = _shadow(fh.read(), target.default_ssh_password)
+        for name, body in ("shadow", shadow), ("coding.bin", _coding(cache)):
+            info = tarfile.TarInfo(name)
+            info.mode, info.size = 0o600, len(body)
+            tar.addfile(info, io.BytesIO(body))
     _mke2fs(tar_path, os.path.join(cache, "sim.img"), os.path.getsize(tar_path) // 1048576 + 16)
     os.unlink(tar_path)
 
@@ -98,6 +107,9 @@ def init(target: TargetSpec, cache: str, swe: Optional[str], rebuild: bool, quie
         firmware = Firmware(swe, version or newest_version(swe))
         with open(os.path.join(cache, "passwd"), "wb") as fh:
             fh.write(firmware.read("etc/passwd"))
+        with open(os.path.join(cache, "coding.json"), "w", encoding="utf-8") as fh:
+            json.dump(entrynav2_coding.read_tables(firmware.read(entrynav2_coding.HWINFO),
+                                                   firmware.read(entrynav2_coding.FEATURES)), fh)
         tar = os.path.join(cache, "unit.tar")
         firmware.write_tar(tar, below="var/local/")
         _disk(tar, os.path.join(cache, "data.qcow2"), target.sda1_size_mb)

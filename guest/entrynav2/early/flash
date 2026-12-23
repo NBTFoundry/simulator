@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# The two flash partitions the unit's Linux shares with its second processor, as files: the
+# persistence library looks their numbers up by name and maps them. The PC makes coding.bin
+# from coding.conf.
+dd of=/dev/mtdblock0 bs=8M seek=1 count=0 2>/dev/null
+cp /nbt-sim/coding.bin /dev/mtdblock1
+dd of=/dev/mtdblock1 bs=672K seek=1 count=0 2>/dev/null
+mkdir -p /run/nbt-sim
+cat > /run/nbt-sim/mtd <<LIST
+dev:    size   erasesize  name
+mtd0: 00800000 00010000 "ipcl"
+mtd1: 000a8000 00010000 "coding"
+LIST
+mount --bind /run/nbt-sim/mtd /proc/mtd

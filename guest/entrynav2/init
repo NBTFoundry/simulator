@@ -46,6 +46,8 @@ mkdir -p "$units"
 cp -a /etc/systemd/system/. "$units"
 rm -rf "$units"/*.wants
 cp /nbt-sim/units/* "$units"
+# It forwards the kernel's log and /proc to the diagnostic log, for a whole processor's work.
+ln -sf /dev/null "$units/dlt-system.service"
 while read -r target service; do
     case $target in ''|'#'*) continue ;; esac
     mkdir -p "$units/$target.wants"
@@ -55,6 +57,7 @@ while read -r target service; do
 done < /nbt-sim/services.conf
 mount --bind "$units" /etc/systemd/system
 mount --bind /nbt-sim/shadow /etc/shadow
+mount --bind /nbt-sim/vmostd.conf /usr/local/etc/vmostd.conf
 
 # The simulator's EGL and GLES 2 in the place of the PowerVR driver's.
 mount --bind /nbt-sim/lib/libEGL.so.1 /usr/lib/libEGL.so.1.9.6.0

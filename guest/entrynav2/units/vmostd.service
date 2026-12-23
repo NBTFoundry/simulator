@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+# The unit's vmostd.service, but simple: without a MOST bus it never says that it is ready.
+[Unit]
+Description=vMOST
+After=ipceventwatcher.service
+
+[Service]
+ExecStart=/usr/local/bin/vmostd
+Type=simple
+Environment="LD_LIBRARY_PATH=/usr/local/lib"
+KillMode=none
