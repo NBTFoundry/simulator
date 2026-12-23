@@ -9,18 +9,19 @@ Wi-Fi, left with MENU, and there again after a restart.
 The release: NBT_SIM_ENTRYNAV2_RELEASE, else the newest nbt-manager-<version>-entrynav2.nbtr in
 ~/.cache/nbt-sim/releases (NBT_SIM_MANAGER_KEY: the public key it is signed for);
 tools/manager_gate.py --target entrynav2 builds one. NBT_SIM_EVO_RELEASE: NBT EVO's, which this
-unit has to refuse. The manager says in its log when it has no window on this unit yet: its
-picture is then not checked. NBT_SIM_SAVE_SHOTS=<folder> keeps the pictures.
+unit has to refuse. The manager says in its log when it has no window on this unit yet, or does
+not read its controller: its picture, or its cursor, is then not checked. NBT_SIM_SAVE_SHOTS=<folder> keeps the pictures.
 """
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 
-from simtest import LAUNCHER, bootstrap_manager, check, newest_release, release_info, ssh_ok, ssh_rc, wait_until
+from simtest import LAUNCHER, bootstrap_manager, changed, check, newest_release, release_info, ssh_ok, ssh_rc, wait_until
 from verify_entrynav2 import LIST, TARGET, Screen, ctl, main_menu, ssh_up
 
 from nbtsim.manager import install_manager
@@ -29,7 +30,21 @@ from nbtsim.qemu import SimSupervisor
 
 DEBUG_LOG = "/var/opt/nbt-manager/manager/debug.log"
 PLUGIN = f"{TARGET.hmi_root}/Plugins/NbtManager"
-NO_WINDOW = "no window"
+NO_WINDOW, NO_CONTROLLER = "no window", "controller input unavailable"
+MANAGER_SURFACE = 1290  # iDrive's is 0 on this unit
+TITLE = (60, 10, 560, 70)
+
+
+def layer_manager(sup: SimSupervisor, what: str) -> str:
+    """LayerManagerControl's answer, asked in iDrive's Wayland session."""
+    return ssh_rc(sup, "export $(tr \"\\0\" \"\\n\" < /proc/$(pidof HmiMain3D)/environ | grep ^XDG_RUNTIME_DIR=); "
+                       f"LayerManagerControl get {what}")[1]
+
+
+def on_screen(sup: SimSupervisor) -> list[int]:
+    """The surfaces on iDrive's layer, the first on top."""
+    order = re.search(r"render order:(.*)", layer_manager(sup, "layer 0x80000000"), re.I)
+    return [int(n) for n in re.findall(r"(\d+)\(0x", order.group(1))] if order else []
 
 
 def gates(sup: SimSupervisor, screen: Screen, release: str) -> str:
@@ -92,6 +107,9 @@ def gates(sup: SimSupervisor, screen: Screen, release: str) -> str:
     check(said("plugin["), "iDrive has loaded the plugin")
     check(wait_until(lambda: "-i wlan0 -p tcp -m tcp --dport 8081 -j ACCEPT" in ssh_ok(sup, "iptables -S"), 15.0, 1.0),
           "the door listens to phones: port 8081 open on wlan0")
+    # A press in the moment the plugin's own start of the background services holds the manager's lock is lost.
+    check(said("--autostart"), "the plugin starts the background services")
+    time.sleep(2.0)
     pid = idrive()
 
     print("\n=== Gate 3: opened from Media/Radio ===", flush=True)
@@ -99,14 +117,26 @@ def gates(sup: SimSupervisor, screen: Screen, release: str) -> str:
     check(open_entry(), "the knob reaches App Manager, a press opens it")
     check(said("GUI ready") and said("hold phase 2: show"), "the plugin holds iDrive's screen for the manager, its GUI is up")
     time.sleep(2.0)
-    before = screen.rows
-    shown = screen.take("manager").rows != before
     left_out = ""
     if NO_WINDOW in log():
         left_out = "; not checked: its picture, this manager has no window on the EntryNav2 yet"
         print("NOT CHECKED: its picture; this manager has no window on the EntryNav2 yet", flush=True)
     else:
-        check(shown and "window" in log(), "the manager's picture is on the screen")
+        # iDrive's own page for the time it is held changes the picture too: LayerManager says whose it is.
+        check(wait_until(lambda: MANAGER_SURFACE in on_screen(sup), 10.0, 1.0),
+              f"LayerManager shows the manager's surface {MANAGER_SURFACE}: {on_screen(sup)} on iDrive's layer")
+        owner = re.search(r"created by pid:\s*(\d+)", layer_manager(sup, f"surface {MANAGER_SURFACE}"))
+        program = ssh_rc(sup, f"readlink /proc/{owner.group(1)}/exe")[1].strip() if owner else ""
+        check("nbt-manager" in program, f"its window is the manager's: {program!r}")
+        still = screen.take("manager").rows
+        check(screen.white(TITLE) > 300, "with its title")
+        if NO_CONTROLLER in log():
+            left_out = "; not checked: its cursor, this manager does not read the controller on the EntryNav2 yet"
+            print("NOT CHECKED: its cursor; this manager does not read the controller on the EntryNav2 yet", flush=True)
+        else:
+            ctl(sup, "turn 1")
+            check(wait_until(lambda: changed(still, screen.take("manager_turned").rows, 0) > 300, 5.0, 1.0),
+                  "a turn moves its cursor")
 
     print("\n=== Gate 4: a phone on the unit's Wi-Fi ===", flush=True)
     check("firewall: TCP 8080 open on wlan0" in log(), "the manager opens port 8080 for its session")
@@ -127,6 +157,7 @@ def gates(sup: SimSupervisor, screen: Screen, release: str) -> str:
     ctl(sup, "key menu")
     check(said("manager closed") and wait_until(lambda: main_menu(screen), 15.0, 1.0),
           "iDrive's main menu is back, the manager has ended")
+    check(MANAGER_SURFACE not in on_screen(sup), "its surface has left the screen")
     rules = ssh_ok(sup, "iptables -S")
     check("--dport 8080" not in rules and "--dport 8081" in rules, "its port is closed, the door's still open")
     check(idrive() == pid, "iDrive never ended")
