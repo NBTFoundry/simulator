@@ -265,15 +265,14 @@ static int car_send(const struct vmost_msg *in) {
     int what;
     if (in->channel) return 0;
     S.from_unit++;
-    if (in->device == UNIT_GROUP) {  /* to every device of its group: the unit too */
+    if (in->device == UNIT_GROUP)  /* to every device: the unit and the network master too */
         to_unit(UNIT_NODE, in->fblock, in->inst, in->fn, (uint8_t)in->op, in->data, in->len);
-        return 0;
-    }
     if (m.fblock == NETWORK_MASTER && m.op == 1 && (m.fn == CONFIGURATION || m.fn == CENTRAL_REGISTRY)) {
         if (m.fn == CONFIGURATION) configuration();
         else registry();
         return 0;
     }
+    if (in->device == UNIT_GROUP) return 0;
     what = car_understands(&m);
     describe(text, sizeof text, &m);
     logf_("%s%s", text, what == CAR_NOT_MINE ? " (nobody)" : what == CAR_NOTHING ? " (no value to give)" : "");
