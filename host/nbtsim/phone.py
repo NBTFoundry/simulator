@@ -174,7 +174,14 @@ def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: 
     manager must be on the screen. The last status:
     ["STATUS", "installed", ...] when it worked."""
     body = open(package, "rb").read()
-    status, data = phone.request("POST", "/v1/upload", body, timeout=timeout)
+    # Busy with a job of its own (it has just started), the manager refuses an upload with the
+    # same word as an unknown phone: tried again, as the phone app does.
+    for attempt in range(9):
+        if attempt:
+            time.sleep(1.0)
+        status, data = phone.request("POST", "/v1/upload", body, timeout=timeout)
+        if status not in (403, 409, 503):
+            break
     log(f"upload {os.path.basename(package)}: HTTP {status} {data.decode('utf-8', 'replace').strip()}")
     if status != 202:
         why = phone.status()  # the answer itself is one word for every reason

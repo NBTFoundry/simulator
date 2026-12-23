@@ -564,6 +564,27 @@ class TestPhonePorts(unittest.TestCase):
             self.assertTrue(all(FIRST_PORT <= port < FIRST_PORT + PORTS for port in seen))
 
 
+class TestUploadToBusyManager(unittest.TestCase):
+    """A manager busy with a job of its own answers 403 once or twice, then takes the package."""
+
+    def _install(self, answers: list[int]) -> tuple[list[str], int]:
+        from nbtsim import phone as phone_module
+        phone = mock.Mock()
+        left = iter(answers)
+        phone.request = lambda *a, **k: (next(left), b"ERR authentication\n")
+        phone.status = lambda: ["STATUS", "installed", "doom 1.0.0"]
+        waits: list[float] = []
+        with tempfile.NamedTemporaryFile(suffix=".nbt") as package, mock.patch.object(phone_module.time, "sleep", waits.append):
+            result = phone_module.install_package(phone, package.name, log=lambda _: None)
+        return result, len(waits)
+
+    def test_tried_again(self) -> None:
+        self.assertEqual(self._install([403, 403, 202]), (["STATUS", "installed", "doom 1.0.0"], 2))
+
+    def test_given_up(self) -> None:
+        self.assertEqual(self._install([403] * 9), (["ERR authentication"], 8))
+
+
 class TestConnections(unittest.TestCase):
     """What the car plays, by its audio connections (common/sim_conn_proto.h)."""
 
