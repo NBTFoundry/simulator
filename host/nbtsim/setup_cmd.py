@@ -2,8 +2,9 @@
 """`nbt-sim setup` (or ./setup.sh): everything between a fresh checkout and a running unit.
 
   ./setup.sh                                 asks for the folders it does not know
-  ./setup.sh --qnx DIR --firmware DIR        NBT EVO
-  ./setup.sh --qnx DIR --nbt DIR             NBT
+  ./setup.sh --qnx DIR --firmware DIR        NBT EVO and NBT
+  ./setup.sh --qnx DIR --psdzdata DIR        NBT and EntryNav2
+  ./setup.sh --psdzdata DIR                  EntryNav2, which needs no QNX
   ./setup.sh --check                         only says what is missing
 
 It checks the PC's packages and prints the command that installs the missing ones, gets the
@@ -16,37 +17,42 @@ Run it again after an update of this repository: images are kept, what runs in t
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from typing import Optional
 
-from . import manager, paths
+from . import entrynav2_firmware, manager, paths
 from .init_cmd import run_init
 from .targets import get_target
 
-UNITS = {"evo": "NBT EVO", "nbt": "NBT"}
+UNITS = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
+QNX_UNITS = ("evo", "nbt")
 SUBMODULES = {"": ["third_party/sdk"], "evo": ["third_party/u-boot", "third_party/bsp-qnx65-qemu-virt-a15"]}
-# What the shared parts and NBT EVO's U-Boot need: (what is looked for, Debian/Ubuntu, Fedora, Arch).
-# A name is a program (or one of several, "|"), "pc:" a pkg-config module,
-# "lib32:" a 32-bit library, "/" a file.
+# What the shared parts, the two QNX units and each unit need: (what is looked for,
+# Debian/Ubuntu, Fedora, Arch). A name is a program (or one of several, "|"), "pc:" a pkg-config
+# module, "lib:" a library, "lib32:" a 32-bit one, "/" a file.
 PACKAGES = {
     "": (
         ("git", "git", "git", "git"),
         ("make", "make", "make", "make"),
         ("cc", "gcc", "gcc", "gcc"),
         ("pkg-config", "pkg-config", "pkgconf-pkg-config", "pkgconf"),
-        ("openssl", "openssl", "openssl", "openssl"),
         ("ssh", "openssh-client", "openssh-clients", "openssh"),
-        ("sfdisk", "fdisk", "util-linux", "util-linux"),
         ("cmp", "diffutils", "diffutils", "diffutils"),
         ("qemu-img", "qemu-utils", "qemu-img", "qemu-img"),
         ("pc:egl", "libegl-dev", "mesa-libEGL-devel", "libglvnd"),
         ("pc:glesv2", "libgles-dev", "mesa-libGLES-devel", "libglvnd"),
         ("pc:sdl2", "libsdl2-dev", "SDL2-devel", "sdl2-compat"),
         ("pc:zlib", "zlib1g-dev", "zlib-devel", "zlib"),
+    ),
+    "qnx": (
+        ("openssl", "openssl", "openssl", "openssl"),
+        ("sfdisk", "fdisk", "util-linux", "util-linux"),
         # The QNX compiler is a set of 32-bit programs.
         ("/lib/ld-linux.so.2", "libc6-i386", "glibc.i686", "lib32-glibc"),
         ("lib32:libz.so.1", "lib32z1", "zlib-ng-compat.i686", "lib32-zlib"),
@@ -62,6 +68,18 @@ PACKAGES = {
     ),
     "nbt": (
         ("qemu-system-i386", "qemu-system-x86", "qemu-system-x86", "qemu-system-x86"),
+    ),
+    "entrynav2": (
+        ("qemu-system-arm", "qemu-system-arm", "qemu-system-arm", "qemu-system-arm"),
+        ("arm-linux-gnueabihf-gcc|arm-linux-gnu-gcc", "gcc-arm-linux-gnueabihf", "gcc-arm-linux-gnu",
+         "arm-linux-gnueabihf-gcc"),
+        ("bc", "bc", "bc", "bc"),
+        ("perl", "perl", "perl", "perl"),
+        ("patch", "patch", "patch", "patch"),
+        ("curl", "curl", "curl", "curl"),
+        ("xz", "xz-utils", "xz", "xz"),
+        ("mke2fs", "e2fsprogs", "e2fsprogs", "e2fsprogs"),
+        ("lib:libarchive.so.13", "libarchive13", "libarchive", "libarchive"),  # mke2fs reads the disk's files with it
     ),
 }
 INSTALL = (
@@ -93,6 +111,11 @@ def there(what: str) -> bool:
     if what.startswith("pc:"):
         return shutil.which("pkg-config") is not None and subprocess.run(
             ["pkg-config", "--exists", what[3:]], stderr=subprocess.DEVNULL).returncode == 0
+    if what.startswith("lib:"):
+        try:
+            return bool(ctypes.CDLL(what[4:]))
+        except OSError:
+            return False
     if what.startswith("lib32:"):
         folders = ("/lib32", "/usr/lib32", "/usr/lib/i386-linux-gnu", "/lib/i386-linux-gnu", "/usr/lib")
         return any(is_32_bit(os.path.join(folder, what[6:])) for folder in folders)
@@ -103,7 +126,12 @@ def there(what: str) -> bool:
 
 
 def missing_packages(units: list[str]) -> list[tuple[str, ...]]:
-    return [row for part in ("", *units) for row in PACKAGES[part] if not there(row[0])]
+    rows = [row for part in parts(units) for row in PACKAGES[part]]
+    return [row for row in dict.fromkeys(rows) if not there(row[0])]
+
+
+def parts(units: list[str]) -> list[str]:
+    return ["", *(["qnx"] if any(u in QNX_UNITS for u in units) else []), *units]
 
 
 def install_line(rows: list[tuple[str, ...]]) -> str:
@@ -130,6 +158,16 @@ def qnx_folder(given: str) -> str:
     with open(os.path.join(out, "env.sh"), "w", encoding="utf-8") as fh:
         fh.write("# Written by nbt-sim setup.\n" + "\n".join(lines) + "\n")
     return out
+
+
+def check_mke2fs() -> None:
+    """Older ones cannot fill a disk from a tar file, which keeps the files' owners without root."""
+    tool = shutil.which("mke2fs", path=os.environ.get("PATH", "") + ":/usr/sbin:/sbin") or "mke2fs"
+    said = subprocess.run([tool, "-V"], capture_output=True, text=True).stderr
+    found = re.search(r"mke2fs (\d+)\.(\d+)(?:\.(\d+))?", said)
+    if found and tuple(int(n or 0) for n in found.groups()) < (1, 47, 1):
+        raise SetupError(f"EntryNav2 needs e2fsprogs 1.47.1 or newer; this PC has {found[0].split()[1]} "
+                         "(Ubuntu 25.04, Debian 13 and Fedora 41 have it)")
 
 
 def check_compiler(qnx: str, units: list[str]) -> None:
@@ -171,6 +209,18 @@ def nbt_folder(given: str) -> str:
     raise SetupError(f"{folder}: neither NBT's /opt (sys/bin/servicebroker) nor a PSdZData folder (swe/btld, swe/swfl)")
 
 
+def psdzdata_folder(given: str) -> str:
+    """BMW's flash data with every package of the EntryNav2's."""
+    folder = os.path.abspath(os.path.expanduser(given))
+    swe = os.path.join(folder, "swe") if os.path.isdir(os.path.join(folder, "swe")) else folder
+    absent = [f"{kind}_{number}.bin.*" for kind, number in entrynav2_firmware.PACKAGES
+              if number != entrynav2_firmware.PICTURES["mini"]
+              and not (os.path.isdir(os.path.join(swe, kind)) and entrynav2_firmware.package_file(swe, kind, number, ""))]
+    if absent:
+        raise SetupError(f"{swe}: not all of the EntryNav2's packages: {', '.join(absent)}. It takes BMW's flash data (PSdZData)")
+    return folder
+
+
 def ask(question: str) -> Optional[str]:
     if not sys.stdin.isatty():
         return None
@@ -180,33 +230,47 @@ def ask(question: str) -> Optional[str]:
 def folders(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
     """The input folders (given, kept, or asked for) and the units they allow."""
     kept = paths.settings()
-    qnx = args.qnx or kept.get("qnx")
-    if not qnx and os.path.exists(os.path.join(paths.DEFAULTS["qnx"], "env.sh")):
-        qnx = paths.DEFAULTS["qnx"]
-    qnx = qnx or ask("Folder of the QNX 6.5 SP1 toolchain")
-    if not qnx:
-        raise SetupError("--qnx DIR is needed: the QNX 6.5 SP1 toolchain")
-    found = {"qnx": qnx_folder(qnx)}
-    firmware, nbt = args.firmware or kept.get("firmware"), args.nbt or kept.get("nbt")
-    if not firmware and not nbt:
-        firmware = ask("Folder with an NBT EVO's opt and etc (empty: no NBT EVO)")
-        nbt = ask("Folder of BMW's flash data, PSdZData, for NBT's controller (empty: no controller)")
-    if firmware:
-        found["firmware"] = firmware_folder(firmware)
-    if nbt:
-        found["nbt"] = nbt_folder(nbt)
-    units = [u for u in args.units.split(",") if u] if args.units else (["evo"] if firmware else []) + ["nbt"]
+    units = [u for u in (args.units or "").split(",") if u]
     for unit in units:
         if unit not in UNITS:
-            raise SetupError(f"--units: {unit}? It takes evo, nbt or evo,nbt")
-    if "evo" in units and not firmware:
+            raise SetupError(f"--units: {unit}? It takes one or more of {','.join(UNITS)}")
+    psdzdata = args.psdzdata or kept.get("psdzdata")
+    found: dict[str, str] = {}
+    if not units or any(u in QNX_UNITS for u in units):
+        qnx = args.qnx or kept.get("qnx")
+        if not qnx and os.path.exists(os.path.join(paths.DEFAULTS["qnx"], "env.sh")):
+            qnx = paths.DEFAULTS["qnx"]
+        if not qnx and (units or not psdzdata):
+            qnx = ask("Folder of the QNX 6.5 SP1 toolchain" + ("" if units else " (empty: EntryNav2 only)"))
+        if qnx:
+            found["qnx"] = qnx_folder(qnx)
+        elif units:
+            raise SetupError("--qnx DIR is needed for NBT EVO and NBT: the QNX 6.5 SP1 toolchain")
+    firmware, nbt = args.firmware or kept.get("firmware"), args.nbt or kept.get("nbt")
+    if not (firmware or nbt or psdzdata):
+        firmware = ask("Folder with an NBT EVO's opt and etc (empty: no NBT EVO)") if "qnx" in found else None
+        psdzdata = ask("Folder of BMW's flash data, PSdZData, for EntryNav2 and NBT's controller (empty: neither)")
+    if firmware and "qnx" in found:
+        found["firmware"] = firmware_folder(firmware)
+    if psdzdata and (not units or "entrynav2" in units):
+        found["psdzdata"] = psdzdata_folder(psdzdata)
+    if "qnx" in found and (nbt or psdzdata) and (not units or "nbt" in units):
+        found["nbt"] = nbt_folder(nbt or psdzdata)
+    if not units:
+        units = [unit for unit, needs in (("evo", "firmware"), ("nbt", "qnx"), ("entrynav2", "psdzdata")) if needs in found]
+    if not units:
+        raise SetupError("--qnx DIR is needed for NBT EVO and NBT (the QNX 6.5 SP1 toolchain), "
+                         "or --psdzdata DIR for EntryNav2 (BMW's flash data)")
+    if "evo" in units and "firmware" not in found:
         raise SetupError("--firmware DIR is needed for NBT EVO: a folder with a copy of the unit's /opt and /etc")
+    if "entrynav2" in units and "psdzdata" not in found:
+        raise SetupError("--psdzdata DIR is needed for EntryNav2: BMW's flash data")
     return found, units
 
 
 def submodules(units: list[str]) -> None:
     """Fetched as .gitmodules says (SSH), or over HTTPS for who has no SSH key at GitHub."""
-    wanted = [p for part in ("", *units) for p in SUBMODULES.get(part, [])]
+    wanted = [p for part in parts(units) for p in SUBMODULES.get(part, [])]
     steps = [(paths.ROOT, wanted), (os.path.join(paths.ROOT, "third_party/sdk"), ["third_party/OpenGL-Registry"])]
     env = dict(os.environ, GIT_SSH_COMMAND=os.environ.get("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15"))
     https = ["-c", "url.https://github.com/.insteadOf=git@github.com:"]
@@ -233,14 +297,17 @@ def run(args: argparse.Namespace) -> int:
     for name, folder in found.items():
         print(f"{name:9} {folder}")
     if "nbt" in units and "nbt" not in found:
-        print("NBT has no controller without --nbt: the manager is shown, its keys do nothing")
+        print("NBT has no controller without --psdzdata: the manager is shown, its keys do nothing")
     missing = missing_packages(units)
     if missing:
-        raise SetupError("missing on this PC: " + ", ".join(row[0].split("|")[0].removeprefix("pc:") for row in missing) +
+        raise SetupError("missing on this PC: " + ", ".join(row[0].split("|")[0].split(":")[-1] for row in missing) +
                          f"\n\n  {install_line(missing)}\n\n" +
                          ("(lib32-*: with the multilib repository on in /etc/pacman.conf)\n" if shutil.which("pacman") else "") +
                          "Then run this again.")
-    check_compiler(found["qnx"], units)
+    if "qnx" in found:
+        check_compiler(found["qnx"], [u for u in units if u in QNX_UNITS])
+    if "entrynav2" in units:
+        check_mke2fs()
     if "nbt" in units and not os.access("/dev/kvm", os.R_OK | os.W_OK):
         print("NBT will be slow: this account may not use /dev/kvm (sudo usermod -aG kvm $USER, then log in again)")
     print("This PC has what it takes")
@@ -251,18 +318,18 @@ def run(args: argparse.Namespace) -> int:
     say("Submodules")
     submodules(units)
     say("The window")
-    subprocess.run(["make", "-C", paths.ROOT, f"QNX65_TOOLS={found['qnx']}", "host"], check=True,
+    subprocess.run(["make", "-C", paths.ROOT, "host"], check=True,
                    stdout=subprocess.DEVNULL)
     for unit in units:
         root = paths.FULL_CACHE_ROOT if unit == "evo" else paths.CACHE_ROOT
-        kept = os.path.exists(os.path.join(root, unit, "base.qcow2")) and not args.rebuild
+        kept = paths.has_image(unit, root) and not args.rebuild
         say(f"{UNITS[unit]}: " + ("what runs in it (its disk is kept; --rebuild makes it anew)" if kept
-                                  else "its image, a few minutes" if unit == "evo" else "its image"))
+                                  else "its image" if unit == "nbt" else "its image, a few minutes"))
         run_init(get_target(unit), cache_root=root, rebuild_qcow2=not kept, quiet=True)
-    if not args.no_manager:
+    if not args.no_manager and "qnx" in found:
         say("NBT Manager")
         version = manager.newest_version()
-        for unit in units:
+        for unit in (u for u in units if u in QNX_UNITS):
             print(manager.fetch_release(version, x86=unit == "nbt"))
     if not args.no_menu:
         say("The application menu")
@@ -279,8 +346,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--qnx", metavar="DIR", help="the QNX 6.5 SP1 toolchain (kept for the next time, as the others)")
     p.add_argument("--firmware", metavar="DIR", help="for NBT EVO: a folder with a copy of the unit's opt and etc")
-    p.add_argument("--nbt", metavar="DIR", help="for NBT's controller: BMW's flash data (PSdZData)")
-    p.add_argument("--units", metavar="LIST", help="evo, nbt or evo,nbt (default: nbt, and evo with --firmware)")
+    p.add_argument("--psdzdata", metavar="DIR", help="for EntryNav2, and NBT's controller: BMW's flash data (PSdZData)")
+    p.add_argument("--nbt", metavar="DIR", help="for NBT's controller without PSdZData: a copy of the unit's opt")
+    p.add_argument("--units", metavar="LIST", help="some of evo,nbt,entrynav2 (default: those the folders are for)")
     p.add_argument("--check", action="store_true", help="only check this PC and the folders")
     p.add_argument("--rebuild", action="store_true", help="make the units' disks anew")
     p.add_argument("--no-manager", action="store_true", help="do not download NBT Manager")

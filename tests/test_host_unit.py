@@ -2,6 +2,7 @@
 """Pure host unit tests for NBTFoundry multi-target simulator."""
 from __future__ import annotations
 
+import argparse
 import os
 import struct
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
@@ -309,6 +311,9 @@ class TestApp(unittest.TestCase):
     def test_desktop_entries(self) -> None:
         from nbtsim.app import cmd_install_desktop
         with tempfile.TemporaryDirectory() as td:
+            here = mock.patch.object(paths, "has_image", lambda unit: unit != "nbt")
+            here.start()
+            self.addCleanup(here.stop)
             old = os.environ.get("XDG_DATA_HOME")
             os.environ["XDG_DATA_HOME"] = td
             try:
@@ -318,10 +323,13 @@ class TestApp(unittest.TestCase):
                     del os.environ["XDG_DATA_HOME"]
                 else:
                     os.environ["XDG_DATA_HOME"] = old
-            evo = open(os.path.join(td, "applications", "nbtfoundry-simulator-evo.desktop")).read()
+            with open(os.path.join(td, "applications", "nbtfoundry-simulator-evo.desktop"), encoding="utf-8") as fh:
+                evo = fh.read()
             self.assertIn("Name=NBT EVO simulator", evo)
             self.assertIn(os.path.join(ROOT, "bin", "nbt-sim") + " app --target evo --log ", evo)
-            self.assertTrue(os.path.exists(os.path.join(td, "applications", "nbtfoundry-simulator-nbt.desktop")))
+            self.assertTrue(os.path.exists(os.path.join(td, "applications", "nbtfoundry-simulator-entrynav2.desktop")))
+            # Not set up here: no entry that would only fail.
+            self.assertFalse(os.path.exists(os.path.join(td, "applications", "nbtfoundry-simulator-nbt.desktop")))
             self.assertTrue(os.path.exists(os.path.join(td, "icons", "hicolor", "scalable", "apps",
                                                         "nbtfoundry-simulator.svg")))
 
@@ -414,11 +422,90 @@ class TestSetup(unittest.TestCase):
         self._file("opt/sys/bin/servicebroker")
         self.assertEqual(setup_cmd.nbt_folder(os.path.join(self.dir, "opt")), os.path.join(self.dir, "opt"))
 
+    def _folders(self, *argv: str) -> tuple[dict, list]:
+        parser = argparse.ArgumentParser()
+        setup_cmd.add_parser(parser.add_subparsers())
+        return setup_cmd.folders(parser.parse_args(["setup", *argv]))
+
+    def test_the_folders_choose_the_units(self) -> None:
+        self.addCleanup(paths.DEFAULTS.update, dict(paths.DEFAULTS))
+        paths.DEFAULTS["qnx"] = os.path.join(self.dir, "none")
+        ask, setup_cmd.ask = setup_cmd.ask, lambda question: None
+        self.addCleanup(setattr, setup_cmd, "ask", ask)
+        with self.assertRaisesRegex(setup_cmd.SetupError, "--qnx DIR.*--psdzdata DIR"):
+            self._folders()
+        flash = os.path.join(self.dir, "flash")
+        with self.assertRaisesRegex(setup_cmd.SetupError, "swfl_00003bbf"):
+            self._folders("--psdzdata", flash)
+        for kind, number in setup_cmd.entrynav2_firmware.PACKAGES:
+            self._file(f"flash/swe/{kind}/{kind}_{number}.bin.002_174_000")
+        # The EntryNav2 needs no QNX.
+        self.assertEqual(self._folders("--psdzdata", flash), ({"psdzdata": flash}, ["entrynav2"]))
+        with self.assertRaisesRegex(setup_cmd.SetupError, "--qnx DIR"):
+            self._folders("--psdzdata", flash, "--units", "nbt")
+        self._file("qnx/env.sh")
+        self.assertEqual(self._folders("--qnx", os.path.join(self.dir, "qnx"))[1], ["nbt"])
+        with self.assertRaisesRegex(setup_cmd.SetupError, "--units: evo2"):
+            self._folders("--units", "evo2")
+        self.assertNotIn("qnx", setup_cmd.parts(["entrynav2"]))
+
     def test_every_package_has_a_name_for_each_system(self) -> None:
         for rows in setup_cmd.PACKAGES.values():
             for row in rows:
                 self.assertEqual(len(row), 4, row)
                 self.assertTrue(all(row), row)
+
+
+class TestEntryNav2(unittest.TestCase):
+    """The EntryNav2's files out of BMW's packages, its shaders' names, its QEMU command."""
+
+    @staticmethod
+    def _record(name: str, mode: int, body: bytes, size: int) -> bytes:
+        at = bytearray(40)  # the struct stat's end: mode 28, owner 20, size 12, block size 8 bytes before the path
+        struct.pack_into("<5I", at, 12, mode, 1, 0, 0, size)
+        struct.pack_into("<I", at, 32, 4096)
+        return bytes(at) + b"/tmp/rootfs/" + name.encode() + b"\0" + body
+
+    def test_firmware(self) -> None:
+        from nbtsim.entrynav2_firmware import Firmware, FirmwareError, newest_version
+        text, plain = b"an iDrive " * 50, b"\x01plain"
+        with tempfile.TemporaryDirectory() as swe:
+            for folder in ("btld", "swfl"):
+                os.mkdir(os.path.join(swe, folder))
+            with self.assertRaises(FirmwareError):
+                newest_version(swe)
+            files = {
+                "btld/btld_000034ac": self._record("etc", 0o040755, b"", 0) + self._record("etc/passwd", 0o100644, b"old", 3),
+                "swfl/swfl_00003bb8": self._record("etc/passwd", 0o100644, plain, len(plain)),
+                "swfl/swfl_00003bbf": self._record("opt/hmi/bin/HmiMain3D", 0o100755, zlib.compress(text), len(text)),
+            }
+            for name, body in files.items():
+                for version in ("002_090_001", "002_174_001"):
+                    with open(os.path.join(swe, f"{name}.bin.{version}"), "wb") as fh:
+                        fh.write(b"head" + body)
+            firmware = Firmware(swe, newest_version(swe))
+            self.assertEqual(firmware.version, "002_174")
+            self.assertEqual(firmware.read("etc/passwd"), plain)  # the later package's
+            self.assertEqual(firmware.read("opt/hmi/bin/HmiMain3D"), text)
+            out = os.path.join(swe, "out.tar")
+            firmware.write_tar(out, extra={"nbt-sim/init": b"#!"})
+            with tarfile.open(out) as tar:
+                self.assertEqual({m.name: oct(m.mode) for m in tar if m.isreg()},
+                                 {"etc/passwd": "0o644", "opt/hmi/bin/HmiMain3D": "0o755", "nbt-sim/init": "0o755"})
+                self.assertIn("opt/hmi", tar.getnames())  # a folder no package lists
+
+    def test_every_shader_has_its_file(self) -> None:
+        from nbtsim.entrynav2 import _shaders
+        found = _shaders()
+        self.assertGreater(len(found), 30)
+        self.assertTrue(all(os.path.isfile(path) for path in found.values()))
+
+    def test_qemu_command(self) -> None:
+        from nbtsim.entrynav2 import qemu_cmd
+        cmd = qemu_cmd(get_target("entrynav2"), "/c", "/r", 2227, "/q", "/s")
+        self.assertIn("simshm=32M@0xa0000000", " ".join(cmd))  # behind the 1536 MB
+        self.assertEqual(cmd[cmd.index("-m") + 1], "1568")
+        self.assertLess(cmd.index("virtio-blk-device,drive=data"), cmd.index("virtio-blk-device,drive=system"))
 
 
 class TestKnownProblems(unittest.TestCase):

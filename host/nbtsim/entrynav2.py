@@ -150,6 +150,7 @@ def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_so
         "-append", f"root=/dev/vda ro rootfstype=ext4 console=ttyAMA0 loglevel=4 panic=5 init=/nbt-sim/init {window} {panel}",
         "-display", "none", "-serial", "stdio", "-qmp", f"unix:{qmp_sock},server=on,wait=off",
         "-device", "virtio-rng-device",
+        "-rtc", "base=localtime",  # iDrive shows the time of day, and the unit has no time zone
     ]
     drives = [
         ("system", f"file={os.path.join(run_dir, 'overlay.qcow2')},format=qcow2"),

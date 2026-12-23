@@ -2,16 +2,17 @@
 # NBTFoundry Simulator
 
 A BMW head unit on a Linux PC, to test NBT Manager before a release. It runs the published
-manager, its applications and, on NBT EVO, the unit's own iDrive, all unmodified.
+manager, its applications and the unit's own iDrive, all unmodified.
 
-| | NBT EVO | NBT |
-| --- | --- | --- |
-| Processor | ARM (emulated) | x86 (KVM) |
-| iDrive | the unit's own, from your firmware | not there: the manager shows alone |
-| Controller, phone, applications, sound | yes | yes |
-| Ready in | about 2 min with iDrive | seconds |
+| | NBT EVO | NBT | EntryNav2 |
+| --- | --- | --- | --- |
+| System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
+| iDrive | the unit's own, from your firmware | not there: the manager shows alone | the unit's own, from BMW's flash data |
+| Controller, sound | yes | yes | yes |
+| NBT Manager, applications, phone | yes | yes | not yet: the manager does not run on this unit |
+| Ready in | about 2 min with iDrive | seconds | 20 s |
 
-It holds no BMW or QNX files: it makes its image from your own firmware dump and toolchain.
+It holds no BMW or QNX files: it makes its images from your own firmware and toolchain.
 
 ## Set up
 
@@ -19,35 +20,37 @@ It holds no BMW or QNX files: it makes its image from your own firmware dump and
 git clone https://github.com/NBTFoundry/simulator && cd simulator
 ./setup.sh --qnx ~/qnx650 --firmware ~/my-nbt-evo     # NBT EVO and NBT
 ./setup.sh --qnx ~/qnx650                             # NBT only
+./setup.sh --psdzdata ~/psdzdata                      # EntryNav2 only
 ```
 
-Then start "NBT EVO simulator" or "NBT simulator" from the application menu, or run
-`./bin/nbt-sim app`.
+Then start "NBT EVO simulator", "NBT simulator" or "EntryNav2 simulator" from the application
+menu, or run `./bin/nbt-sim app`. All the folders together set up all three.
 
 | Option | Folder | For |
 | --- | --- | --- |
-| `--qnx` | QNX SDP 6.5 SP1 for Linux: `host/` and `target/`, or a folder with an `env.sh` | both |
+| `--qnx` | QNX SDP 6.5 SP1 for Linux: `host/` and `target/`, or a folder with an `env.sh` | NBT EVO, NBT |
 | `--firmware` | a copy of an NBT EVO's `/opt` and `/etc`, as `opt/` and `etc/` | NBT EVO |
-| `--nbt` | BMW's flash data (PSdZData), for the iDrive controller's service | NBT, optional: without it the keys do nothing |
+| `--psdzdata` | BMW's flash data (PSdZData, with `swe/`) | EntryNav2; NBT's controller (without it NBT's keys do nothing) |
 
 `setup.sh`:
 
 - checks the PC and prints the command that installs what is missing (Debian, Ubuntu, Fedora,
   Arch); `--check` does only that,
-- gets the submodules, builds the window and the units' images (a few minutes and 1.1 GB for NBT
-  EVO), downloads the newest NBT Manager and adds the menu entries,
+- gets the submodules, builds the window and the units' images (a few minutes; 1.1 GB for NBT
+  EVO, 2.5 GB and 90 MB of downloads for EntryNav2), downloads the newest NBT Manager and adds the menu entries,
 - needs no root, and remembers the folders: after `git pull`, run `./setup.sh` again.
 
 It needs an x86-64 Linux desktop with X11 or XWayland and Python 3.9. NBT is fast with KVM only.
+EntryNav2 needs e2fsprogs 1.47.1 (Ubuntu 25.04, Debian 13, Fedora 41).
 
 ## In a window
 
 ```sh
-./bin/nbt-sim app                 # NBT EVO; --target nbt, --release FILE|none, --keep
+./bin/nbt-sim app                 # NBT EVO; --target nbt|entrynav2, --release FILE|none, --keep
 ./bin/nbt-sim get-manager         # the newest NBT Manager, or: get-manager 0.52.0
 ```
 
-It starts a clean unit with the newest downloaded release installed. On NBT EVO open the manager
+It starts a clean unit, NBT EVO and NBT with the newest downloaded release installed. On NBT EVO open the manager
 in MENU > Media/Radio > App Manager.
 
 | Keyboard, mouse | iDrive controller |
@@ -101,8 +104,8 @@ python3 tools/app_sweep.py --target evo my-app-1.0.0.nbt
 
 ## From the command line
 
-`./bin/nbt-sim --help` lists the commands. Each takes `--target evo|nbt`; the two
-units run side by side (SSH on 2222 and 2223).
+`./bin/nbt-sim --help` lists the commands. Each takes `--target evo|nbt|entrynav2`;
+the units run side by side (SSH on 2222, 2223 and 2227).
 
 ```sh
 ./bin/nbt-sim up --headless &            # stays until `down`; without --headless in a window
@@ -112,6 +115,8 @@ units run side by side (SSH on 2222 and 2223).
 ./bin/nbt-sim snapshot save here         # and: snapshot load here
 ./bin/nbt-sim down
 ```
+
+On EntryNav2 the controller's command is `/nbt-sim/bin/sim-most`.
 
 How each part works, its controls and its logs: [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -124,12 +129,15 @@ How each part works, its controls and its logs: [docs/how-it-works.md](docs/how-
 - iDrive's colours and glows are approximate.
 - My Vehicle has no range, driving information or vehicle status.
 - NBT has no iDrive, and its display follows the firmware's code, not a unit.
+- A snapshot holds the unit, not what it drew on the PC's graphics card: once iDrive has shown
+  other texts, some are garbled after `snapshot load`.
 
 ## Tests
 
 ```sh
 make test                                  # on the host, seconds
 python3 tests/verify_nbt.py                # NBT, 75 s
+python3 tests/verify_entrynav2.py          # EntryNav2, 1 min
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots
 python3 tests/verify_screen.py             # NBT EVO: the picture, the manager's menu
 python3 tests/verify_idrive.py             # NBT EVO: iDrive and its sound, 5 min
@@ -144,7 +152,7 @@ python3 tests/verify_manager.py            # NBT EVO: a release in iDrive, 2 min
 | Folder | Holds |
 | --- | --- |
 | `bin/`, `host/` | the `nbt-sim` command and the window |
-| `guest/` | what runs in the units: shared, `evo`, `nbt` |
+| `guest/` | what runs in the units: shared, `evo`, `nbt`, `entrynav2` |
 | `common/` | what both sides share |
 | `tools/` | the application sweep, the manager's build for the check |
 | `tests/` | the tests above |
@@ -152,7 +160,8 @@ python3 tests/verify_manager.py            # NBT EVO: a release in iDrive, 2 min
 
 ## Licence
 
-MPL-2.0; the submodules keep theirs (U-Boot GPL-2.0, the board support Apache-2.0).
+MPL-2.0; the submodules keep theirs (U-Boot GPL-2.0, the board support Apache-2.0), and the patch
+of the Linux kernel is under GPL-2.0, as the kernel.
 
-BMW, NBT and iDrive are trademarks of BMW AG; QNX is a trademark of BlackBerry Limited. This
-project is not affiliated with or endorsed by either.
+BMW, NBT and iDrive are trademarks of BMW AG; QNX is a trademark of BlackBerry Limited; Linux is
+a trademark of Linus Torvalds. This project is not affiliated with or endorsed by any of them.

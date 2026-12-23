@@ -4,7 +4,7 @@
 What stands in for the head unit, and how to look inside. Setting up and using the
 simulator: [README](../README.md).
 
-## Both units
+## NBT EVO and NBT
 
 - **Machine**: QEMU with a disk made from your firmware's `/opt`. Each start is a copy-on-write
   overlay; the image stays as it was made. A snapshot takes under 100 ms (`nbt-sim snapshot`).
@@ -203,3 +203,41 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
 - **Not there**: the unit's iDrive (`HmiMain`) and its plugin loader. Android Auto, which holds
   iDrive itself, is therefore not stopped by the forced escape (BACK held 5 s).
 - **No audio connections**: the unit has no `audioconn`; everything `io-audio` plays is heard.
+
+## EntryNav2
+
+`HU_ENTRYNAV2`, ARMv7 with Linux 3.12.25: `qemu-system-arm -M virt`, no QNX and no U-Boot. SSH is up
+after 3 s, the main menu after about 20. Everything under `guest/entrynav2/`; the PC's side is
+`host/nbtsim/entrynav2.py`.
+
+- **Firmware** (`host/nbtsim/entrynav2_firmware.py`): the unit's whole system comes out of BMW's
+  flash data, the newest version, onto `/dev/vda`, read-only as on the unit; `/var/local` is
+  `/dev/vdc`. `python3 -m nbtsim.entrynav2_firmware <swe> --list [REGEX]` (in `host/`) shows its files.
+- **Kernel** (`kernel/build.sh`): the unit's version from kernel.org with the compiler of its time
+  and a patch for QEMU's board. The unit's own kernel is for its own board.
+- **`/nbt-sim`** (`/dev/vdb`): what the simulator adds, a disk of its own, rebuilt by each
+  `nbt-sim init --target entrynav2 --skip-qcow2`. `init` prepares what the unit's first program
+  prepares and starts the unit's systemd; `services.conf` lists the services of BMW's that start.
+  Files that differ are mounted over the unit's, which stay as they are. Logs: `/tmp/nbt-sim/`.
+- **Built against glibc 2.15**, the unit's, from Ubuntu 12.04's packages (`sysroot.sh`), with any
+  armhf compiler.
+- **Picture**: the unit's Wayland compositor (`winston`) and LayerManager run unmodified.
+  `winston_output.c` is its output, `sim-screen` hands its picture to `nbt-sim-gpu` and shows a
+  standby picture before; `libEGL`, `libGLESv2` and `libpvr_wlegl` take the PowerVR driver's
+  place, over the same GL stream as NBT EVO's. The shared memory is the last 32 MB of the
+  machine's memory (`window.h`). `gl-smoke` draws a test picture.
+- **Shaders**: as NBT EVO's, binaries translated by `guest/common/gles_shader_binary.c`. The
+  replacements are NBT EVO's too: `shaders.map` names the binaries that are the same shader.
+- **Coding** (`coding.conf`, `host/nbtsim/entrynav2_coding.py`): the car by name, a 3 Series with
+  the 8.8" display; where each value goes is read from the unit's own files when the disk is made.
+  After a change: `init --skip-qcow2`.
+- **MOST service**: the unit's `vmostd`, unmodified, with `libsimcar.so` for the ring: the network
+  master and the same car as NBT EVO's (`guest/common/car_model.h`).
+  `/nbt-sim/bin/sim-most ctl turn|push|tilt|key|set|send|status` as there; log `/tmp/nbt-sim/car.log`.
+- **Sound**: the unit's amplifier is ALSA card 0, eight channels (`/etc/asound.conf`: music on two,
+  guidance, telephone and others on one each). Here card 0 is the kernel's loopback; `sim-sound`
+  records its other end and mixes it to stereo for the PC. `/nbt-sim/bin/audio-smoke [name] [ms]`
+  plays a tone through one of the unit's names (`entertainment`, `navi`, `tel_out1`...).
+- **iDrive's log**: the unit's own diagnostic log, `dlt-receive -a localhost`.
+- **Not there**: NBT Manager, the phone's Wi-Fi, USB, Bluetooth, navigation, and the online and
+  telephone services (iDrive runs without them).

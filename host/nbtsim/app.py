@@ -137,7 +137,7 @@ class App:
     def start_screen(self, version: Optional[str]) -> None:
         manager = f"NBT Manager {version}" if version else "no NBT Manager"
         if self.linux:
-            self.title("iDrive")
+            self.title("iDrive (its menu comes in about 20 s)")
         elif self.idrive:
             self.title(f"starting iDrive ({manager})")
             self.sh("rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
@@ -305,7 +305,7 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 
 
 def cmd_install_desktop(args: argparse.Namespace) -> int:
-    """Menu entries for both simulators, pointing at this checkout's bin/nbt-sim."""
+    """Menu entries for the units set up here, pointing at this checkout's bin/nbt-sim."""
     exec_ = os.path.join(paths.ROOT, "bin", "nbt-sim")
     if "/.worktrees/" in exec_:
         print(f"note: {exec_} is in a task worktree; run this from the main checkout for lasting entries")
@@ -319,7 +319,12 @@ def cmd_install_desktop(args: argparse.Namespace) -> int:
     entries = {
         "evo": ("NBT EVO simulator", "The NBT EVO head unit with its iDrive and NBT Manager"),
         "nbt": ("NBT simulator", "NBT head unit (x86) with NBT Manager"),
+        "entrynav2": ("EntryNav2 simulator", "The EntryNav2 head unit with its iDrive"),
     }
+    entries = {target: entry for target, entry in entries.items() if paths.has_image(target)}
+    if not entries:
+        print("no unit is set up yet: ./setup.sh")
+        return 1
     for target, (name, comment) in entries.items():
         path = os.path.join(apps, f"nbtfoundry-simulator-{target}.desktop")
         log = os.path.expanduser(f"~/.cache/nbt-sim/app-{target}.log")

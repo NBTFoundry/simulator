@@ -6,6 +6,7 @@
   qnx       the QNX 6.5 SP1 toolchain (a folder with env.sh)
   firmware  an NBT EVO firmware's files: opt/ and etc/
   nbt       NBT's /opt files for the controller (tools/nbt_unit_opt.py)
+  psdzdata  BMW's flash data, for the EntryNav2's system
 """
 from __future__ import annotations
 
@@ -41,6 +42,11 @@ def save_settings(changes: dict[str, str]) -> None:
         json.dump({**settings(), **changes}, fh, indent=2, sort_keys=True)
         fh.write("\n")
     os.replace(SETTINGS + ".new", SETTINGS)
+
+
+def has_image(target_id: str, root: Optional[str] = None) -> bool:
+    disk = "system.qcow2" if target_id == "entrynav2" else "base.qcow2"
+    return os.path.exists(os.path.join(root or image_root(target_id), target_id, disk))
 
 
 def image_root(target_id: str) -> str:
