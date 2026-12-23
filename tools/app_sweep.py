@@ -110,6 +110,22 @@ def start_idrive(sup: SimSupervisor) -> int:
     return drive.entry_of(sup)
 
 
+FOCUS_USES = 6  # of ten; one application takes four at most
+
+
+def spare_focus(sup: SimSupervisor, out: str) -> None:
+    """A manager whose focus event NBT's iDrive refuses after ten uses (known.FOCUS): iDrive started
+    again before that, so the problem does not hide what the next applications do."""
+    log = ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]
+    if log.count("focus event 50 begin") < FOCUS_USES:
+        return
+    print("app_sweep: iDrive started again, before it refuses the manager its focus (known problem)", flush=True)
+    with open(os.path.join(out, "manager-debug.log"), "a", encoding="utf-8") as fh:
+        fh.write(log)
+    drive.stop_screen(sup)
+    start_idrive(sup)
+
+
 def crashes(phone: SimPhone, app: str) -> list[str]:
     _, data = phone.request("POST", "/v1/crashes", f"{app}\n".encode())
     return [line for line in data.decode("utf-8", "replace").splitlines()[1:] if line]
@@ -189,6 +205,10 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
     added = sorted(set(phone.apps()) - set(before))
     if not row["installed"] or len(added) != 1:
         row["note"] = " ".join(result[1:]) or "not installed"
+        name = os.path.basename(package)
+        sup.gpu.screenshot(os.path.join(out, f"{name}.not-installed.png"))
+        with open(os.path.join(out, f"{name}.manager.log"), "w", encoding="utf-8") as fh:
+            fh.write(ssh_rc(sup, f"cat {DEBUG_LOG}; cat /tmp/hmi-context", timeout=60.0)[1])
         return
     app = row["app"] = added[0]
     loud, unheard = loud_frames(sup), unheard_frames(sup)
@@ -403,6 +423,8 @@ def main() -> int:
                 print(f"\n== {os.path.basename(package)}", flush=True)
                 row = new_row(package)
                 try:
+                    if idrive and known.of_manager(known.FOCUS, manager, args.target):
+                        spare_focus(sup, out)
                     sweep_one(sup, phone, package, args.seconds, out, row, entry)
                 except Exception as exc:  # one application's trouble is its row, the sweep goes on
                     row["broke_off"] = True
@@ -438,7 +460,7 @@ def main() -> int:
         finally:
             phone.close()
         log = ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]
-        with open(os.path.join(out, "manager-debug.log"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(out, "manager-debug.log"), "a", encoding="utf-8") as fh:
             fh.write(log)
     finally:
         sup.stop()

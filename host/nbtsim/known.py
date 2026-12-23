@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Problems of released applications that are known and not the manager's (known-problems.json):
-the application sweep shows them, and fails only for new ones.
+"""Problems of releases that are known (known-problems.json), an application's or the manager's own
+(MANAGER): the checks show them, and fail only for new ones.
 
 An entry names one application, its version, the units and the problem, so another problem of
 the same application, or the same one in its next version, fails the sweep again."""
@@ -11,8 +11,10 @@ import os
 import re
 
 FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-problems.json")
+MANAGER = "nbt-manager"
+FOCUS = "loses iDrive's focus after ten uses"
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back", "check broke off")
+            "driver's source not back", "check broke off", FOCUS)
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86)?\.nbt$")
 
 
@@ -29,6 +31,12 @@ def version_of(package: str) -> str:
     """An application's version from its package's name (doom-1.4.0-x86.nbt)."""
     found = VERSION.search(package)
     return found.group(1) if found else ""
+
+
+def of_manager(problem: str, version: str, target: str) -> bool:
+    """A known problem of this release of the manager."""
+    return any(e["app"] == MANAGER and e["version"] == version and e["problem"] == problem and target in e["targets"]
+               for e in load())
 
 
 def problems(row: dict) -> list[str]:

@@ -1597,6 +1597,10 @@ static bool process_mailbox(void)
 
 int main(int argc, char **argv)
 {
+    /* Mesa's AMD driver with its worker threads: NBT's iDrive made it read freed memory about once in
+     * 13 openings of the manager, and it ended this program (GPU page fault; none in 60 without). */
+    setenv("GALLIUM_THREAD", "0", 0);
+    setenv("mesa_glthread", "false", 0);
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--shm") == 0 && i + 1 < argc) {
             g_shm_path = argv[++i];

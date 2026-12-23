@@ -5,5 +5,12 @@
     "targets": ["evo"],
     "problem": "starves the unit",
     "why": "the application's own work keeps a processor busy, on every manager release tried"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.53.2",
+    "targets": ["nbt"],
+    "problem": "loses iDrive's focus after ten uses",
+    "why": "NBT's iDrive performs each of a plugin's focus events ten times, then refuses it until it restarts; the manager uses one event for all"
   }
 ]

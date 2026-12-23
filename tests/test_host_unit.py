@@ -873,6 +873,8 @@ class TestKnownProblems(unittest.TestCase):
         from nbtsim import known
 
         self.assertTrue(known.load())
+        self.assertTrue(known.of_manager(known.FOCUS, "0.53.2", "nbt"))
+        self.assertFalse(known.of_manager(known.FOCUS, "0.53.2", "evo") or known.of_manager(known.FOCUS, "0.53.3", "nbt"))
 
 
 class TestReleases(unittest.TestCase):

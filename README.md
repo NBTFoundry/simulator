@@ -112,9 +112,10 @@ On NBT EVO and NBT side by side, about 15 minutes:
 The report, logs and pictures are in `~/.cache/nbt-sim/release-check/<time>/`; the exit status is 0
 when everything passed.
 
-**Known problems** of released applications, which are not the manager's, are in
+**Known problems** of releases, applications' and the manager's, are in
 [host/nbtsim/known-problems.json](host/nbtsim/known-problems.json): shown in the report, they do not
-fail it. An entry covers one problem of one version, so anything new still fails.
+fail it. An entry covers one problem of one version, so anything new, or not fixed in the next
+version, still fails.
 
 Building a manager needs `QNX_ENV`, `QNX_SCREEN_LIBDIR` and `RHMI_LIBDIR` (and
 `QNX_SCREEN_LIBDIR_X86`, `RHMI_LIBDIR_X86` for NBT), as its own build does.
@@ -146,7 +147,7 @@ python3 tests/verify_window.py             # the window alone, no firmware, 6 s
 python3 tests/verify_app.py                # a person at the window, every unit, 3 min
 python3 tests/verify_use.py                # every command, every unit, 4 min
 python3 tests/verify_nbt.py                # NBT, 75 s
-python3 tests/verify_nbt_idrive.py         # NBT: iDrive, and a release in it, 2 min
+python3 tests/verify_nbt_idrive.py         # NBT: iDrive, and a release in it, 3 min
 python3 tests/verify_entrynav2.py          # EntryNav2, 80 s
 python3 tests/verify_entrynav2_manager.py  # EntryNav2: a release in iDrive, 80 s
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots

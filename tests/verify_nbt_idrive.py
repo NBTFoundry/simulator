@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """NBT's own iDrive (HmiMain3D, x86) in the simulator, and an NBT Manager release in it: started,
 its menus and the controller, the car's values it takes, the manager opened from Multimedia, an
-application installed, opened and left, a snapshot. About two minutes.
+application installed, opened and left, the manager opened a dozen times, a snapshot. About three
+minutes.
 
 Needs the image with iDrive (./setup.sh --qnx DIR --psdzdata DIR):
 
@@ -22,7 +23,7 @@ import time
 from simtest import LAUNCHER, bootstrap_manager, changed, check, read_bmp, release_info, ssh_ok, ssh_rc, wait_until
 from verify_nbt import x86_app, x86_release
 
-from nbtsim import drive  # noqa: E402
+from nbtsim import drive, known  # noqa: E402
 from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
@@ -166,8 +167,36 @@ def the_manager(unit: Unit, release: str, app: str) -> None:
     unit.alive("after it")
 
 
+def focus_lasts(unit: Unit, version: str) -> None:
+    """NBT's iDrive refuses a focus event used more than ten times (its own code, so in a car too)."""
+    print("\n=== Gate 5: the manager opened a dozen times ===", flush=True)
+    sup = unit.sup
+    refusal = "FocusEvent counter > 10"
+    drive.open_manager(sup)
+    opened = 1
+    for _ in range(11):  # BACK leaves iDrive on the manager's entry
+        ctl(sup, "key back")
+        if not wait_until(lambda: not drive.gui_live(sup), 15.0, 0.3):
+            break
+        time.sleep(1.5)
+        ctl(sup, "push")
+        if not wait_until(lambda: drive.gui_live(sup), 15.0, 0.3):
+            break
+        time.sleep(1.5)
+        opened += 1
+    refused = unit.read(TRACE).count(refusal)
+    said = f"opened {opened} times of 12, iDrive refused it its focus {refused} times"
+    if (opened < 12 or refused) and known.of_manager(known.FOCUS, version, "nbt"):
+        print(f"KNOWN PROBLEM of NBT Manager {version} ({known.FOCUS}): {said}", flush=True)
+    else:
+        check(opened == 12 and not refused, said)
+    ctl(sup, "key menu")
+    wait_until(lambda: not drive.gui_live(sup), 15.0)
+    unit.alive("after them")
+
+
 def snapshot(unit: Unit) -> None:
-    print("\n=== Gate 5: a snapshot with iDrive ===", flush=True)
+    print("\n=== Gate 6: a snapshot with iDrive ===", flush=True)
     sup = unit.sup
 
     def page(name: str) -> list[bytes]:
@@ -208,6 +237,7 @@ def main() -> int:
         starts(unit)
         menus(unit)
         the_manager(unit, release, app)
+        focus_lasts(unit, release_info(release)[1].get("version", "?"))
         snapshot(unit)
         print(f"\nALL NBT IDRIVE GATES PASSED (NBT Manager {release_info(release)[1].get('version', '?')})", flush=True)
         return 0
