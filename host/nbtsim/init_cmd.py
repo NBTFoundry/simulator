@@ -248,6 +248,13 @@ def run_init(
             skip_prefixes=skips,
             minimal_opt=minimal_opt,
         )
+        if target.id == "nbt":
+            note = os.path.join(cache, "with_idrive")
+            if opt_dir and paths.has_idrive(opt_dir) and not minimal_opt:
+                with open(note, "w", encoding="utf-8"):
+                    pass
+            elif os.path.exists(note):
+                os.remove(note)
 
     paths.stamp_image(cache)
     return cache

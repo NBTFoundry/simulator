@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import hashlib
 import io
 import mmap
 import os
@@ -25,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 from nbtsim import cli  # noqa: E402
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon, gpu_rpc  # noqa: E402
-from nbtsim import multiboot, paths, setup_cmd  # noqa: E402
+from nbtsim import multiboot, nbt_firmware, paths, setup_cmd  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.qemu import build_qemu_cmd  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -673,6 +675,20 @@ class TestSetup(unittest.TestCase):
             self._folders("--units", "evo2")
         self.assertNotIn("qnx", setup_cmd.parts(["entrynav2"]))
 
+    def test_nbt_gets_its_idrive_after_an_update(self) -> None:
+        """What an older simulator took from the flash data had no iDrive in it."""
+        self._file("qnx/env.sh")
+        self._file("opt/sys/bin/servicebroker")
+        for kind, number in setup_cmd.entrynav2_firmware.PACKAGES:
+            self._file(f"flash/swe/{kind}/{kind}_{number}.bin.002_174_000")
+        flash, opt = os.path.join(self.dir, "flash"), os.path.join(self.dir, "opt")
+        paths.save_settings({"qnx": os.path.join(self.dir, "qnx"), "nbt": opt, "psdzdata": flash})
+        with mock.patch.object(setup_cmd, "nbt_folder", side_effect=lambda given: given):
+            self.assertEqual(self._folders()[0]["nbt"], flash)
+            self.assertEqual(self._folders("--nbt", opt)[0]["nbt"], opt)
+            self._file("opt/hmi/bin/HmiMain3D")
+            self.assertEqual(self._folders()[0]["nbt"], opt)
+
     def test_the_install_line_names_the_aur_apart(self) -> None:
         rows = [("bc", "bc", "bc", "bc"), ("x", "gcc-x", "gcc-x", "aur:x-gcc")]
         with mock.patch.object(setup_cmd.shutil, "which", lambda tool, path=None: tool == "pacman"):
@@ -740,6 +756,86 @@ class TestEntryNav2(unittest.TestCase):
         self.assertNotIn("wifi", " ".join(cmd))
         cmd = qemu_cmd(get_target("entrynav2"), "/c", "/r", 2227, "/q", "/s", 8227)
         self.assertIn("net=172.16.222.48/28,host=172.16.222.50,dns=172.16.222.51,dhcpstart=172.16.222.52,restrict=on,hostfwd=tcp:127.0.0.1:8227-172.16.222.49:8080", " ".join(cmd))
+
+
+class TestNbtFirmware(unittest.TestCase):
+    """NBT's files out of the flash data's packages (made up here)."""
+
+    # 21717 bytes packed by liblzo2's best compressor: every kind of instruction is in it.
+    PACKED = base64.b85decode(
+        "8EHgvX?A5G#$W)o0DfQqwg7>FZ2)U0AplEY06&2M`#=CQ9RcD10Bit!139Ds1pso#0396wROtrxU;rl(0li=VI&J{p-!%aNd_Vv?"
+        "1pyo@?Ev9m04QMshd=;P3<3QHzhD3$2pRz~F)UI6-rhaZ09ICc4ssv_VFV9g03ZR00!IJ<MG0pB03Zjg17<(~FYE?L1GxuTHSGeb"
+        "Kma<y1c)F6r2#x30VV}mSwaNr>NfrfR#q>T2NM%CjtYBw+6&UsVFHCS^a%hI0D}yhG0bfg!gVg~vwlw|1n1DdwXm_c#@X@_H)4~@"
+        "2uqaXIiWxRI6(&3IY|LLU;yC-R6qbA2(biJU;w=XFD*R*Hy{Je4z2(ID<ubI001BXK@eMD06E<N+5iA9sR9CE04GKYd3h`{1elm0"
+        "20;<bI(-Y{U;sPy0vccdD188SKma){363`D4PQV2H=O|4001;<1euxD5|1DQ*%2QA03ZaR6hA-!C?x<kAObNL?lz$eLjV9E2vrhz"
+        "001BbX#`C`05ebk05kw-pQe2ynBDT$i40$Xax=svQ&J(nENOO9{dmLO#(xN4hkixdKy`Xf@nomDnoG<aJ1XgS)B*m=WzY*1?w1f)"
+        "Zw(C%AOo@j`udpwzF+__6#=FI08$9r+8_s&733fYSrCRm0JATSj*cy|0NmUvxdJI*04sqTZ2$l$*%nSIVhaENAP1QnR!kr^$OnK;"
+        "AO&F-Z~y=`4HqC{O#AygQ5KH?03ZS39<ez|4_IITHX$1Y001wQ3;-Yi00000008Cy03ZMW000000OkMyAOHXW00000<^TX700000"
+        "0002y001BW000R903ZMi>927h001}u03ZMW000000OkxXAOHXW00000<^TX7000000002y001BW00000008Cy03ZMW0093003Z?G"
+        "p?G;AO{01U0ucZJ")
+    SHA256 = "7c0db545aa9a569288fb7e6336d9c8dd7c5c70960206bbbdc6f81b6e6cd4cd23"
+
+    @staticmethod
+    def _zipped(blocks: list[tuple[int, bytes]]) -> bytes:
+        head = nbt_firmware.ZIP_MAGIC + bytes(20) + struct.pack("<I", sum(size for size, _ in blocks))
+        return head + b"".join(struct.pack(">II", size, len(body)) + body for size, body in blocks) + bytes(4)
+
+    def test_a_zipped_program(self) -> None:
+        got = nbt_firmware.unlzo((self.PACKED, 21717))
+        self.assertEqual(hashlib.sha256(got).hexdigest(), self.SHA256)
+        with self.assertRaisesRegex(nbt_firmware.FirmwareError, "a block of"):
+            nbt_firmware.unlzo((self.PACKED, 5))
+        self.assertEqual(nbt_firmware.unzip(self._zipped([(len(got), self.PACKED), (4, b"rest")])), got + b"rest")
+        with self.assertRaisesRegex(nbt_firmware.FirmwareError, "another format"):
+            nbt_firmware.unzip(b"\x7fELF" + bytes(60))
+
+    def _package(self, kind: str, number: str, version: str, files: list[tuple[str, str, list[bytes]]]) -> None:
+        out = bytearray()
+        for index, (path, more, parts) in enumerate(files):
+            folder, name = os.path.split(path)
+            text = f"TargetPath={folder}/;Name={name};Tag=FIL;{more}CPU=Intel;".encode()
+            out += struct.pack("<BHIH", 2, index, len(text), 0) + text
+            for part in parts:
+                out += struct.pack("<BHIH", 4, index, len(part), 0) + part
+        os.makedirs(os.path.join(self.dir, "swe", kind), exist_ok=True)
+        with open(os.path.join(self.dir, "swe", kind, f"{kind}_{number}.bin.{version}"), "wb") as fh:
+            fh.write(out)
+
+    def test_the_files_and_where_they_go(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="nbt-sim-packages-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        opt = nbt_firmware.ROOT + "opt/"
+        program = self._zipped([(4, b"\x7fELF"), (6, b" idriv")])
+        libraries = [(opt + name, "", [b"library"]) for name in nbt_firmware.NEEDED if name.startswith("sys/lib/")]
+        for version in ("003_009_002", "003_013_001"):  # a number, not text: 13 after 9
+            self._package("btld", "00001275", version, [
+                (opt + "sys/bin/servicebroker", "", [b"broker"]), (opt + "sys/bin/other", "", [b"no"]),
+                (nbt_firmware.ROOT + "lib/libsocket.so.3", "", [b"socket"]), (nbt_firmware.ROOT + "lib/libc.so.3", "", [b"no"]),
+                *libraries])
+            self._package("swfl", "00001e6b", version, [(opt + "nav/map", "", [b"no"])])
+            self._package("swfl", "000021d2", version, [
+                (opt + "hmi/bin/zipped/HmiMain3D", "", [program[:20], program[20:50]]),
+                (opt + "hmi/bin/zipped/HmiMain3D", "Append=On;", [program[50:]]),
+                (opt + "hmi/data/ro/version.txt", "", [version.encode()])])
+            self._package("swfl", "00001280", version, [(opt + "hmi/data/ro/empty", "", [])])
+        out = os.path.join(self.dir, "opt")
+        os.makedirs(os.path.join(out, "left/from/before"))
+        self.assertEqual(nbt_firmware.extract(os.path.join(self.dir, "swe"), out), "003_013")
+        found = {os.path.relpath(os.path.join(folder, name), out) for folder, _, names in os.walk(out) for name in names}
+        self.assertEqual(found, {*nbt_firmware.NEEDED, "sys/lib/libsocket.so.3", "hmi/data/ro/version.txt", "hmi/data/ro/empty"})
+        with open(os.path.join(out, "hmi/bin/HmiMain3D"), "rb") as fh:
+            self.assertEqual(fh.read(), b"\x7fELF idriv")
+        self.assertTrue(os.access(os.path.join(out, "hmi/bin/HmiMain3D"), os.X_OK))
+        self.assertTrue(paths.has_idrive(out))
+        self.assertEqual(nbt_firmware.extract(os.path.join(self.dir, "swe"), out, "003_009"), "003_009")
+        with self.assertRaisesRegex(nbt_firmware.FirmwareError, "00001280|000021d2"):
+            nbt_firmware.extract(os.path.join(self.dir, "swe"), out, "004")
+        for kind, number in nbt_firmware.PACKAGES:
+            self._package(kind, number, "003_014_000", [(opt + "hmi/other", "", [b"no"])])
+        with self.assertRaisesRegex(nbt_firmware.FirmwareError, "no hmi/bin/HmiMain3D"):
+            nbt_firmware.extract(os.path.join(self.dir, "swe"), out)
+        self.assertTrue(paths.has_idrive(out), "what was there stays")
 
 
 class TestKnownProblems(unittest.TestCase):

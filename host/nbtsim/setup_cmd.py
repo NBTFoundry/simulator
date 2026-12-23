@@ -207,7 +207,9 @@ def nbt_folder(given: str) -> str:
     for swe in (os.path.join(folder, "swe"), folder):
         if os.path.isdir(os.path.join(swe, "btld")) and os.path.isdir(os.path.join(swe, "swfl")):
             out = os.path.join(paths.CACHE_ROOT, "nbt-opt")
-            if subprocess.run([sys.executable, os.path.join(paths.ROOT, "tools/nbt_unit_opt.py"), swe, out]).returncode:
+            say("NBT's files out of the flash data")
+            if subprocess.run([sys.executable, "-m", "nbtsim.nbt_firmware", swe, out],
+                              env={**os.environ, "PYTHONPATH": os.path.join(paths.ROOT, "host")}).returncode:
                 raise SetupError(f"{swe}: NBT's files could not be taken from it")
             return out
     raise SetupError(f"{folder}: neither NBT's /opt (sys/bin/servicebroker) nor a PSdZData folder (swe/btld, swe/swfl)")
@@ -253,12 +255,14 @@ def folders(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
     firmware, nbt = args.firmware or kept.get("firmware"), args.nbt or kept.get("nbt")
     if not (firmware or nbt or psdzdata):
         firmware = ask("Folder with an NBT EVO's opt and etc (empty: no NBT EVO)") if "qnx" in found else None
-        psdzdata = ask("Folder of BMW's flash data, PSdZData, for EntryNav2 and NBT's controller (empty: neither)")
+        psdzdata = ask("Folder of BMW's flash data, PSdZData, for EntryNav2 and NBT's iDrive (empty: neither)")
     if firmware and "qnx" in found:
         found["firmware"] = firmware_folder(firmware)
     if psdzdata and (not units or "entrynav2" in units):
         found["psdzdata"] = psdzdata_folder(psdzdata)
     if "qnx" in found and (nbt or psdzdata) and (not units or "nbt" in units):
+        if psdzdata and nbt and not args.nbt and not paths.has_idrive(nbt):
+            nbt = None  # an older simulator took fewer files
         found["nbt"] = nbt_folder(nbt or psdzdata)
     if not units:
         units = [unit for unit, needs in (("evo", "firmware"), ("nbt", "qnx"), ("entrynav2", "psdzdata")) if needs in found]
@@ -301,7 +305,9 @@ def run(args: argparse.Namespace) -> int:
     for name, folder in found.items():
         print(f"{name:9} {folder}")
     if "nbt" in units and "nbt" not in found:
-        print("NBT has no controller without --psdzdata: the manager is shown, its keys do nothing")
+        print("NBT has neither iDrive nor a controller without --psdzdata: the manager is shown, its keys do nothing")
+    elif "nbt" in units and not paths.has_idrive(found["nbt"]):
+        print("NBT has no iDrive without --psdzdata: the manager is shown by itself")
     missing = missing_packages(units)
     if missing:
         raise SetupError("missing on this PC: " + ", ".join(row[0].split("|")[0].split(":")[-1] for row in missing) +
@@ -327,6 +333,8 @@ def run(args: argparse.Namespace) -> int:
     for unit in units:
         root = paths.FULL_CACHE_ROOT if unit == "evo" else paths.CACHE_ROOT
         kept = paths.has_image(unit, root) and not args.rebuild
+        if unit == "nbt" and paths.has_idrive(found.get("nbt", "")) and not paths.has_idrive(os.path.join(root, unit)):
+            kept = False
         say(f"{UNITS[unit]}: " + ("what runs in it (its disk is kept; --rebuild makes it anew)" if kept
                                   else "its image" if unit == "nbt" else "its image, a few minutes"))
         run_init(get_target(unit), cache_root=root, rebuild_qcow2=not kept, quiet=True)
@@ -356,8 +364,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--qnx", metavar="DIR", help="the QNX 6.5 SP1 toolchain (kept for the next time, as the others)")
     p.add_argument("--firmware", metavar="DIR", help="for NBT EVO: a folder with a copy of the unit's opt and etc")
-    p.add_argument("--psdzdata", metavar="DIR", help="for EntryNav2, and NBT's controller: BMW's flash data (PSdZData)")
-    p.add_argument("--nbt", metavar="DIR", help="for NBT's controller without PSdZData: a copy of the unit's opt")
+    p.add_argument("--psdzdata", metavar="DIR", help="for EntryNav2, and NBT's iDrive: BMW's flash data (PSdZData)")
+    p.add_argument("--nbt", metavar="DIR", help="for NBT without PSdZData: a copy of the unit's opt")
     p.add_argument("--units", metavar="LIST", help="some of evo,nbt,entrynav2 (default: those the folders are for)")
     p.add_argument("--check", action="store_true", help="only check this PC and the folders")
     p.add_argument("--rebuild", action="store_true", help="make the units' disks anew")
