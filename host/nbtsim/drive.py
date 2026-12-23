@@ -22,21 +22,25 @@ DEBUG_LOG = f"{ROOT}/manager/debug.log"  # the manager writes it when it is ther
 LIVE = "/dev/shmem/nbt-manager-gui-live"  # there while the manager's screen is
 SIGNAL = "/dev/shmem/nbt-manager-hmi"  # what the plugin tells it (NBT: we do)
 SHORTCUTS, SHORTCUT = f"{ROOT}/manager/shortcuts", "/dev/shmem/nbt-manager.shortcut"
-MAIN_MENU, MEDIA = 3, 20  # iDrive's states (NBT EVO)
+# iDrive's states: its main menu, and the menu (its first entry) that lists the manager.
+MAIN_MENU, MEDIA = {"evo": 3, "nbt": 858}, {"evo": 20, "nbt": 617}
+ENTRY_NBT = 4465  # the focus id NBT's iDrive gives to every entry an application adds to that menu
 CONTEXT = re.compile(r"StateID=(\d+), FocusIndex=(\d+), ListIndex=(\d+)")
 SCREEN = re.compile(r"gui\[\d+\] screen \S+ -> ([^\s:]+)")  # the manager's log on what it shows
 ENTRY = re.compile(r"Assigned new FID (\d+) for <app 'NbtManager', RemoteId: 1>")
+IDRIVE_NEEDS = {"evo": "/etc/someip/someip.conf", "nbt": "/opt/sys/lib/libsys_data_prj_nbt_systemsettings_srvconf.so"}
 ENTRY_SEARCH = 180.0  # an application that still holds iDrive takes the knob: do not turn for long
 
-# NBT has no iDrive here: the manager's own start, and what its plugin says when it is opened.
+# NBT without its iDrive: the manager's own start, and what its plugin says when it is opened.
 GUI_NBT = (f"rm -f {SIGNAL}; ({LAUNCHER} --open >/tmp/mgr.log 2>&1 &); i=0; "
            f"while test ! -e {LIVE} -a $i -lt 100; do sleep 0.2; i=$((i+1)); done")
 START_NBT = f"{GUI_NBT}; umask 077; echo \"1 show\" > {SIGNAL}; test -e {LIVE}"
 
 
 def has_idrive(sup: SimSupervisor) -> bool:
+    """The unit's image was made from all that iDrive needs."""
     return sup.target.os == "linux" or \
-        ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D && test -f /etc/someip/someip.conf")[0] == 0
+        ssh_rc(sup, f"test -x /opt/hmi/bin/HmiMain3D && test -f {IDRIVE_NEEDS[sup.target.id]}")[0] == 0
 
 
 def idrive_died(sup: SimSupervisor) -> bool:
@@ -204,10 +208,10 @@ def stop_gui(sup: SimSupervisor) -> None:
     wait_for(lambda: not gui_live(sup), 10.0)
 
 
-# --- iDrive (NBT EVO says where its focus is) ---
+# --- iDrive (NBT EVO's and NBT's say where their focus is) ---
 
 def context(sup: SimSupervisor) -> Optional[tuple[int, ...]]:
-    """iDrive's screen (state) and focus, as its trace last said (NBT EVO)."""
+    """iDrive's screen (state) and focus, as its trace last said (not on the EntryNav2)."""
     found = CONTEXT.search(ssh_rc(sup, "cat /tmp/hmi-context", timeout=60.0)[1])
     return tuple(int(x) for x in found.groups()) if found else None
 
@@ -217,7 +221,9 @@ def state(sup: SimSupervisor) -> int:
 
 
 def entry_of(sup: SimSupervisor) -> int:
-    """The focus id iDrive gave the manager's entry in Media/Radio (NBT EVO)."""
+    """The focus id iDrive gave the manager's entry in Media/Radio (NBT: Multimedia)."""
+    if sup.target.id == "nbt":
+        return ENTRY_NBT
     found: list[str] = []
 
     def listed() -> bool:
@@ -230,31 +236,35 @@ def entry_of(sup: SimSupervisor) -> int:
 
 
 def main_menu(sup: SimSupervisor) -> None:
-    """iDrive's main menu, from wherever it is, the cursor on its first tile (NBT EVO)."""
+    """iDrive's main menu, from wherever it is, the cursor on its first entry (not on the EntryNav2)."""
     for _ in range(4):
-        if state(sup) == MAIN_MENU:
+        if state(sup) == MAIN_MENU[sup.target.id]:
             ctl(sup, "turn -6")
             time.sleep(1.5)
             return
         ctl(sup, "key menu")
-        wait_for(lambda: state(sup) == MAIN_MENU, 8.0)
+        wait_for(lambda: state(sup) == MAIN_MENU[sup.target.id], 8.0)
     raise RuntimeError(f"iDrive does not go to its main menu (it is at {context(sup)})")
 
 
-def _open_evo(sup: SimSupervisor, entry: int, before_press: Callable[[], None]) -> None:
-    if state(sup) != MEDIA:
+def _open_qnx(sup: SimSupervisor, entry: int, before_press: Callable[[], None]) -> None:
+    menu = MEDIA[sup.target.id]
+    if state(sup) != menu:
         main_menu(sup)
-    for _ in range(3):  # Media/Radio: the main menu's first tile; a press in its overview only leaves that
-        if state(sup) == MEDIA:
+    for _ in range(3):  # the main menu's first entry; a press in its overview only leaves that
+        if state(sup) == menu:
             break
         ctl(sup, "push")
-        wait_for(lambda: state(sup) == MEDIA, 20.0)
+        wait_for(lambda: state(sup) == menu, 20.0)
 
     def on_entry() -> bool:
         step, still, end = 1, 0, time.monotonic() + ENTRY_SEARCH
+        if entry == ENTRY_NBT:  # the first one with it: App shortcuts follow, with the same id
+            ctl(sup, "turn -12")
+            time.sleep(1.5)
         while time.monotonic() < end:
             here = context(sup)
-            if here and here[0] == MEDIA and here[1] == entry:
+            if here and here[0] == menu and here[1] == entry:
                 return True
             ctl(sup, f"turn {step}")
             still = 0 if wait_for(lambda: context(sup) != here, 10.0, 1.0) else still + 1
@@ -344,14 +354,14 @@ def _open_entrynav2(sup: SimSupervisor, before_press: Callable[[], None]) -> Non
 
 
 def open_manager(sup: SimSupervisor, entry: int = 0, before_press: Callable[[], None] = lambda: None) -> None:
-    """The manager on the screen, opened from its entry in iDrive with the controller (NBT: by
-    itself). `entry`: its focus id when known (NBT EVO)."""
+    """The manager on the screen, opened from its entry in iDrive with the controller (NBT
+    without its iDrive: by itself). `entry`: its focus id when known (NBT EVO)."""
     if gui_live(sup):
         return
     if sup.target.os == "linux":
         _open_entrynav2(sup, before_press)
     elif entry or has_idrive(sup):
-        _open_evo(sup, entry or entry_of(sup), before_press)
+        _open_qnx(sup, entry or entry_of(sup), before_press)
     else:
         stop_gui(sup)
         before_press()
