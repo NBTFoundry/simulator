@@ -464,7 +464,7 @@ def main() -> int:
         catalog_packages(args.catalog, PLATFORMS[args.target], wanted)
     if wanted:
         packages = [p for p in packages if any(os.path.basename(p).startswith(w + "-") for w in wanted)]
-    release = os.path.abspath(args.release) if args.release else newest_release(x86=args.target == "nbt")
+    release = os.path.abspath(args.release) if args.release else newest_release(args.target)
     if (not packages and not args.self_test) or not release:
         raise SystemExit("app_sweep: nothing to sweep (no packages) or no manager release")
     out = os.path.join(args.out, time.strftime("%Y%m%d-%H%M%S"))

@@ -199,7 +199,7 @@ class SimSupervisor:
             os.unlink(self.qmp_sock)
 
         cmd = entrynav2.qemu_cmd(
-            self.target, self.cache_dir, self.run_dir, self.ssh_port, self.qmp_sock, self.shm_path,
+            self.target, self.cache_dir, self.run_dir, self.ssh_port, self.qmp_sock, self.shm_path, self.phone_port,
         ) if self.target.os == "linux" else build_qemu_cmd(
             target=self.target,
             cache_dir=self.cache_dir,

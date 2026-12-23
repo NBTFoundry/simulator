@@ -19,6 +19,8 @@ from .ssh_util import run_ssh
 
 LAUNCHER = "/var/opt/nbt-manager/manager/nbt-manager-launcher"
 RELEASES = os.path.join(paths.CACHE_ROOT, "releases")
+# What a release's file name ends with for each unit: nbt-manager-<version><suffix>.nbtr.
+SUFFIX = {"evo": "", "nbt": "-x86", "entrynav2": "-entrynav2"}
 
 
 def ssh_rc(
@@ -57,9 +59,9 @@ def release_info(nbtr_path: str) -> tuple[bytes, dict[str, str], str]:
     return launcher, fields, hashlib.sha256(raw).hexdigest()
 
 
-def newest_release(x86: bool = False) -> Optional[str]:
-    """The newest ~/.cache/nbt-sim/releases/nbt-manager-<version>[-x86].nbtr, or None."""
-    pattern = re.compile(r"nbt-manager-([0-9.]+)" + ("-x86" if x86 else "") + r"\.nbtr$")
+def newest_release(target: str = "evo") -> Optional[str]:
+    """The unit's newest release in ~/.cache/nbt-sim/releases, or None."""
+    pattern = re.compile(r"nbt-manager-([0-9.]+)" + SUFFIX[target] + r"\.nbtr$")
 
     def version(p: str) -> tuple[int, ...]:
         found = pattern.search(p)
@@ -93,11 +95,11 @@ def newest_version() -> str:
     return max(found, key=lambda v: tuple(map(int, v.split("."))))
 
 
-def fetch_release(version: str, x86: bool = False) -> str:
+def fetch_release(version: str, target: str = "evo") -> str:
     """A published release (vX.Y.Z on NBTFoundry/manager) in the cache, checked against the
     release's SHA256SUMS; its path."""
     version = version.lstrip("v")
-    name = f"nbt-manager-{version}{'-x86' if x86 else ''}.nbtr"
+    name = f"nbt-manager-{version}{SUFFIX[target]}.nbtr"
     path = os.path.join(RELEASES, name)
     with urllib.request.urlopen(f"{DOWNLOADS}/v{version}/SHA256SUMS", timeout=60) as response:
         sums = response.read().decode("utf-8", "replace")
@@ -172,3 +174,30 @@ def update_manager(sup: SimSupervisor, release: str, timeout: float = 300.0) -> 
         return ssh_rc(sup, f"{staging}/launcher --refresh-setup", timeout=timeout)
     finally:
         ssh_rc(sup, f"rm -rf {staging}")
+
+
+def install_manager(sup: SimSupervisor, release: str) -> str:
+    """The release put on the unit as the installer does it, an update when a manager is there
+    already; its version. iDrive loads it at its next start."""
+    version = release_info(release)[1].get("version", "?")
+    linux = sup.target.os == "linux"
+    if linux:
+        ssh_rc(sup, "mount -o remount,rw /")  # the plugin's folder; the installer does the same
+    elif sup.target.hmi_partition:
+        ssh_rc(sup, f"mount -uw {sup.target.hmi_partition}")
+    try:
+        if ssh_rc(sup, f"test -e {LAUNCHER}")[0] == 0:
+            rc, out, err = update_manager(sup, release)
+        else:
+            rc, out, err = bootstrap_manager(sup, release, release, timeout=300.0)
+            if rc != 0 or "INSTALLED" not in out:
+                raise RuntimeError(f"NBT Manager {version} not installed: {(out + err).strip()[:200]}")
+            if linux:
+                return version  # all of its set-up is in the installation
+            rc, out, err = ssh_rc(sup, f"{LAUNCHER} --refresh-setup", timeout=300.0)
+        if rc != 0 or "REFRESHED" not in out:
+            raise RuntimeError(f"NBT Manager {version}: set-up failed: {(out + err).strip()[:200]}")
+        return version
+    finally:
+        if linux:
+            ssh_rc(sup, "sync; mount -o remount,ro /")

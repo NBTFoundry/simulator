@@ -31,6 +31,7 @@ GUEST = os.path.join(paths.ROOT, "guest", "entrynav2")
 RAM_BASE = 0x40000000  # QEMU's virt board
 SIM_CARD = "52:54:00:4e:42:01"  # init's sim0
 CAR_CARD = "52:54:00:4e:42:02"  # the unit's eth0
+WIFI_CARD = "52:54:00:4e:42:03"  # its access point, wlan0
 # The kernel's init=, on the unit's own disk: mounts /nbt-sim over itself and goes on there.
 STUB = b"#!/bin/bash\n/bin/mount -t ext4 -o ro /dev/vdb /nbt-sim && exec /nbt-sim/init\n"
 # What a 3.12 kernel knows of ext4.
@@ -136,7 +137,8 @@ def init(target: TargetSpec, cache: str, swe: Optional[str], rebuild: bool, quie
     return cache
 
 
-def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_sock: str, shm_path: str) -> list[str]:
+def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_sock: str, shm_path: str,
+             phone_port: int = 0) -> list[str]:
     ram, shm = target.ram_mb, target.ivshmem_size_mb
     window = f"simshm={shm}M@{RAM_BASE + ram * 1048576:#x}"
     panel = "NBT_SIM_PANEL={}x{}".format(*target.panel)  # the kernel hands it to init
@@ -166,4 +168,11 @@ def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_so
         "-netdev", f"user,id=sim,net=10.0.2.0/24,hostfwd=tcp:{target.default_ssh_host}:{ssh_port}-10.0.2.15:22",
         "-device", f"virtio-net-device,netdev=sim,mac={SIM_CARD}",
     ]
+    if target.phone_ip and phone_port:
+        net = target.phone_ip.rsplit(".", 1)[0]
+        cmd += [
+            "-netdev", f"user,id=wifi,net={net}.0/24,host={net}.2,restrict=on,"
+                       f"hostfwd=tcp:{target.default_ssh_host}:{phone_port}-{target.phone_ip}:8080",
+            "-device", f"virtio-net-device,netdev=wifi,mac={WIFI_CARD}",
+        ]
     return cmd + target.extra_qemu_args

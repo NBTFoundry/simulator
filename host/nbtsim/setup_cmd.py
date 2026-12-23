@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Optional
+from typing import Iterable, Optional
 
 from . import entrynav2_firmware, manager, paths
 from .init_cmd import run_init
@@ -330,11 +330,9 @@ def run(args: argparse.Namespace) -> int:
         say(f"{UNITS[unit]}: " + ("what runs in it (its disk is kept; --rebuild makes it anew)" if kept
                                   else "its image" if unit == "nbt" else "its image, a few minutes"))
         run_init(get_target(unit), cache_root=root, rebuild_qcow2=not kept, quiet=True)
-    if not args.no_manager and "qnx" in found:
+    if not args.no_manager:
         say("NBT Manager")
-        version = manager.newest_version()
-        for unit in (u for u in units if u in QNX_UNITS):
-            print(manager.fetch_release(version, x86=unit == "nbt"))
+        fetch_manager(manager.newest_version(), units)
     if not args.no_menu:
         say("The application menu")
         from .app import cmd_install_desktop
@@ -343,6 +341,14 @@ def run(args: argparse.Namespace) -> int:
     for unit in units:
         print(f'"{UNITS[unit]} simulator" in the application menu, or: ./bin/nbt-sim app --target {unit}')
     return 0
+
+
+def fetch_manager(version: str, units: Iterable[str]) -> None:
+    for unit in units:
+        try:
+            print(manager.fetch_release(version, unit))
+        except RuntimeError as exc:  # not every release has a file for every unit
+            print(f"{UNITS[unit]}: {exc}")
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
@@ -362,12 +368,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 
 def add_get_manager_parser(sub: argparse._SubParsersAction) -> None:
     def fetch(args: argparse.Namespace) -> int:
-        version = args.version or manager.newest_version()
-        for x86 in (False, True):
-            try:
-                print(manager.fetch_release(version, x86=x86))
-            except RuntimeError as exc:  # releases before 0.50 have no NBT file
-                print(exc)
+        fetch_manager(args.version or manager.newest_version(), UNITS)
         return 0
 
     p = sub.add_parser("get-manager", help="Download an NBT Manager release (default: the newest)")

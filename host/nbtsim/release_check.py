@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: MPL-2.0
 """`nbt-sim release-check`: everything the simulator checks before an NBT Manager release, on
-both units, the units side by side (their ports and caches differ), with one report.
+every unit, the units side by side (their ports and caches differ), with one report.
 
 The releases: a build of a manager checkout's HEAD (default ../manager, as
 tools/manager_gate.py builds it), a published version (--version), or files
-(--evo-release, --nbt-release). Then for each unit:
+(--evo-release, --nbt-release, --entrynav2-release). Then for each unit:
 
   gate        NBT EVO: tests/verify_manager.py (installed, opened from iDrive's menu with the
-              controller, closed); NBT: tests/verify_nbt.py (under the QEMU lock)
+              controller, closed); NBT: tests/verify_nbt.py (under the QEMU lock);
+              EntryNav2: tests/verify_entrynav2_manager.py
   self test   the manager's self test, started from the phone (tools/app_sweep.py --self-test)
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
               leaves them out, --only picks some), then 64 of them at once (--fill)
+
+EntryNav2 has the gate alone, and only when --targets names it: NBT Manager for it is being
+written (no release, no window, no applications yet).
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed; an application's known problem (known-problems.json) is named there and
@@ -29,6 +33,7 @@ from . import paths
 from .manager import fetch_release, release_info
 
 ROOT = paths.ROOT
+NAMES = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
 LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
 
 
@@ -42,16 +47,16 @@ def _manager_gate():
 
 def releases(args: argparse.Namespace, targets: list[str]) -> dict[str, str]:
     """The release to check on each unit."""
-    given = {"evo": args.evo_release, "nbt": args.nbt_release}
+    given = {"evo": args.evo_release, "nbt": args.nbt_release, "entrynav2": args.entrynav2_release}
     found: dict[str, str] = {}
     for target in targets:
         if given[target]:
             found[target] = os.path.abspath(given[target])
         elif args.version:
             print(f"release-check: fetching {args.version} for {target}", flush=True)
-            found[target] = fetch_release(args.version, x86=target == "nbt")
+            found[target] = fetch_release(args.version, target)
         else:
-            found[target] = _manager_gate().build(os.path.abspath(args.manager), target == "nbt")
+            found[target] = _manager_gate().build(os.path.abspath(args.manager), target)
     return found
 
 
@@ -79,7 +84,7 @@ def last_line(log: str, *marks: str) -> str:
 def run(args: argparse.Namespace) -> int:
     targets = [t for t in args.targets.split(",") if t]
     for target in targets:
-        if target not in ("evo", "nbt"):
+        if target not in NAMES:
             raise SystemExit(f"release-check: unknown target {target}")
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
     if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
@@ -88,7 +93,7 @@ def run(args: argparse.Namespace) -> int:
     os.makedirs(out, exist_ok=True)
     found = releases(args, targets)
     versions = {release_info(path)[1].get("version", "?") for path in found.values()}
-    if not (args.version or args.evo_release or args.nbt_release) and len(versions) > 1:
+    if not (args.version or args.evo_release or args.nbt_release or args.entrynav2_release) and len(versions) > 1:
         raise SystemExit(f"release-check: the checkout moved between the builds ({', '.join(sorted(versions))}): "
                          "run it again")
     py = sys.executable
@@ -96,6 +101,11 @@ def run(args: argparse.Namespace) -> int:
     def check_unit(target: str) -> list[tuple[str, bool, float, str]]:
         release = found[target]
         env = dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-gate"))
+        if target == "entrynav2":
+            env.update(NBT_SIM_ENTRYNAV2_RELEASE=release, NBT_SIM_CACHE=paths.CACHE_ROOT)
+            if found.get("evo"):
+                env["NBT_SIM_EVO_RELEASE"] = found["evo"]  # for the check that EntryNav2 refuses it
+            return [step(f"{target}-gate", [py, "tests/verify_entrynav2_manager.py"], env, out)]
         if target == "evo":
             env.update(NBT_SIM_EVO_RELEASE=release, NBT_SIM_CACHE=full)
             gate = [py, "tests/verify_manager.py"]
@@ -122,7 +132,7 @@ def run(args: argparse.Namespace) -> int:
     lines = ["# Release check", ""]
     for target in targets:
         fields = release_info(found[target])[1]
-        lines.append(f"- {'NBT EVO' if target == 'evo' else 'NBT'}: NBT Manager {fields.get('version', '?')} "
+        lines.append(f"- {NAMES[target]}: NBT Manager {fields.get('version', '?')} "
                      f"(`{found[target]}`)")
     lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
     for name, passed, minutes, log in results:
@@ -138,15 +148,16 @@ def run(args: argparse.Namespace) -> int:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("release-check", help="Every gate before an NBT Manager release, both units",
+    p = sub.add_parser("release-check", help="Every gate before an NBT Manager release, on every unit",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--manager", default=os.path.join(os.path.dirname(ROOT), "manager"),
                    help="the manager checkout to build (default ../manager; needs QNX_ENV, QNX_SCREEN_LIBDIR, "
-                        "RHMI_LIBDIR, and _X86 ones for NBT)")
+                        "RHMI_LIBDIR, and _X86 ones for NBT; NBT_TOOLCHAIN for EntryNav2)")
     p.add_argument("--version", help="a published release instead (X.Y.Z)")
     p.add_argument("--evo-release", help="NBT EVO's release file instead")
     p.add_argument("--nbt-release", help="NBT's release file (-x86) instead")
-    p.add_argument("--targets", default="evo,nbt", help="evo,nbt (default both)")
+    p.add_argument("--entrynav2-release", help="EntryNav2's release file instead")
+    p.add_argument("--targets", default="evo,nbt", help="which of evo,nbt,entrynav2 (default evo,nbt)")
     p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
     p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")
     p.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")

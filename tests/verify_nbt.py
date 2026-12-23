@@ -54,7 +54,7 @@ VIDEO = 0x41C
 
 
 def x86_release() -> str:
-    path = os.environ.get("NBT_SIM_X86_RELEASE") or newest_release(x86=True)
+    path = os.environ.get("NBT_SIM_X86_RELEASE") or newest_release("nbt")
     if not path:
         raise SystemExit("No x86 release: set NBT_SIM_X86_RELEASE or put one in ~/.cache/nbt-sim/releases")
     return path

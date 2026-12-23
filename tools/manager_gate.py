@@ -6,12 +6,14 @@ Builds a release of the checkout's HEAD as the release workflow does (launcher, 
 worker, plugin, runner; on NBT EVO the capture shim and the self-test applications
 too), signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/
 (the checkout is not written to), then gates it: NBT EVO with tests/verify_manager.py
-in the full image, NBT (--target nbt) with tests/verify_nbt.py.
+in the full image, NBT (--target nbt) with tests/verify_nbt.py, EntryNav2 (--target
+entrynav2) with tests/verify_entrynav2_manager.py.
 
   QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
   QNX_ENV=... QNX_SCREEN_LIBDIR_X86=... RHMI_LIBDIR_X86=... python3 tools/manager_gate.py --target nbt
+  NBT_TOOLCHAIN=<the NBT toolchain with its Linux target> python3 tools/manager_gate.py --target entrynav2
 
-  --target evo|nbt NBT EVO (default) or NBT (x86; the unit's libraries in
+  --target UNIT    evo: NBT EVO (default); entrynav2; or nbt: NBT (x86; the unit's libraries in
                    QNX_SCREEN_LIBDIR_X86 and RHMI_LIBDIR_X86, as the release workflow)
   --manager DIR    the checkout (default ../manager)
   --release FILE   gate this release, build nothing
@@ -48,17 +50,47 @@ def setting(name: str) -> str:
     return value
 
 
-def build(checkout: str, x86: bool) -> str:
+def run_logged(command: list[str], checkout: str, log: str, mode: str = "w") -> None:
+    with open(log, mode, encoding="utf-8") as fh:
+        rc = subprocess.run(command, cwd=checkout, stdout=fh, stderr=subprocess.STDOUT).returncode
+    if rc != 0:
+        tail = open(log, encoding="utf-8", errors="replace").read().splitlines()[-15:]
+        raise SystemExit("manager_gate: the build failed:\n" + "\n".join(tail))
+
+
+def build_linux(checkout: str, out: str, name: str, key: str) -> str:
+    """EntryNav2's programs (the manager's linux.mk), packed as its release."""
+    toolchain, log = setting("NBT_TOOLCHAIN"), os.path.join(out, "build.log")
+    built, release = os.path.join(out, "build", "entrynav2"), os.path.join(out, "manager.nbtr")
+    print(f"manager_gate: building {checkout} at {name} for EntryNav2 (log {log})", flush=True)
+    run_logged(["nice", "make", f"-j{os.cpu_count() or 1}", "linux", f"NBT_TOOLCHAIN={toolchain}",
+                f"BUILD_DIR={os.path.join(out, 'build')}"], checkout, log)
+    run_logged([sys.executable, "-B", os.path.join(checkout, "tools", "package_release.py"),
+                "--launcher", f"{built}/nbt-manager-launcher", "--gui", f"{built}/nbt-manager-gui",
+                "--worker", f"{built}/nbt-managerd", "--plugin-dir", f"{built}/NbtManager",
+                "--component", f"runner={built}/nbt-runner", "--platform", "linux3.12-armv7hf", "--key", key,
+                "--output", release, "--version", f"sim-{name}", "--sequence", str(int(time.time())),
+                "--compat", "nbt-evo-dev"], checkout, log, "a")
+    print(f"manager_gate: release {release}", flush=True)
+    return release
+
+
+def build(checkout: str, target: str) -> str:
     commit = git(checkout, "rev-parse", "--short", "HEAD")
     dirty = bool(git(checkout, "status", "--porcelain", "--untracked-files=no"))
     name = commit + ("-dirty" if dirty else "")
-    out = os.path.expanduser(f"~/.cache/nbt-sim/manager-build/{name}{'-x86' if x86 else ''}")
+    x86 = target == "nbt"
+    out = os.path.expanduser(f"~/.cache/nbt-sim/manager-build/{name}" +
+                             {"evo": "", "nbt": "-x86", "entrynav2": "-entrynav2"}[target])
     os.makedirs(out, exist_ok=True)
+    signing_key = os.environ.get("NBT_SIM_MANAGER_SIGNING_KEY", os.path.join(KEYS, "manager-private.pem"))
+    if target == "entrynav2":
+        return build_linux(checkout, out, name, signing_key)
     qnx_env = setting("QNX_ENV")
     if os.path.isdir(qnx_env):
         qnx_env = os.path.join(qnx_env, "env.sh")
     keys = {
-        "MANAGER_SIGNING_KEY": os.environ.get("NBT_SIM_MANAGER_SIGNING_KEY", os.path.join(KEYS, "manager-private.pem")),
+        "MANAGER_SIGNING_KEY": signing_key,
         "MANAGER_PUBLIC_KEY": os.environ.get("NBT_SIM_MANAGER_KEY", os.path.join(KEYS, "manager-public.pem")),
         "APPS_PUBLIC_KEY": os.environ.get("NBT_SIM_APPS_KEY", os.path.join(KEYS, "test-app-public.pem")),
     }
@@ -83,15 +115,10 @@ def build(checkout: str, x86: bool) -> str:
     make = " ".join(f"{k}='{v}'" for k, v in variables.items())
     log = os.path.join(out, "build.log")
     print(f"manager_gate: building {checkout} at {name} (log {log})", flush=True)
-    with open(log, "w", encoding="utf-8") as fh:
-        # The system's make: the QNX environment puts its GNU Make 3.81 first in PATH, and
-        # the SDK's rules need a newer one (target-specific `private` variables).
-        host_make = shutil.which("make") or "make"
-        rc = subprocess.run(["bash", "-c", f". '{qnx_env}' && nice '{host_make}' -j{os.cpu_count() or 1} release {make}"],
-                            cwd=checkout, stdout=fh, stderr=subprocess.STDOUT).returncode
-    if rc != 0:
-        tail = open(log, encoding="utf-8", errors="replace").read().splitlines()[-15:]
-        raise SystemExit("manager_gate: the build failed:\n" + "\n".join(tail))
+    # The system's make: the QNX environment puts its GNU Make 3.81 first in PATH, and
+    # the SDK's rules need a newer one (target-specific `private` variables).
+    host_make = shutil.which("make") or "make"
+    run_logged(["bash", "-c", f". '{qnx_env}' && nice '{host_make}' -j{os.cpu_count() or 1} release {make}"], checkout, log)
     release = os.path.join(out, "dist", "manager-x86.nbtr" if x86 else "manager.nbtr")
     print(f"manager_gate: release {release}", flush=True)
     return release
@@ -99,21 +126,23 @@ def build(checkout: str, x86: bool) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", choices=("evo", "nbt"), default="evo")
+    parser.add_argument("--target", choices=("evo", "nbt", "entrynav2"), default="evo")
     parser.add_argument("--manager", default=os.path.join(os.path.dirname(ROOT), "manager"))
     parser.add_argument("--release")
     parser.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
-    x86 = args.target == "nbt"
-    release = os.path.abspath(args.release) if args.release else build(os.path.abspath(args.manager), x86)
+    release = os.path.abspath(args.release) if args.release else build(os.path.abspath(args.manager), args.target)
     if args.build_only:
         return 0
-    if x86:
+    if args.target == "entrynav2":
+        return subprocess.run([sys.executable, os.path.join(ROOT, "tests", "verify_entrynav2_manager.py")],
+                              env=dict(os.environ, NBT_SIM_ENTRYNAV2_RELEASE=release)).returncode
+    if args.target == "nbt":
         env = dict(os.environ, NBT_SIM_X86_RELEASE=release)
         sys.path.insert(0, os.path.join(ROOT, "host"))
         from nbtsim.manager import newest_release  # noqa: E402
 
-        evo = newest_release(x86=False)  # for the check that the unit refuses it
+        evo = newest_release("evo")  # for the check that the unit refuses it
         if evo:
             env.setdefault("NBT_SIM_EVO_RELEASE", evo)
         lock = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"

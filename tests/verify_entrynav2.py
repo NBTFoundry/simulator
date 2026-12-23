@@ -24,7 +24,8 @@ from nbtsim.targets import get_target
 
 TARGET = get_target("entrynav2")
 Box = tuple[int, int, int, int]
-CLOCK, LIST, TILES = (1180, 10, 1275, 45), (160, 60, 780, 470), (90, 55, 1190, 120)
+CLOCK, LIST = (1180, 10, 1275, 45), (160, 60, 780, 470)
+TILES = (90, 55, 435, 120), (470, 55, 810, 120), (850, 55, 1190, 120)  # the main menu's three names
 
 
 def read_bmp(path: str) -> tuple[int, int, list[bytes]]:
@@ -81,7 +82,7 @@ def ctl(sup: SimSupervisor, *commands: str) -> None:
 
 def main_menu(screen: Screen) -> bool:
     screen.take("menu")
-    return screen.white(CLOCK) > 60 and screen.white(TILES) > 1500
+    return screen.white(CLOCK) > 60 and all(screen.white(tile) > 700 for tile in TILES)
 
 
 def ssh_up(sup: SimSupervisor) -> None:

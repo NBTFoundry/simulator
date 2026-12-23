@@ -3,7 +3,8 @@
 
 One window shows the unit's screen. The Evo target with the unit's iDrive (the full
 image) starts iDrive with NBT Manager installed in it; without iDrive (the minimal
-image, NBT) the manager is shown on its own; the EntryNav2 shows its iDrive. The
+image, NBT) the manager is shown on its own; the EntryNav2 shows its iDrive, with NBT
+Manager when a release for it is given (--release). The
 keyboard and the mouse are the iDrive controller:
 
   Up / Down, mouse wheel      turn the knob
@@ -39,7 +40,7 @@ import time
 from typing import Optional
 
 from . import paths
-from .manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc, update_manager
+from .manager import LAUNCHER, install_manager, newest_release, release_info, ssh_rc
 from .phone import SimPhone, install_package
 from .qemu import SimSupervisor
 from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
@@ -95,9 +96,9 @@ class App:
             ssh_port=self.target.default_ssh_port + 20, autostart_ssh=True, fresh_overlay=not args.keep,
             enable_gpu=True, headless_gpu=False, window_title=f"{self.name} - starting",
         )
-        self.linux = self.target.os == "linux"  # it starts its iDrive itself; no NBT Manager runs there yet
-        self.release: Optional[str] = None if args.release == "none" or self.linux else (
-            os.path.abspath(args.release) if args.release else newest_release(x86=self.target.id == "nbt"))
+        self.linux = self.target.os == "linux"  # systemd starts its iDrive
+        self.release: Optional[str] = None if args.release == "none" else (
+            os.path.abspath(args.release) if args.release else newest_release(self.target.id))
         self.idrive = False
         self.phone: Optional[SimPhone] = None
         self.uploading = False
@@ -117,27 +118,14 @@ class App:
 
     def install(self, release: str) -> str:
         """The release installed as the installer does; its version."""
-        _, fields, _ = release_info(release)
-        version = fields.get("version", "?")
-        self.title(f"installing NBT Manager {version}")
-        if self.target.id == "evo":
-            self.sh(f"mount -uw {self.target.hmi_partition}")
-        if self.sh(f"test -e {LAUNCHER}")[0] == 0:
-            # Installed already: the installer's Update.
-            rc, out, err = update_manager(self.sup, release)
-        else:
-            rc, out, err = bootstrap_manager(self.sup, release, release, timeout=300.0)
-            if rc != 0 or "INSTALLED" not in out:
-                raise RuntimeError(f"NBT Manager {version} not installed: {(out + err).strip()[:200]}")
-            rc, out, err = self.sh(f"{LAUNCHER} --refresh-setup", timeout=300.0)
-        if rc != 0 or "REFRESHED" not in out:
-            raise RuntimeError(f"NBT Manager {version}: set-up failed: {(out + err).strip()[:200]}")
-        return version
+        self.title(f"installing NBT Manager {release_info(release)[1].get('version', '?')}")
+        return install_manager(self.sup, release)
 
     def start_screen(self, version: Optional[str]) -> None:
         manager = f"NBT Manager {version}" if version else "no NBT Manager"
         if self.linux:
-            self.title("iDrive (its menu comes in about 20 s)")
+            self.sh("systemctl start HmiMain3D")
+            self.title(f"iDrive, {manager}" + (" (MENU > Media/Radio > App Manager)" if version else ""))
         elif self.idrive:
             self.title(f"starting iDrive ({manager})")
             self.sh("rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
@@ -156,6 +144,9 @@ class App:
             self.title("no iDrive in this image and no release: SSH only")
 
     def stop_screen(self) -> None:
+        if self.linux:
+            self.sh("systemctl stop HmiMain3D")
+            return
         self.sh("slay -s TERM HmiMain3D nbt-manager-launcher nbt-manager-gui 2>/dev/null; "
                 "rm -f /dev/shmem/nbt-manager-hmi; true")
         time.sleep(3.0)
@@ -180,9 +171,6 @@ class App:
             self.uploading = False
 
     def dropped(self, path: str) -> Optional[str]:
-        if self.linux:
-            self.title("NBT Manager does not run on this unit yet")
-            return None
         if path.endswith(".nbt") and os.path.isfile(path):
             if not self.target.phone_ip:
                 self.title(f"{os.path.basename(path)}: this target has no phone Wi-Fi yet; install apps on NBT")
@@ -217,6 +205,8 @@ class App:
                                 timeout=120.0):
                 raise RuntimeError("the guest's SSH did not come up")
             self.idrive = self.sh("test -x /opt/hmi/bin/HmiMain3D && test -f /etc/someip/someip.conf")[0] == 0
+            if self.release and self.linux:
+                self.stop_screen()  # it has started with the unit
             self.version = self.install(self.release) if self.release else None
             self.start_screen(self.version)
             controller = self.sh(f"test -x {t.controller}")[0] == 0

@@ -39,4 +39,6 @@ ENTRYNAV2_TARGET = TargetSpec(
     opt_layout_links=(),
     opt_minimal_prefixes=(),
     controller="/nbt-sim/bin/sim-most",
+    # iDrive's access point wlan0, where the manager serves the phone (guest/entrynav2/init).
+    phone_ip="172.16.222.1",
 )
