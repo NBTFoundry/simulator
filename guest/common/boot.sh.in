@@ -274,9 +274,16 @@ if test -x /proc/boot/sim-ioamp; then
         echo "[boot] started dev-libasound (input_stereo_3)"
     fi
 fi
-# The car's coding, read by iDrive at its start (NBT EVO; the positions and the content
-# for a car with nothing chosen come from iDrive's own library, so only where /opt holds it).
-if test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then
+# The car's coding, read by iDrive at its start (the positions and the content for a car
+# with nothing chosen come from the unit's own libraries, so only where /opt holds them).
+# On NBT iDrive asks the settings service for it.
+SETTINGS=/opt/sys/lib/libsys_data_prj_nbt_systemsettings_srvconf.so
+if test -x /proc/boot/sim-syset -a -r $SETTINGS -a -x /opt/hmi/bin/HmiMain3D; then
+    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-coding make >/tmp/sim-coding.log 2>&1
+    echo "[boot] coding: $(cat /tmp/sim-coding.log)"
+    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-syset >/tmp/sim-syset.log 2>&1 &
+    echo "[boot] started sim-syset (SysetService)"
+elif test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then
     sim-coding make >/tmp/sim-coding.log 2>&1
     echo "[boot] coding: $(cat /tmp/sim-coding.log)"
 fi

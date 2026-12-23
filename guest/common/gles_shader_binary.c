@@ -19,16 +19,24 @@
  *      materials (a normal, the world matrix, the camera) are lit: their base colour by
  *      the light they name, their EnvTex by the reflection, glass see-through.
  *
+ * NBT's iDrive has binaries for its NVIDIA GPU (format 0x890B), and BMW ships each one's
+ * GLSL: beside it (<name>.shd, <name>.glsl in /opt/hmi/data/ro/common/shader) or in the
+ * same record of a 3D scene's file (.nfx). The same bytes name the source, given to the
+ * host as it is.
+ *
  * Nothing of the binary's machine code is read. /tmp/sim-shaders.log lists every program
  * (hashes, where each source came from, compile and link results); with
  * NBT_SIM_SHADER_DUMP=1 the generated sources are written next to it
  * (/tmp/shaders-gen/<hash>.glsl), ready to be edited into replacements.
  */
 #include <ctype.h>
+#include <dirent.h>
 #include <stdarg.h>
 #include <sys/stat.h>
 
 #define SB_FORMAT_SGX 0x8C0Au
+#define SB_FORMAT_NV  0x890Bu
+#define SB_NV_SHADERS "/opt/hmi/data/ro/common/shader"
 #ifdef __linux__
 #define SB_SHADERS "/nbt-sim/shaders"
 #else
@@ -783,11 +791,306 @@ static const char *sb_compile(const struct sb_shader *sh, const struct sb_shader
     return origin;
 }
 
+/* ---- NVIDIA binaries: the source beside the file ---- */
+
+static char *sb_read(const char *path, size_t *size)
+{
+    struct stat st;
+    char *data = NULL;
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < 1 << 20 && (data = malloc((size_t)st.st_size + 1))) {
+        ssize_t n = read(fd, data, (size_t)st.st_size);
+        if (n != (ssize_t)st.st_size) {
+            free(data);
+            data = NULL;
+        } else {
+            data[n] = 0;
+            *size = (size_t)n;
+        }
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    return data;
+}
+
+/*
+ * The 3D scenes' own shaders. A scene file (<name>.nfx) is "ME", the packed length (big
+ * endian), then the unpacked length (little endian) and the data in NRV2D form (the UCL
+ * library's published format). Unpacked it is a list of records; a shader's record is
+ *   "SHDR", length, name, length of the binaries together, vertex binary, fragment binary,
+ *   (a block of parameters,) vertex source, fragment source
+ * with each part behind its 32-bit length. The shaders come first, so the start of a file
+ * is enough.
+ */
+#define SB_NV_SCENES "/opt/hmi/data/ro"
+#define SB_NV_START (160u << 10)
+
+struct sb_nv {
+    struct sb_nv *next;
+    uint64_t hash;
+    char *text;
+};
+
+static struct sb_nv *g_sb_nv;
+
+struct sb_bits {
+    const uint8_t *in;
+    size_t len, pos;
+    unsigned buffer;
+};
+
+static unsigned sb_bit(struct sb_bits *b)
+{
+    if (b->buffer & 0x7f) {
+        b->buffer <<= 1;
+    } else {
+        b->buffer = (b->pos < b->len ? b->in[b->pos] : 0) * 2u + 1;
+        b->pos++;
+    }
+    return b->buffer >> 8 & 1;
+}
+
+/* Unpacks up to `room` bytes; what was unpacked before the end of `in` or an error counts. */
+static size_t sb_nrv2d(const uint8_t *in, size_t len, uint8_t *out, size_t room)
+{
+    struct sb_bits b = {in, len, 0, 0};
+    size_t n = 0, last = 1;
+    for (;;) {
+        uint32_t off = 1, count;
+        while (sb_bit(&b)) {
+            if (b.pos >= len || n >= room) {
+                return n;
+            }
+            out[n++] = in[b.pos++];
+        }
+        for (;;) {
+            off = off * 2 + sb_bit(&b);
+            if (sb_bit(&b)) {
+                break;
+            }
+            off = (off - 1) * 2 + sb_bit(&b);
+            if (b.pos >= len) {
+                return n;
+            }
+        }
+        if (off == 2) {
+            off = (uint32_t)last;
+            count = sb_bit(&b);
+        } else {
+            if (b.pos >= len) {
+                return n;
+            }
+            off = (off - 3) * 256 + in[b.pos++];
+            if (off == 0xffffffffu) {
+                return n;
+            }
+            count = ~off & 1;
+            off = (off >> 1) + 1;
+            last = off;
+        }
+        count = count * 2 + sb_bit(&b);
+        if (!count) {
+            count = 1;
+            do {
+                count = count * 2 + sb_bit(&b);
+            } while (!sb_bit(&b) && b.pos < len);
+            count += 2;
+        }
+        count += (off > 0x500) + 1;
+        if (off > n) {
+            return n;
+        }
+        while (count--) {
+            if (n >= room) {
+                return n;
+            }
+            out[n] = out[n - off];
+            n++;
+        }
+    }
+}
+
+static uint32_t sb_u32(const uint8_t *p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void sb_nv_keep(const uint8_t *binary, size_t size, const uint8_t *text, size_t length)
+{
+    uint64_t hash = sb_fnv(binary, size);
+    struct sb_nv *s;
+    for (s = g_sb_nv; s; s = s->next) {
+        if (s->hash == hash) {
+            return;
+        }
+    }
+    s = malloc(sizeof *s);
+    if (s && (s->text = malloc(length + 1))) {
+        memcpy(s->text, text, length);
+        s->text[length] = 0;
+        s->hash = hash;
+        s->next = g_sb_nv;
+        g_sb_nv = s;
+    } else {
+        free(s);
+    }
+}
+
+/* The shaders of one unpacked scene. Returns how many records it read. */
+static int sb_nv_records(const uint8_t *d, size_t size)
+{
+    size_t i = 0;
+    int records = 0;
+    while (i + 12 <= size) {
+        const uint8_t *part[6];
+        uint32_t len[6], record;
+        size_t at, end;
+        int n = 0;
+        if (memcmp(d + i, "SHDR", 4) != 0) {
+            i++;
+            continue;
+        }
+        record = sb_u32(d + i + 4);
+        at = i + 8;
+        end = at + record;
+        i += 4;
+        if (record > size || end > size) {
+            continue;
+        }
+        at += 4 + (size_t)sb_u32(d + at);              /* the name */
+        at += 4;                                       /* the binaries' length together */
+        while (at + 4 <= end && n < 6) {
+            len[n] = sb_u32(d + at);
+            at += 4;
+            if (len[n] > end - at) {
+                break;
+            }
+            part[n] = d + at;
+            at += len[n++];
+        }
+        if (at == end && n >= 4) {
+            sb_nv_keep(part[0], len[0], part[n - 2], len[n - 2]);
+            sb_nv_keep(part[1], len[1], part[n - 1], len[n - 1]);
+            i = end;
+            records++;
+        }
+    }
+    return records;
+}
+
+static void sb_nv_scan(const char *folder, int depth, uint8_t *in, uint8_t *out, int *files, int *records)
+{
+    struct dirent *e;
+    DIR *dir = opendir(folder);
+    while (dir && (e = readdir(dir))) {
+        char path[256];
+        struct stat st;
+        size_t name = strlen(e->d_name);
+        if (e->d_name[0] == '.' || (size_t)snprintf(path, sizeof path, "%s/%s", folder, e->d_name) >= sizeof path) {
+            continue;
+        }
+        if (name > 4 && strcmp(e->d_name + name - 4, ".nfx") == 0) {
+            int fd = open(path, O_RDONLY);
+            ssize_t n = fd >= 0 ? read(fd, in, SB_NV_START) : -1;
+            if (n > 10 && in[0] == 'M' && in[1] == 'E') {
+                *records += sb_nv_records(out, sb_nrv2d(in + 10, (size_t)n - 10, out, SB_NV_START));
+                ++*files;
+            }
+            if (fd >= 0) {
+                close(fd);
+            }
+        } else if (depth > 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            sb_nv_scan(path, depth - 1, in, out, files, records);
+        }
+    }
+    if (dir) {
+        closedir(dir);
+    }
+}
+
+/* The source the scene files hold for this binary, NULL if none does. */
+static const char *sb_nv_scene_source(const void *binary, size_t length)
+{
+    static int scanned;
+    uint64_t hash = sb_fnv(binary, length);
+    const struct sb_nv *s;
+    if (!scanned) {
+        uint8_t *room = malloc(2 * SB_NV_START);
+        int files = 0, records = 0;
+        scanned = 1;
+        if (room) {
+            sb_nv_scan(SB_NV_SCENES, 5, room, room + SB_NV_START, &files, &records);
+            free(room);
+        }
+        sb_log("scenes: %d files in " SB_NV_SCENES ", %d shaders", files, records);
+    }
+    for (s = g_sb_nv; s; s = s->next) {
+        if (s->hash == hash) {
+            return s->text;
+        }
+    }
+    return NULL;
+}
+
+static void sb_nv_shader(GLuint shader, const void *binary, size_t length)
+{
+    char path[256], *text = NULL;
+    const GLchar *strings[1];
+    struct dirent *e;
+    GLint ok = 0;
+    DIR *dir = opendir(SB_NV_SHADERS);
+    while (dir && !text && (e = readdir(dir))) {
+        size_t stem = strlen(e->d_name), size = 0;
+        char *data;
+        if (stem < 5 || strcmp(e->d_name + stem - 4, ".shd") != 0) {
+            continue;
+        }
+        snprintf(path, sizeof path, SB_NV_SHADERS "/%s", e->d_name);
+        data = sb_read(path, &size);
+        if (data && size == length && memcmp(data, binary, size) == 0) {
+            snprintf(path, sizeof path, SB_NV_SHADERS "/%.*s.glsl", (int)stem - 4, e->d_name);
+            text = sb_read(path, &size);
+        }
+        free(data);
+    }
+    if (dir) {
+        closedir(dir);
+    }
+    strings[0] = text;
+    if (!text) {
+        strings[0] = sb_nv_scene_source(binary, length);
+        snprintf(path, sizeof path, "%016llx from a scene", (unsigned long long)sb_fnv(binary, length));
+    }
+    if (!strings[0]) {
+        sb_log("shader %u: a binary of %u bytes with no source on the unit", shader, (unsigned)length);
+        return;
+    }
+    nbtgl_special_glShaderSource(shader, 1, strings, NULL);
+    enc_glCompileShader(shader);
+    enc_glGetShaderiv(shader, 0x8B81 /* GL_COMPILE_STATUS */, &ok);
+    if (ok) {
+        sb_log("shader %u: %s", shader, path);
+    } else {
+        char info[400];
+        GLsizei n = 0;
+        info[0] = 0;
+        enc_glGetShaderInfoLog(shader, (GLsizei)sizeof info - 1, &n, info);
+        info[n > 0 && n < (GLsizei)sizeof info ? n : 0] = 0;
+        sb_log("shader %u: %s does not compile: %s", shader, path, info);
+    }
+    free(text);
+}
+
 /* ---- the GL calls ---- */
 
 GL_APICALL void GL_APIENTRY glShaderBinary(GLsizei count, const GLuint *shaders, GLenum binaryFormat, const void *binary, GLsizei length)
 {
     struct sb_shader *sh;
+    if (count == 1 && shaders && binaryFormat == SB_FORMAT_NV && binary && length > 0) {
+        sb_nv_shader(shaders[0], binary, (size_t)length);
+        return;
+    }
     if (count != 1 || !shaders || binaryFormat != SB_FORMAT_SGX || !binary || length <= 0) {
         enc_glShaderBinary(count, shaders, binaryFormat, binary, length);
         return;

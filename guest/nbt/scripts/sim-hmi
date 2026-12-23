@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Starts the unit's own iDrive (HmiMain3D) as its starter does: the arguments and the
+# environment of process 42 in /opt/sys/etc/starter.cfg, with the simulator's libraries for
+# it (/proc/boot/hmi: guest/nbt/hmi) first on the path.
+test -x /opt/hmi/bin/HmiMain3D || { echo "sim-hmi: no /opt/hmi/bin/HmiMain3D" >&2; exit 2; }
+cd /opt/hmi/bin || exit 1
+export MALLOC_ARENA_SIZE=65536
+export LD_LIBRARY_PATH=/proc/boot/hmi:/opt/hmi/lib:/opt/hmi/otf:/lib:/usr/lib:/opt/sys/lib
+# iDrive's own trace, its failed lookups and its end, as text in /tmp/hmi-trace.log
+# (NBT_SIM_HMI_TRACE=0: without; NBT_SIM_HMI_TRACE_MASK=0xff: every trace level).
+if test "${NBT_SIM_HMI_TRACE:-1}" != 0; then
+    rm -f /tmp/hmi-trace.log /tmp/hmi-context
+    export LD_PRELOAD=/proc/boot/hmi/libhmitrace.so
+fi
+# Its renderer goes by the GL errors it asks for: without the real ones (0) the picture
+# stays dark.
+export NBT_SIM_GL_ERRORS="${NBT_SIM_GL_ERRORS:-1}"
+exec ./HmiMain3D -c=DSI,MOSTSubSystemIntel -ro=/opt/hmi/data/ro/ -rw=/var/opt/hmi/data/rw/ \
+    -sp=/var/opt/hmi/data/rw/ -vp=/opt/hmi/data/ro/ -cp=/opt/hmi/data/ro/ \
+    -iba1=/mnt/data/iba/swe1/ -iba2=/mnt/data/iba/anim-all/swe2/ -h=10000 -z=4 "$@"

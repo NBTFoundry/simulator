@@ -148,8 +148,13 @@ void _ZN17OTF_CppScopeEntryC1EPKch(void *self, const char *name, unsigned char l
 
 /* Code addresses on the stack above `from` (who called, roughly). The scan ends at
  * the thread's local storage, which sits at the top of its stack, or, when that is
- * not above `from`, at the end of the page. iDrive's code is linked at
- * 0x0020cf08..0x02a9c588; libraries load from 0x78000000. */
+ * not above `from`, at the end of the page. iDrive's code is linked at a fixed place;
+ * libraries load below it (NBT) or from 0x78000000 (NBT EVO). */
+#ifdef __X86__
+#define CODE(w) (((w) >= 0x08048000u && (w) < 0x09855426u) || ((w) >= 0xb8000000u && (w) < 0xba000000u))
+#else
+#define CODE(w) (((w) >= 0x0020cf08u && (w) < 0x02a9c588u) || ((w) >= 0x78000000u && (w) < 0x7a000000u))
+#endif
 static void stack_lines(const char *tag, const uint32_t *from)
 {
     const uint32_t *top = (const uint32_t *)(void *)__tls();
@@ -160,7 +165,7 @@ static void stack_lines(const char *tag, const uint32_t *from)
     }
     for (const uint32_t *p = from; p < top && k < 60; ++p) {
         uint32_t w = *p;
-        if ((w >= 0x0020cf08u && w < 0x02a9c588u) || (w >= 0x78000000u && w < 0x7a000000u)) {
+        if (CODE(w)) {
             n += snprintf(t + n, sizeof(t) - (size_t)n, " %08x", w);
             if (++k % 10 == 0) {
                 line("%s stack:%s", tag, t);
@@ -485,16 +490,22 @@ void abort(void)
 static void fault(int sig, siginfo_t *si, void *ctx)
 {
     ucontext_t *uc = (ucontext_t *)ctx;
+    void (*real_exit)(int) = NEXT("_exit");
+#ifdef __X86__
+    const X86_CPU_REGISTERS *r = &uc->uc_mcontext.cpu;
+    line("FAULT signal %d at address %p: pc=%08x sp=%08x bp=%08x", sig, si ? si->si_addr : NULL, r->eip, r->esp, r->ebp);
+    line("FAULT eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x", r->eax, r->ebx, r->ecx, r->edx, r->esi, r->edi);
+    stack_lines("FAULT", (const uint32_t *)(uintptr_t)r->esp);
+#else
     const uint32_t *g = (const uint32_t *)uc->uc_mcontext.cpu.gpr;
     const uint32_t *sp = (const uint32_t *)(uintptr_t)g[13];
-    void (*real_exit)(int) = NEXT("_exit");
-
     line("FAULT signal %d at address %p: pc=%08x lr=%08x sp=%08x", sig, si ? si->si_addr : NULL,
          g[15], g[14], g[13]);
     line("FAULT r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x", g[0], g[1],
          g[2], g[3], g[4], g[5], g[6], g[7]);
     line("FAULT r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x", g[8], g[9], g[10], g[11], g[12]);
     stack_lines("FAULT", sp);
+#endif
     real_exit(128 + sig);
 }
 

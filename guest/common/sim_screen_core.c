@@ -116,6 +116,15 @@ static uint32_t find_temp_readback_slot(void)
 
 static void gl_arenas_forget(void);
 
+#define SIM_MAILBOX_SPIN_NS 2000000u
+
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 /* Send synchronous mailbox command to host nbt-sim-gpu. Caller holds g_lock. */
 static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
                         uint32_t arg2, uint32_t arg3,
@@ -149,7 +158,12 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
     mb->req_seq = next_seq;
     mem_barrier();
 
-    for (unsigned i = 0; i < 25000u; ++i) {
+    /* Most answers take the host well under a millisecond, and a sleep on QNX lasts one to
+     * two of them whatever it asks for: iDrive makes hundreds of these calls a frame. So the
+     * first SIM_MAILBOX_SPIN_NS only give way to others. */
+    uint64_t start = now_ns();
+    int spin = 1;
+    for (unsigned i = 0, naps = 0; naps < 25000u; ++i) {
         if (mb->ack_seq == next_seq) {
             mem_barrier();
             if (out_status) {
@@ -163,10 +177,14 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
         if (g_hdr->host_ready != SIM_GPU_HOST_MAGIC) {
             return -ENODEV;
         }
-        if (i < 100u) {
+        if (spin) {
             sched_yield();
+            if (i >= 100u && i % 16u == 0u) {
+                spin = now_ns() - start < SIM_MAILBOX_SPIN_NS;
+            }
         } else {
             usleep(200);
+            naps++;
         }
     }
     fprintf(stderr, "sim-screen: mailbox timeout op=%u seq=%u\n", op, next_seq);

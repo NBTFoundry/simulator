@@ -30,6 +30,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -1350,7 +1351,7 @@ static void json_get_string(const char *json, const char *key, char *out, size_t
     out[i] = '\0';
 }
 
-static void process_mailbox(void);
+static bool process_mailbox(void);
 
 static void handle_ctrl_client(int cfd)
 {
@@ -1536,16 +1537,24 @@ static int open_ctrl_socket(const char *path)
     return fd;
 }
 
-static void process_mailbox(void)
+static uint64_t mono_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+/* Carries out the unit's next command. Returns whether there was one. */
+static bool process_mailbox(void)
 {
     if (g_held) {
-        return;
+        return false;
     }
     volatile SimGpuMailbox *mb = &g_hdr->mailbox;
     uint32_t req = mb->req_seq;
     uint32_t ack = mb->ack_seq;
     if (req == ack) {
-        return;
+        return false;
     }
     __sync_synchronize();
     uint32_t op = mb->op;
@@ -1583,6 +1592,7 @@ static void process_mailbox(void)
     __sync_synchronize();
     mb->ack_seq = req;
     __sync_synchronize();
+    return true;
 }
 
 int main(int argc, char **argv)
@@ -1663,7 +1673,16 @@ int main(int argc, char **argv)
     composite_frame();
 
     while (g_running) {
-        process_mailbox();
+        /* A program that asks one thing asks the next right after: stay a moment for it
+         * instead of sleeping, but not so long that the window waits. */
+        if (process_mailbox()) {
+            uint64_t began = mono_us(), last = began, now = began;
+            while (now - last < 300 && now - began < 5000) {
+                bool did = process_mailbox();
+                now = mono_us();
+                last = did ? now : last;
+            }
+        }
         audio_drain();
         if (!g_headless) {
             SDL_Event ev;

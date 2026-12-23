@@ -19,6 +19,7 @@ QNX65_TOOLS       ?= $(HOME)/src/tools/qnx-6.5sp1-tools
 BSP_DIR           ?= third_party/bsp-qnx65-qemu-virt-a15
 UBOOT_DIR         ?= third_party/u-boot
 # Any ARM compiler builds U-Boot; each distribution has its own.
+comma := ,
 UBOOT_CROSS       ?= $(firstword $(foreach p,arm-linux-gnueabihf- arm-linux-gnu- arm-none-eabi-,$(if $(shell command -v $(p)gcc),$(p))) arm-linux-gnueabihf-)
 SDK_DIR           ?= third_party/sdk
 GL_XML            ?= $(SDK_DIR)/third_party/OpenGL-Registry/xml/gl.xml
@@ -61,9 +62,14 @@ else ifeq ($(TARGET),evo)
   BOOT_FILES  := $(BUILD_DIR)/u-boot.bin $(BUILD_DIR)/startup-virt $(BUILD_DIR)/libstartup.a $(BUILD_DIR)/devc-serdebug
   TARGET_BINS := $(BOOT_FILES) $(BUILD_DIR)/pci-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-rtc $(BUILD_DIR)/sim-ioamp $(BUILD_DIR)/audio-smoke $(HMI_LIBS)
 else
-  # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface.
+  # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface;
+  # the settings service iDrive gets its coding from.
   KD_DIR      := $(BUILD_DIR)/kd
-  TARGET_BINS := $(BUILD_DIR)/sim-wal $(BUILD_DIR)/sim-most $(BUILD_DIR)/audio-smoke $(KD_DIR)/libKD.so $(KD_DIR)/libEGL.so $(KD_DIR)/libGLESv2_CM.so
+  # What the unit's iDrive (HmiMain3D) links in their place, and its window library (guest/nbt/hmi).
+  HMI_DIR     := $(BUILD_DIR)/hmi
+  HMI_LIBS    := $(HMI_DIR)/libKD.so $(HMI_DIR)/libEGL.so $(HMI_DIR)/libGLESv2_CM.so $(HMI_DIR)/libwal_nvidia.so \
+                 $(HMI_DIR)/libheartbeat.so.3 $(HMI_DIR)/libhmitrace.so $(addprefix $(HMI_DIR)/,libnvgpu.so libnvrmsys.so libnvsys.so libnvblt.so)
+  TARGET_BINS := $(BUILD_DIR)/sim-wal $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-syset $(BUILD_DIR)/audio-smoke $(KD_DIR)/libKD.so $(KD_DIR)/libEGL.so $(KD_DIR)/libGLESv2_CM.so $(HMI_LIBS)
 endif
 
 .PHONY: all host clean test FORCE
@@ -113,8 +119,11 @@ $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 $(BUILD_DIR)/sim-most: guest/common/sim_most.c guest/common/car_model.h common/sim_conn_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
-$(BUILD_DIR)/sim-coding: guest/evo/sim_coding.c | $(BUILD_DIR)
-	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -o "$@" "$<"'
+$(BUILD_DIR)/sim-coding: guest/common/sim_coding.c | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra $(if $(filter nbt,$(TARGET)),-DSIM_NBT -Wl$(comma)-E) -o "$@" "$<"'
+
+$(BUILD_DIR)/sim-syset: guest/nbt/sim_syset.c | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -Wl,-E -O2 -Wall -Wextra -o "$@" "$<"'
 
 $(BUILD_DIR)/sim-ioamp: guest/evo/sim_ioamp.c common/sim_audio_proto.h common/sim_conn_proto.h common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
@@ -149,11 +158,11 @@ $(BUILD_DIR)/hmi:
 $(BUILD_DIR)/hmi/libKD.so.1: guest/evo/hmi/libkd_main.c | $(BUILD_DIR)/hmi
 	$(QCC_HMI) -Wl,-soname,libKD.so.1 -o "$@" "$<"'
 
-$(BUILD_DIR)/hmi/libheartbeat.so.3: guest/evo/hmi/libheartbeat.c | $(BUILD_DIR)/hmi
+$(BUILD_DIR)/hmi/libheartbeat.so.3: guest/common/libheartbeat.c | $(BUILD_DIR)/hmi
 	$(QCC_HMI) -Wl,-soname,libheartbeat.so.3 -o "$@" "$<"'
 
 # iDrive's trace and its failed lookups as text (sim-hmi preloads it).
-$(BUILD_DIR)/hmi/libhmitrace.so: guest/evo/hmi/libhmitrace.c | $(BUILD_DIR)/hmi
+$(BUILD_DIR)/hmi/libhmitrace.so: guest/common/libhmitrace.c | $(BUILD_DIR)/hmi
 	$(QCC_HMI) -Wl,-soname,libhmitrace.so -o "$@" "$<"'
 
 # The LayerManager client, in front of the unit's own (sim-hmi's path).
@@ -181,6 +190,34 @@ $(KD_DIR)/libEGL.so: guest/nbt/libegl_kd.c guest/nbt/sim_kd.h common/sim_gpu_pro
 
 $(KD_DIR)/libGLESv2_CM.so: guest/nbt/libgles_cm.c $(KD_DIR)/libEGL.so | $(KD_DIR)
 	$(QCC_NBT) -shared -fPIC -Wl,-soname,libGLESv2_CM.so -L$(KD_DIR) -o "$@" "$<" -lEGL'
+
+# For iDrive alone (sim-hmi puts the folder on its path): GLES 2 and EGL on the shared GL
+# path, under the names NBT's iDrive asks for; QNX Screen is inside its libEGL.so. After the
+# shared ones: qcc keeps its object beside the source.
+$(HMI_DIR):
+	mkdir -p "$@"
+
+$(HMI_DIR)/libGLESv2_CM.so: guest/common/libglesv2.c guest/common/gles_shader_binary.c guest/common/gles_stats.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp common/sim_gpu_proto.h | $(HMI_DIR) $(BUILD_DIR)/libGLESv2.so.1
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libGLESv2_CM.so -I$(GL_INC_DIR) -I$(SDK_DIR)/include -I$(SDK_DIR)/guest -I$(GL_GEN_DIR) -o "$@" guest/common/libglesv2.c $(SDK_DIR)/guest/gl_stream.c'
+
+$(HMI_DIR)/libEGL.so: guest/common/libegl.c guest/common/libscreen.c common/sim_gpu_proto.h $(HMI_DIR)/libGLESv2_CM.so | $(BUILD_DIR)/libEGL.so.1
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libEGL.so -L$(HMI_DIR) -o "$@" guest/common/libegl.c guest/common/libscreen.c -lGLESv2_CM'
+
+$(HMI_DIR)/libwal_nvidia.so: guest/nbt/hmi/libwal.c common/sim_gpu_proto.h $(HMI_DIR)/libEGL.so
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libwal_nvidia.so -L$(HMI_DIR) -o "$@" "$<" -lEGL'
+
+$(HMI_DIR)/libKD.so: guest/nbt/hmi/libkd_launch.c | $(HMI_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libKD.so -o "$@" "$<"'
+
+$(HMI_DIR)/libheartbeat.so.3: guest/common/libheartbeat.c | $(HMI_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libheartbeat.so.3 -o "$@" "$<"'
+
+$(HMI_DIR)/libhmitrace.so: guest/common/libhmitrace.c | $(HMI_DIR)
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libhmitrace.so -o "$@" "$<"'
+
+$(HMI_DIR)/libnv%.so: guest/nbt/hmi/libnv_empty.c | $(HMI_DIR)
+	cp "$<" $(HMI_DIR)/libnv$*.c
+	$(QCC_NBT) -shared -fPIC -Wl,-soname,libnv$*.so -o "$@" $(HMI_DIR)/libnv$*.c && rm $(HMI_DIR)/libnv$*.c'
 endif
 
 ifeq ($(TARGET),entrynav2)

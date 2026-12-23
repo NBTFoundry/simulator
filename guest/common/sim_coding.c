@@ -21,8 +21,16 @@
  *   sim-coding list [TEXT]            the functions: block, byte, mask
  *   sim-coding values NAME            the values a function names
  * Options, before the command: -l library, -c configuration file.
+ *
+ * NBT (built with SIM_NBT): iDrive asks the settings service for its coding. The 8 blocks'
+ * content for a car with nothing chosen is in that service's configuration library, the
+ * functions are in iDrive itself (HmiMain3D). The page is ours there: the simulator's
+ * settings service (guest/nbt/sim_syset.c) hands out what it holds.
  */
 #include <ctype.h>
+#ifdef SIM_NBT
+#include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -36,13 +44,27 @@
 
 #define PAGE_NAME "/sysetpage"
 #define PAGE_SIZE 0x2000
-#define DEFAULT_LIB "/opt/hmi/lib/libhmicoding.so"
 #define DEFAULT_CONF "/proc/boot/coding.conf"
 
 #define BLOCK_FIRST 0x3000
+#define FEATURE_SIZE 0x24
+
+#ifdef SIM_NBT
+#define DEFAULT_LIB "/opt/hmi/bin/HmiMain3D"
+#define SYSET_LIB "libsys_data_prj_nbt_systemsettings_srvconf.so"
+#define BLOCK_COUNT 8
+#define BLOCK_CAF_ID 0x3006
+/* Block 0x3000 + i is the page's item with this key. */
+static const uint8_t block_key[BLOCK_COUNT] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+static const char *const block_name[BLOCK_COUNT] = {
+    "HMI", "ExBox", "Audio_System", "Telefon_Telematik_Online", "System_Adjustment", "FES", "CAF_ID", "SIGNATURE",
+};
+static const struct { uint32_t key; uint16_t len; } raw_items[] = { { 0, 0 } };
+#define RAW_COUNT 0u
+#else
+#define DEFAULT_LIB "/opt/hmi/lib/libhmicoding.so"
 #define BLOCK_COUNT 17
 #define BLOCK_CAF_ID 0x300f
-#define FEATURE_SIZE 0x24
 
 /* Block 0x3000 + i is the page's item with this key. */
 static const uint8_t block_key[BLOCK_COUNT] = { 7, 5, 1, 13, 12, 3, 9, 8, 6, 4, 10, 15, 16, 17, 14, 2, 11 };
@@ -56,6 +78,7 @@ static const struct { uint32_t key; uint16_t len; } raw_items[] = {
     { 0xf0004001, 51 }, { 0xf0004002, 51 }, { 0xf0004003, 51 }, { 0xf0004004, 51 }, { 0xf0004005, 36 },
 };
 #define RAW_COUNT (sizeof raw_items / sizeof raw_items[0])
+#endif
 
 struct feature {            /* one named value of a coding function */
     const char *name;       /* the function */
@@ -218,6 +241,55 @@ static void find_features(void)
     feature_count = read_features_at(best, features, caf_name, sizeof caf_name);
 }
 
+#ifdef SIM_NBT
+/*
+ * The content of each block for a car with nothing chosen: the settings service's
+ * configuration library makes one object per block, NSyset::CSysetCbMeta(name, version,
+ * block, size, content, functions), the content being its own length (u16) and the bytes.
+ * The constructor is the one below, so making the configuration tells the contents.
+ */
+#define CB_META "_ZN6NSyset12CSysetCbMetaC1ERK9CHBStringRKNS_17CSysetVersionInfoEyjPKhj"
+typedef void (*cb_meta_fn)(void *, const void *, const void *, uint64_t, uint32_t, const uint8_t *, uint32_t);
+static void *syset, *syset_model;
+
+void sim_cb_meta(void *self, const void *name, const void *version, uint64_t block, uint32_t size,
+                 const uint8_t *content, uint32_t functions) __asm__(CB_META);
+void sim_cb_meta(void *self, const void *name, const void *version, uint64_t block, uint32_t size,
+                 const uint8_t *content, uint32_t functions)
+{
+    static cb_meta_fn next;
+    uint64_t b = block - BLOCK_FIRST;
+
+    if (!next && !(next = (cb_meta_fn)(uintptr_t)dlsym(syset_model, CB_META)))
+        die("%s", "the settings service's data model lacks a constructor");
+    if (b < BLOCK_COUNT && content && size && size <= sizeof block_default[0]) {
+        block_size[b] = (uint16_t)size;
+        memcpy(block_default[b], content + 2, size);
+    }
+    next(self, name, version, block, size, content, functions);
+}
+
+static void find_defaults(void)
+{
+    /* It takes for granted that its program links the first three. */
+    static const char *const libs[] = { "libsys_trace_clienttrace.so.4", "libsys_colibry.so.4",
+        "libsys_data_systemsettings_datamodel.so", SYSET_LIB };
+    void *(*make)(void);
+    unsigned b;
+
+    for (b = 0; b < sizeof libs / sizeof libs[0]; b++) {
+        syset_model = syset;
+        if (!(syset = dlopen(libs[b], RTLD_NOW | RTLD_GLOBAL)))
+            die("%s", dlerror());
+    }
+    make = (void *(*)(void))(uintptr_t)dlsym(syset, "getInstance");
+    if (!make || !make())
+        die("%s: makes no configuration", SYSET_LIB);
+    for (b = 0; b < BLOCK_COUNT; b++)
+        if (!block_size[b])
+            die("%s", "the settings service's library lacks a coding block");
+}
+#else
 /*
  * The content of each block for a car with nothing chosen: the library's table of
  * {u32 key, u16 length, u16 size, pointer}, sorted by key; the blocks are keys 1 to 17.
@@ -255,6 +327,7 @@ static void find_defaults(void)
     }
     die("%s", "the library holds no table of block contents");
 }
+#endif
 
 /* ---- functions and values ---- */
 
@@ -478,7 +551,8 @@ static uint8_t *page_item(uint8_t *page, uint32_t key, unsigned *len)
 static void write_page(void)
 {
     static uint8_t image[PAGE_SIZE];
-    unsigned items = BLOCK_COUNT + RAW_COUNT, k, i, e = 3, o = 3 + items * 6;
+    const unsigned raw = RAW_COUNT;
+    unsigned items = BLOCK_COUNT + raw, k, i, e = 3, o = 3 + items * 6;
 
     image[0] = 1;
     wr16(image + 1, items * 6);
@@ -494,7 +568,7 @@ static void write_page(void)
         memcpy(image + o + 2, blocks[b], block_size[b]);
         o += block_size[b] + 2u;
     }
-    for (i = 0; i < RAW_COUNT; i++) {
+    for (i = 0; i < raw; i++) {
         wr32(image + e, raw_items[i].key);
         wr16(image + e + 4, raw_items[i].len);
         e += 6;

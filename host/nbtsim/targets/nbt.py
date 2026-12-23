@@ -50,7 +50,9 @@ NBT_TARGET = TargetSpec(
     qemu_sound="AC97,addr=0x6",
     # iDrive's access point uap0, where the manager serves the phone (boot.sh names the card).
     phone_ip="172.16.222.1",
-    target_bins=("sim-wal", "kd/libKD.so", "kd/libEGL.so", "kd/libGLESv2_CM.so", "sim-most", "audio-smoke"),
+    target_bins=("sim-wal", "kd/libKD.so", "kd/libEGL.so", "kd/libGLESv2_CM.so", "sim-most", "sim-coding", "sim-syset", "audio-smoke",
+                 *(f"hmi/{name}" for name in ("libKD.so", "libEGL.so", "libGLESv2_CM.so", "libwal_nvidia.so", "libheartbeat.so.3", "libhmitrace.so",
+                                              "libnvgpu.so", "libnvrmsys.so", "libnvsys.so", "libnvblt.so"))),
     opt_layout_dirs=("hmi/data/ro/Plugins", "sys/etc", "sys/bin"),
     opt_layout_links=(),
     opt_minimal_prefixes=("sys/", "hmi/lib/", "hmi/data/ro/Plugins/", "conn/bin/"),

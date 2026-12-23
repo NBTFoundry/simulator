@@ -16,6 +16,9 @@
 [type=link] /lib/libasound.so=/proc/boot/libasound.so.2
 [type=link] /lib/dll/lsm-pf-v6.so=/proc/boot/lsm-pf-v6.so
 [type=link] /sbin/pfctl=/proc/boot/pfctl
+[type=link] /bin/sim-hmi=/proc/boot/sim-hmi
+[type=link] /bin/sim-coding=/proc/boot/sim-coding
+[type=link] /bin/sim-syset=/proc/boot/sim-syset
 [perms=+r,+x data=copy]
 devc-ser8250
 pci-bios
@@ -39,3 +42,24 @@ audio-smoke=@WORK@/audio-smoke
 /lib/graphics/tunnelcreek/libscreen.so.1=@WORK@/libscreen.so.1
 /lib/graphics/tunnelcreek/libEGL.so.1=@WORK@/libEGL.so.1
 /lib/graphics/tunnelcreek/libGLESv2.so.1=@WORK@/libGLESv2.so.1
+# What the unit's iDrive (HmiMain3D) links besides /opt, for it alone (sim-hmi's path):
+# GLES 2 and EGL on the simulator's GL path, its window library, and three runtime
+# libraries of the toolchain.
+sim-hmi=@WORK@/scripts/sim-hmi
+# The car's coding for it, and the settings service it asks for that.
+coding.conf=@GUEST@/coding.conf
+sim-coding=@WORK@/sim-coding
+sim-syset=@WORK@/sim-syset
+hmi/libKD.so=@WORK@/hmi/libKD.so
+hmi/libEGL.so=@WORK@/hmi/libEGL.so
+hmi/libGLESv2_CM.so=@WORK@/hmi/libGLESv2_CM.so
+hmi/libwal_nvidia.so=@WORK@/hmi/libwal_nvidia.so
+hmi/libheartbeat.so.3=@WORK@/hmi/libheartbeat.so.3
+hmi/libhmitrace.so=@WORK@/hmi/libhmitrace.so
+hmi/libnvgpu.so=@WORK@/hmi/libnvgpu.so
+hmi/libnvrmsys.so=@WORK@/hmi/libnvrmsys.so
+hmi/libnvsys.so=@WORK@/hmi/libnvsys.so
+hmi/libnvblt.so=@WORK@/hmi/libnvblt.so
+hmi/libbacktrace.so.1=libbacktrace.so.1
+hmi/libcpp-ne.so.4=libcpp-ne.so.4
+hmi/libsocket.so.3=libsocket.so.3
