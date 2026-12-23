@@ -4,8 +4,6 @@
  * the QNX units, without their window managers. The unit has its own, winston, a Wayland
  * compositor: its output (winston_output.c) sends the finished picture here as a list of
  * windows, and libEGL (egl_wayland.c) the GL commands.
- *
- * The window shared with the PC is memory kept from the kernel (simshm=<size>M@<address>).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,13 +15,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include "screen_proto.h"
+#include "window.h"
 
 #define EOK 0
 #include "../common/sim_screen_core.c"
@@ -32,34 +30,6 @@
 static struct pollfd g_poll[1 + CLIENTS]; /* 0: the listening socket */
 static uint32_t g_next_surface = SCREEN_FIRST_SURFACE;
 static int g_owner[SIM_GPU_MAX_SURFACES]; /* the client's descriptor, by surface index */
-
-static int map_window(void)
-{
-    char line[1024];
-    FILE *f = fopen("/proc/cmdline", "r");
-    const char *at = NULL;
-    unsigned long mb = 0, base = 0;
-
-    if (f && fgets(line, sizeof(line), f)) {
-        at = strstr(line, "simshm=");
-    }
-    if (f) {
-        fclose(f);
-    }
-    if (!at || sscanf(at, "simshm=%luM@%lx", &mb, &base) != 2 || (mb << 20) < SIM_GPU_BAR2_SIZE) {
-        fprintf(stderr, "sim-screen: no simshm= on the kernel's command line\n");
-        return -1;
-    }
-    int fd = open("/dev/mem", O_RDWR);
-    void *p = fd < 0 ? MAP_FAILED : mmap(NULL, SIM_GPU_BAR2_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
-    if (p == MAP_FAILED) {
-        fprintf(stderr, "sim-screen: the window at %#lx: %s\n", base, strerror(errno));
-        return -1;
-    }
-    close(fd);
-    g_bar2 = p;
-    return 0;
-}
 
 static void composite(void)
 {
@@ -253,7 +223,7 @@ static int listen_socket(void)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
-    if (map_window() != 0) {
+    if (!(g_bar2 = window_map("sim-screen"))) {
         return 1;
     }
     init_header();

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Empty libraries under the names of the unit's own, to link gl-smoke with.
+# Empty libraries under the names of the unit's own, to link gl-smoke and audio-smoke with.
 #   unit-libs.sh <compiler prefix> <folder>
 set -euo pipefail
 cc=$1gcc out=$2
@@ -14,4 +14,5 @@ libwayland-client.so libwayland-client.so.0 wl_registry_interface wl_compositor_
 libilmCommon.so libilmCommon.so.1.2.0 ilm_initWithNativedisplay
 libilmClient.so libilmClient.so.1.2.0 ilm_surfaceCreate
 libilmControl.so libilmControl.so.1.2.0 ilm_layerCreateWithDimension ilm_layerRemove ilm_layerAddSurface ilm_layerSetVisibility ilm_surfaceSetVisibility ilm_surfaceSetSourceRectangle ilm_surfaceSetDestinationRectangle ilm_displaySetRenderOrder ilm_getScreenIDs ilm_commitChanges
+libasound.so libasound.so.2 snd_pcm_open snd_pcm_set_params snd_pcm_writei snd_pcm_recover snd_pcm_drain snd_pcm_close snd_strerror
 LIST

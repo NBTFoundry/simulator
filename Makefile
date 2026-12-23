@@ -49,7 +49,7 @@ ifeq ($(TARGET),entrynav2)
   ROOT        := $(BUILD_DIR)/root
   TARGET_BINS := $(BUILD_DIR)/zImage $(ROOT)/bin/sim-screen $(ROOT)/lib/libEGL.so.1 $(ROOT)/lib/libGLESv2.so.2 \
                  $(ROOT)/lib/libpvr_wlegl.so $(ROOT)/lib/libwlxs-sim-output.so $(ROOT)/bin/gl-smoke \
-                 $(ROOT)/lib/vmost/libsimcar.so $(ROOT)/bin/sim-most
+                 $(ROOT)/lib/vmost/libsimcar.so $(ROOT)/bin/sim-most $(ROOT)/bin/sim-sound $(ROOT)/bin/audio-smoke
 else ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
@@ -206,7 +206,7 @@ $(SYSROOT)/.stamp: guest/entrynav2/sysroot.sh
 $(ROOT)/bin $(ROOT)/lib $(ROOT)/lib/vmost:
 	mkdir -p $@
 
-$(ROOT)/bin/sim-screen: guest/entrynav2/sim_screen.c guest/common/sim_screen_core.c $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/bin
+$(ROOT)/bin/sim-screen: guest/entrynav2/sim_screen.c guest/entrynav2/window.h guest/common/sim_screen_core.c $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/bin
 	$(GUEST_CC) -o $@ $< -lrt
 
 $(ROOT)/lib/libGLESv2.so.2: guest/common/libglesv2.c guest/common/gles_shader_binary.c guest/common/gles_stats.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp $(SYSROOT)/.stamp | $(ROOT)/lib
@@ -236,6 +236,12 @@ $(ROOT)/lib/vmost/libsimcar.so: guest/entrynav2/sim_car.c guest/common/car_model
 
 $(ROOT)/bin/sim-most: guest/entrynav2/sim_most_ctl.c $(SYSROOT)/.stamp | $(ROOT)/bin
 	$(GUEST_CC) -o $@ $<
+
+$(ROOT)/bin/sim-sound: guest/entrynav2/sim_sound.c guest/entrynav2/window.h common/sim_audio_proto.h common/sim_gpu_proto.h $(SYSROOT)/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -o $@ $<
+
+$(ROOT)/bin/audio-smoke: guest/entrynav2/audio_smoke.c $(SYSROOT)/unit/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -Wl,--allow-shlib-undefined -o $@ $< -L$(SYSROOT)/unit -lasound -lm
 endif
 
 ifeq ($(TARGET),evo)

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=The simulator: the unit's sound, to the PC
+
+[Service]
+ExecStart=/nbt-sim/bin/sim-sound
+Restart=on-failure
