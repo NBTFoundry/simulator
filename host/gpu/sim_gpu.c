@@ -60,6 +60,7 @@ struct HostGlSurface {
     EGLContext ctx;
     GLuint fbo;
     GLuint color_tex;
+    GLuint shown_tex; /* the last frame the guest finished: what the compositor draws */
     GLuint depth_rbo;
     GLuint stencil_rbo;
     GLuint guest_fbo; /* the framebuffer the guest has bound (0: its window, `fbo`) */
@@ -575,6 +576,34 @@ static struct HostCpuTex *get_cpu_tex(uint32_t sid)
     return NULL;
 }
 
+static GLuint make_window_tex(uint32_t w, uint32_t h)
+{
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    return tex;
+}
+
+/* The guest's window as it is now becomes what the compositor draws, with the guest's context
+ * current. The guest draws on in `color_tex`, and the panel is composed at any time (another
+ * window's frame, a screenshot): from there it would show a frame half drawn. */
+static void show_window(const struct HostGlSurface *s)
+{
+    GLint tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+    glBindTexture(GL_TEXTURE_2D, s->shown_tex);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)s->width, (GLsizei)s->height);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+    glBindFramebuffer(GL_FRAMEBUFFER, s->guest_fbo ? s->guest_fbo : s->fbo);
+}
+
 static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
 {
     if (w == 0 || h == 0 || w > 4096u || h > 4096u) {
@@ -585,6 +614,7 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
         eglMakeCurrent(g_dpy, g_comp_surf, g_comp_surf, old->ctx);
         if (old->fbo) glDeleteFramebuffers(1, &old->fbo);
         if (old->color_tex) glDeleteTextures(1, &old->color_tex);
+        if (old->shown_tex) glDeleteTextures(1, &old->shown_tex);
         if (old->depth_rbo) glDeleteRenderbuffers(1, &old->depth_rbo);
         if (old->stencil_rbo) glDeleteRenderbuffers(1, &old->stencil_rbo);
         make_comp_current();
@@ -615,14 +645,8 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
         return -EIO;
     }
 
-    glGenTextures(1, &s->color_tex);
-    glBindTexture(GL_TEXTURE_2D, s->color_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    s->shown_tex = make_window_tex(w, h);
+    s->color_tex = make_window_tex(w, h);
 
     glGenFramebuffers(1, &s->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
@@ -666,6 +690,7 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
         fprintf(stderr, "nbt-sim-gpu: surface %u FBO incomplete\n", sid);
         glDeleteFramebuffers(1, &s->fbo);
         glDeleteTextures(1, &s->color_tex);
+        glDeleteTextures(1, &s->shown_tex);
         if (s->depth_rbo) glDeleteRenderbuffers(1, &s->depth_rbo);
         make_comp_current();
         eglDestroyContext(g_dpy, ctx);
@@ -676,13 +701,14 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
     glViewport(0, 0, (GLsizei)w, (GLsizei)h);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    s->width = w;
+    s->height = h;
+    show_window(s);
     glFinish();
     make_comp_current();
 
     s->used = 1;
     s->surface_id = sid;
-    s->width = w;
-    s->height = h;
     s->format = fmt;
     s->ctx = ctx;
 
@@ -706,6 +732,7 @@ static int op_gl_destroy_ctx(uint32_t sid)
     make_comp_current();
     if (s->fbo) glDeleteFramebuffers(1, &s->fbo);
     if (s->color_tex) glDeleteTextures(1, &s->color_tex);
+    if (s->shown_tex) glDeleteTextures(1, &s->shown_tex);
     if (s->depth_rbo) glDeleteRenderbuffers(1, &s->depth_rbo);
     if (s->stencil_rbo) glDeleteRenderbuffers(1, &s->stencil_rbo);
     eglDestroyContext(g_dpy, s->ctx);
@@ -740,6 +767,7 @@ static int op_gl_run(uint32_t sid, uint32_t cmd_bytes, int is_swap, uint32_t *ou
         rc = nbtgl_run((volatile uint8_t *)(g_bar2 + SIM_GPU_GL_ARENA_OFF), cmd_bytes);
     }
     if (is_swap) {
+        show_window(s);
         glFinish();
     }
     g_run_surf = NULL;
@@ -848,7 +876,7 @@ static void composite_frame(void)
                 if (!gs) {
                     continue;
                 }
-                tex = gs->color_tex;
+                tex = gs->shown_tex;
                 swizzle = 0.0f;
                 flip_y = 0.0f;
             } else {
@@ -913,7 +941,7 @@ static void composite_frame(void)
 
 void nbtgl_track_glDisableVertexAttribArray(GLuint index); /* gl_runner.c */
 
-static const char kSnapMagic[8] = "NBTGLS1";
+static const char kSnapMagic[8] = "NBTGLS2";
 
 /* The compositor's copies of the CPU surfaces: made again from the shared memory. */
 static void drop_cpu_texs(void)

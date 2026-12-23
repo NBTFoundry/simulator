@@ -184,6 +184,8 @@ def main() -> int:
             cor = gl_shot.get("corner", [0, 0, 0, 0])
             check(c[0] > 200 and 80 < c[1] < 160 and c[2] < 60, f"gl-smoke center orange: {c}")
             check(cor[0] < 40 and cor[1] < 50 and 30 < cor[2] < 90, f"gl-smoke corner navy: {cor}")
+            check("unfinished frame of 255,0,0 is drawn" in gl_live_log,
+                  "the red frame gl-smoke drew after it and did not finish is not on the screen")
 
             # Wait for gl-smoke to exit and unbind 1291 cleanly (the hold leaves room for
             # slow SSH sessions on a busy host: the picture above must be taken inside it)

@@ -169,6 +169,13 @@ int main(int argc, char **argv)
         (void)system(cmd);
     }
 
+    /* The next frame, begun and never finished: it must not come to the screen. */
+    uint8_t begun[4] = {0};
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, begun);
+    printf("gl-smoke: an unfinished frame of %u,%u,%u is drawn\n", begun[0], begun[1], begun[2]);
+
     int center_ok = (center[0] > 200 && center[1] > 80 && center[1] < 160 && center[2] < 60);
     int corner_ok = (corner[0] < 40 && corner[1] < 50 && corner[2] > 30 && corner[2] < 90);
     printf("GL_SMOKE: %s r=%u g=%u b=%u corner=%u,%u,%u renderer=%s\n",
