@@ -193,11 +193,9 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         check(loud >= 40000 and peak >= 6000, f"the host got its sound (QEMU's AC97): {loud} loud frames, peak {peak}")
 
         print("\n=== Gate 5: snapshots ===", flush=True)
-        with sup.qmp() as q:
-            save_ms = q.savevm("clean-boot")
+        save_ms = sup.snapshots().save("clean-boot")
         ssh_ok(sup, "echo marker > /var/opt/nbt_sim_marker")
-        with sup.qmp() as q:
-            load_ms = q.loadvm("clean-boot")
+        load_ms = sup.snapshots().load("clean-boot")
         check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
               f"SSH live after loadvm (savevm {save_ms:.1f} ms, loadvm {load_ms:.1f} ms)")
         check(ssh_rc(sup, "test ! -e /var/opt/nbt_sim_marker")[0] == 0, "loadvm rolled the disk back")
@@ -421,8 +419,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
         check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=30.0),
               "restarted by appreset, SSH back")
         check(ssh_rc(sup, f"test -f {PLUGIN_DIR}/libNbtManager.so && test -x {LAUNCHER}")[0] == 0, "plugin and manager kept across the restart")
-        with sup.qmp() as q:
-            reset_ms = q.loadvm("clean-boot")
+        reset_ms = sup.snapshots().load("clean-boot")
         check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
               f"SSH live after the snapshot reset ({reset_ms:.1f} ms)")
         check(ssh_rc(sup, f"test ! -e /var/opt/nbt-manager && test ! -e {PLUGIN_DIR}")[0] == 0, "stock again: no manager, no plugin")

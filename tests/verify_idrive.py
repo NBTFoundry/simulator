@@ -26,7 +26,7 @@ from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
-from simtest import check, ssh_ok, ssh_rc  # noqa: E402
+from simtest import changed, check, read_bmp, ssh_ok, ssh_rc  # noqa: E402
 
 
 def main() -> int:
@@ -103,6 +103,27 @@ def main() -> int:
             context = ssh_ok(sup, "cat /tmp/hmi-context", timeout=120.0)
             state = re.findall(r"StateID=(\d+)", context)
             pages[name] = (state[-1] if state else "", open(path, "rb").read())
+        # Gate 11: a snapshot here; the page opened after it, and again after it is loaded.
+        def picture(name: str) -> list[bytes]:
+            path = os.path.join(shot_dir, f"idrive_{name}.bmp")
+            sup.gpu.screenshot(path)
+            return read_bmp(path)[2]
+
+        def service_page(name: str) -> list[bytes]:
+            for step in ("turn -1", "turn 1", "push"):
+                ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
+                time.sleep(5.0)
+            return picture(name)
+
+        saved = picture("snapshot")
+        save_ms = sup.snapshots().save("idrive")
+        page = service_page("snapshot_page")
+        load_ms = sup.snapshots().load("idrive")
+        time.sleep(3.0)
+        loaded = picture("snapshot_loaded")
+        reloaded = changed(saved, loaded), changed(page, service_page("snapshot_page_2"))
+        ssh_ok(sup, "sim-most ctl key back", timeout=120.0)
+        time.sleep(5.0)
         # Gate 10: an entertainment source takes the one before it off, and iDrive is told in its table.
         ssh_ok(sup, "/opt/mm/bin/audioconn -b 0xc7; /opt/mm/bin/audioconn -b 0x1d0; /opt/mm/bin/audioconn -r 0x1d0",
                timeout=120.0)
@@ -263,6 +284,19 @@ def main() -> int:
         check([t[0] for t in tables[-3:]] == ["00 00 01 C1 00 00 C7 00", "00 00 01 C1 00 01 D0 00", "00 00 01 C1 00"]
               and all(int(t[1]) >= 1 for t in tables[-3:]),
               f"Bluetooth, then a program's source in its place, then none: iDrive reads each table: {tables[-3:]}")
+        print("\n=== Gate 11: a snapshot with iDrive ===", flush=True)
+        check(changed(saved, page) > 10000 and reloaded == (0, 0),
+              f"saved in {save_ms:.0f} ms, loaded in {load_ms:.0f} ms: iDrive's picture and a page opened from it are "
+              f"the same: {reloaded} points differ")
+        sup.stop()
+        sup.fresh_overlay, sup.snapshot = False, "idrive"
+        begun = time.monotonic()
+        sup.start()
+        check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password,
+                           timeout=30.0), "a new session goes on from it: SSH up")
+        took = time.monotonic() - begun
+        again = changed(saved, picture("snapshot_session")), changed(page, service_page("snapshot_page_3"))
+        check(again == (0, 0), f"iDrive is there {took:.0f} s after the start, with the same pictures: {again} points differ")
         print("\nALL IDRIVE GATES PASSED (iDrive runs as a MOST client, coded, draws its menus with texts, "
               "follows the controller, shows the car's time; the unit's sound reaches the host)", flush=True)
         return 0

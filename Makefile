@@ -137,8 +137,8 @@ $(BUILD_DIR)/libEGL.so.1: guest/common/libegl.c common/sim_gpu_proto.h $(BUILD_D
 $(BUILD_DIR)/gl-smoke: guest/common/gl_smoke.c $(GL_INC_DIR)/.stamp $(BUILD_DIR)/libscreen.so.1 $(BUILD_DIR)/libEGL.so.1 $(BUILD_DIR)/libGLESv2.so.1 | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && ln -sf libEGL.so.1 $(BUILD_DIR)/libEGL.so && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -I$(GL_INC_DIR) -Icommon -L$(BUILD_DIR) -o "$@" "$<" -lEGL -lGLESv2 -lscreen -lm'
 
-$(HOST_BIN): host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h common/sim_gpu_proto.h | $(HOST_BUILD_DIR)
-	$(CC) -std=gnu99 -O2 -Wall -Wextra -D_GNU_SOURCE -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/runner -I$(GL_GEN_DIR) $$(pkg-config --cflags egl glesv2 sdl2 zlib) -o "$@" host/gpu/sim_gpu.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_decode.c $$(pkg-config --libs egl glesv2 sdl2 zlib) -lpthread -lm
+$(HOST_BIN): host/gpu/sim_gpu.c host/gpu/gl_snapshot.c host/gpu/gl_snapshot.h $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_decode.c $(GL_GEN_DIR)/gl_functions.h common/sim_gpu_proto.h | $(HOST_BUILD_DIR)
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -D_GNU_SOURCE -Icommon -I$(SDK_DIR)/include -I$(SDK_DIR)/runner -I$(GL_GEN_DIR) $$(pkg-config --cflags egl glesv2 sdl2 zlib) -o "$@" host/gpu/sim_gpu.c host/gpu/gl_snapshot.c $(SDK_DIR)/runner/gl_runner.c $(GL_GEN_DIR)/gl_decode.c $$(pkg-config --libs egl glesv2 sdl2 zlib) -lpthread -lm
 
 ifeq ($(TARGET),evo)
 QCC_HMI = bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -shared -fPIC

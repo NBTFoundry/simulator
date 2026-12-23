@@ -8,7 +8,7 @@
  *   inside per-surface shared EGLContexts backed by offscreen FBOs.
  * - Composites CPU (BGRX/BGRA) and GL (RGBA FBO) surfaces back-to-front.
  * - Supports headless Mesa surfaceless EGL and windowed SDL2/EGL output.
- * - Serves JSON control commands (status, screenshot PNG/BMP, quit) on --ctrl.
+ * - Serves JSON control commands (status, screenshot PNG/BMP, gl_save, gl_hold, gl_load, gl_release, quit) on --ctrl.
  * - Plays the unit's sound (the guest's audio ring, sim_audio_proto.h) in a window
  *   (--audio off: counted only, as headless runs do).
  */
@@ -33,6 +33,7 @@
 #include <zlib.h>
 
 #include "gl_runner.h"
+#include "gl_snapshot.h"
 #include "sim_gpu_proto.h"
 #include "sim_audio_proto.h"
 
@@ -148,6 +149,7 @@ static char g_gl_renderer[256];
 static struct HostGlSurface g_gl_surfs[SIM_GPU_MAX_SURFACES];
 static struct HostCpuTex g_cpu_texs[SIM_GPU_MAX_SURFACES];
 static uint32_t g_host_frame_seq = 0;
+static int g_held = 0; /* the guest's requests wait (gl_hold) */
 
 /* Real driver hooks wrapped while executing guest batches */
 static FnBindFramebuffer g_real_bind_fb = NULL;
@@ -250,6 +252,14 @@ static void GL_APIENTRY wrap_get_shader_src(GLuint shader, GLsizei bufSize,
     g_real_get_shader_src(shader, bufSize, len, src);
 }
 
+static void (GL_APIENTRY *g_real_link_program)(GLuint) = NULL;
+
+static void GL_APIENTRY wrap_link_program(GLuint prog)
+{
+    glsnap_linking(prog);
+    g_real_link_program(prog);
+}
+
 static void *gles_lookup(const char *name)
 {
     static void *gles_lib = NULL;
@@ -328,6 +338,8 @@ static int init_compositor_resources(void)
     glBindAttribLocation(g_comp_prog, 0, "a_pos");
     glBindAttribLocation(g_comp_prog, 1, "a_uv");
     glLinkProgram(g_comp_prog);
+    glDetachShader(g_comp_prog, vs); /* else they and their names stay with it */
+    glDetachShader(g_comp_prog, fs);
     glDeleteShader(vs);
     glDeleteShader(fs);
     GLint linked = 0;
@@ -343,8 +355,9 @@ static int init_compositor_resources(void)
     g_u_opacity = glGetUniformLocation(g_comp_prog, "u_opacity");
     g_u_uv_rect = glGetUniformLocation(g_comp_prog, "u_uv_rect");
 
+    glGenTextures(1, &g_comp_tex); /* in a window too: a snapshot's names fit both */
+    glGenFramebuffers(1, &g_comp_fbo);
     if (g_headless) {
-        glGenTextures(1, &g_comp_tex);
         glBindTexture(GL_TEXTURE_2D, g_comp_tex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -353,12 +366,32 @@ static int init_compositor_resources(void)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_panel_w, g_panel_h, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
-        glGenFramebuffers(1, &g_comp_fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, g_comp_fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, g_comp_tex, 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             fprintf(stderr, "nbt-sim-gpu: headless composite FBO incomplete\n");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int create_comp_ctx(void)
+{
+    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    g_comp_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx_attr);
+    if (g_comp_ctx == EGL_NO_CONTEXT) {
+        fprintf(stderr, "nbt-sim-gpu: eglCreateContext failed err=0x%x\n", eglGetError());
+        return -1;
+    }
+    if (make_comp_current() != 0) {
+        if (g_headless && g_comp_surf == EGL_NO_SURFACE) {
+            const EGLint pb_attr[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
+            g_comp_surf = eglCreatePbufferSurface(g_dpy, g_cfg, pb_attr);
+        }
+        if (g_comp_surf == EGL_NO_SURFACE || make_comp_current() != 0) {
+            fprintf(stderr, "nbt-sim-gpu: eglMakeCurrent failed err=0x%x\n", eglGetError());
             return -1;
         }
     }
@@ -473,21 +506,8 @@ static int init_egl(void)
         g_comp_surf = EGL_NO_SURFACE;
     }
 
-    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    g_comp_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (g_comp_ctx == EGL_NO_CONTEXT) {
-        fprintf(stderr, "nbt-sim-gpu: eglCreateContext failed err=0x%x\n", eglGetError());
+    if (create_comp_ctx() != 0) {
         return -1;
-    }
-    if (make_comp_current() != 0) {
-        if (g_headless) {
-            const EGLint pb_attr[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
-            g_comp_surf = eglCreatePbufferSurface(g_dpy, g_cfg, pb_attr);
-        }
-        if (g_comp_surf == EGL_NO_SURFACE || make_comp_current() != 0) {
-            fprintf(stderr, "nbt-sim-gpu: eglMakeCurrent failed err=0x%x\n", eglGetError());
-            return -1;
-        }
     }
 
     const char *ren = (const char *)glGetString(GL_RENDERER);
@@ -515,6 +535,8 @@ static int init_egl(void)
     nbtgl_fn.GetShaderInfoLog = wrap_get_shader_log;
     nbtgl_fn.GetProgramInfoLog = wrap_get_program_log;
     nbtgl_fn.GetShaderSource = wrap_get_shader_src;
+    g_real_link_program = nbtgl_fn.LinkProgram;
+    nbtgl_fn.LinkProgram = wrap_link_program;
 
     return init_compositor_resources();
 }
@@ -887,6 +909,105 @@ static void composite_frame(void)
     }
 }
 
+/* --- the guest's GL state for a snapshot of the unit (gl_snapshot.h); the unit is stopped --- */
+
+void nbtgl_track_glDisableVertexAttribArray(GLuint index); /* gl_runner.c */
+
+static const char kSnapMagic[8] = "NBTGLS1";
+
+/* The compositor's copies of the CPU surfaces: made again from the shared memory. */
+static void drop_cpu_texs(void)
+{
+    make_comp_current();
+    for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_cpu_texs[i].used) glDeleteTextures(1, &g_cpu_texs[i].tex);
+    }
+    memset(g_cpu_texs, 0, sizeof(g_cpu_texs));
+}
+
+static int make_surf_current(const struct HostGlSurface *s)
+{
+    const EGLSurface surface = g_headless ? EGL_NO_SURFACE : g_comp_surf;
+    return eglMakeCurrent(g_dpy, surface, surface, s->ctx) == EGL_TRUE ? 0 : -1;
+}
+
+static int gl_save(const char *path)
+{
+    char tmp[1088];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_gl_surfs[i].used && make_surf_current(&g_gl_surfs[i]) == 0) glFinish();
+    }
+    drop_cpu_texs();
+    gzFile f = gzopen(tmp, "wb1");
+    if (!f) return -1;
+    const struct GlSnapOwn own = { g_comp_tex, g_comp_prog, g_comp_fbo };
+    int rc = glsnap_put(f, kSnapMagic, sizeof(kSnapMagic)) || glsnap_put(f, &own, sizeof(own)) ||
+             glsnap_save_shared(f, &own);
+    for (int i = 0; rc == 0 && i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        rc = glsnap_put(f, &g_gl_surfs[i], sizeof(g_gl_surfs[i]));
+        if (rc == 0 && g_gl_surfs[i].used) {
+            rc = make_surf_current(&g_gl_surfs[i]) ||
+                 glsnap_save_context(f, g_gl_surfs[i].fbo == g_comp_fbo ? 0 : g_comp_fbo);
+        }
+    }
+    make_comp_current();
+    if (gzclose(f) != Z_OK) rc = -1;
+    if (rc == 0 && rename(tmp, path) != 0) rc = -1;
+    if (rc != 0) unlink(tmp);
+    return rc ? -1 : 0;
+}
+
+static int gl_load(const char *path)
+{
+    char magic[sizeof(kSnapMagic)];
+    struct GlSnapOwn own;
+    gzFile f = gzopen(path, "rb");
+    if (!f) return -1;
+    if (glsnap_get(f, magic, sizeof(magic)) || memcmp(magic, kSnapMagic, sizeof(magic)) ||
+        glsnap_get(f, &own, sizeof(own)) || own.texture != g_comp_tex || own.program != g_comp_prog ||
+        own.framebuffer != g_comp_fbo) {
+        gzclose(f);
+        return -1;
+    }
+    /* All contexts anew: a share group without a name given out yet. */
+    eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_gl_surfs[i].used) eglDestroyContext(g_dpy, g_gl_surfs[i].ctx);
+    }
+    memset(g_gl_surfs, 0, sizeof(g_gl_surfs));
+    memset(g_cpu_texs, 0, sizeof(g_cpu_texs));
+    eglDestroyContext(g_dpy, g_comp_ctx);
+    if (create_comp_ctx() != 0 || init_compositor_resources() != 0) {
+        gzclose(f);
+        g_running = 0;
+        return -1;
+    }
+    int rc = glsnap_load_shared(f);
+    for (int i = 0; rc == 0 && i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        struct HostGlSurface s;
+        rc = glsnap_get(f, &s, sizeof(s));
+        if (rc != 0 || !s.used) continue;
+        const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+        s.ctx = eglCreateContext(g_dpy, g_cfg, g_comp_ctx, ctx_attr);
+        if (s.ctx == EGL_NO_CONTEXT) {
+            rc = -1;
+            break;
+        }
+        g_gl_surfs[i] = s;
+        rc = make_surf_current(&s) || glsnap_load_context(f);
+    }
+    make_comp_current();
+    gzclose(f);
+    /* Client arrays come with each draw; what is remembered of them is of the time before. */
+    for (GLuint i = 0; i < NBTGL_ATTRIBS; ++i) {
+        nbtgl_track_glDisableVertexAttribArray(i);
+    }
+    g_host_frame_seq = g_hdr->host_frame_seq;
+    composite_frame();
+    return rc ? -1 : 0;
+}
+
 static void write_be32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)((v >> 24) & 0xffu);
@@ -1156,6 +1277,8 @@ static void json_get_string(const char *json, const char *key, char *out, size_t
     out[i] = '\0';
 }
 
+static void process_mailbox(void);
+
 static void handle_ctrl_client(int cfd)
 {
     char req[2048];
@@ -1246,6 +1369,25 @@ static void handle_ctrl_client(int cfd)
                 free(top);
             }
         }
+    } else if (strcmp(cmd, "gl_save") == 0 || strcmp(cmd, "gl_load") == 0) {
+        char path[1024];
+        json_get_string(req, "path", path, sizeof(path));
+        if (cmd[3] == 's') {
+            process_mailbox(); /* what the unit asked for before it was stopped */
+        } else {
+            g_held = 0;
+        }
+        if ((cmd[3] == 's' ? gl_save(path) : gl_load(path)) == 0) {
+            snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
+        } else {
+            fprintf(stderr, "nbt-sim-gpu: %s %s: %s\n", cmd, path, glsnap_error());
+            snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}\n",
+                     glsnap_error()[0] ? glsnap_error() : "the file cannot be used");
+        }
+    } else if (strcmp(cmd, "gl_hold") == 0 || strcmp(cmd, "gl_release") == 0) {
+        /* The unit's requests wait from before its memory is replaced until gl_load. */
+        g_held = cmd[3] == 'h';
+        snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
     } else if (strcmp(cmd, "events") == 0) {
         size_t pos = (size_t)snprintf(resp, sizeof(resp), "{\"ok\":true,\"events\":[");
         int i = 0;
@@ -1323,6 +1465,9 @@ static int open_ctrl_socket(const char *path)
 
 static void process_mailbox(void)
 {
+    if (g_held) {
+        return;
+    }
     volatile SimGpuMailbox *mb = &g_hdr->mailbox;
     uint32_t req = mb->req_seq;
     uint32_t ack = mb->ack_seq;

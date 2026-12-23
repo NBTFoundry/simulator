@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
 from nbtsim.cli import build_parser  # noqa: E402
-from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon  # noqa: E402
+from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon, gpu_rpc  # noqa: E402
 from nbtsim import multiboot, paths, setup_cmd  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.qemu import build_qemu_cmd  # noqa: E402
@@ -248,9 +248,31 @@ class TestGpuAndCli(unittest.TestCase):
                 self.assertTrue(os.path.exists(png))
                 with open(png, "rb") as f:
                     self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+                gl = os.path.join(td, "snapshot.gl")
+                if gpu_rpc(sock, {"cmd": "gl_save", "path": gl}).get("ok"):  # else no OpenGL ES 3.1 here
+                    self.assertEqual(gpu_rpc(sock, {"cmd": "gl_load", "path": gl}), {"ok": True})
+                    self.assertTrue(daemon.screenshot(png)["ok"])
+                self.assertFalse(gpu_rpc(sock, {"cmd": "gl_load", "path": png})["ok"])  # not such a file
             finally:
                 daemon.stop()
             self.assertFalse(os.path.exists(sock))
+
+    def test_snapshot_of_another_image(self) -> None:
+        from nbtsim.snapshot import Snapshots
+
+        with tempfile.TemporaryDirectory() as cache:
+            folder = os.path.join(cache, "runs", "p")
+            os.makedirs(folder)
+            open(os.path.join(cache, "base.qcow2"), "wb").close()
+            snapshots = Snapshots(os.path.join(folder, "none.sock"), None, folder)
+            with open(os.path.join(folder, "snapshot-a.gl.disks"), "w", encoding="utf-8") as fh:
+                fh.write('{"base.qcow2": 1}')
+            with self.assertRaisesRegex(RuntimeError, "made anew"):
+                snapshots.load("a")
+            with self.assertRaisesRegex(RuntimeError, "letters"):
+                snapshots.load("../a")
+            snapshots.forget()
+            self.assertEqual(os.listdir(folder), [])
 
     def test_gpu_window_events(self) -> None:
         if not os.path.exists(DEFAULT_GPU_BIN):
@@ -513,6 +535,9 @@ class TestEntryNav2(unittest.TestCase):
         self.assertIn("simshm=32M@0xa0000000", " ".join(cmd))  # behind the 1536 MB
         self.assertEqual(cmd[cmd.index("-m") + 1], "1568")
         self.assertLess(cmd.index("virtio-blk-device,drive=data"), cmd.index("virtio-blk-device,drive=system"))
+        self.assertNotIn("wifi", " ".join(cmd))
+        cmd = qemu_cmd(get_target("entrynav2"), "/c", "/r", 2227, "/q", "/s", 8227)
+        self.assertIn("hostfwd=tcp:127.0.0.1:8227-172.16.222.1:8080", " ".join(cmd))
 
 
 class TestKnownProblems(unittest.TestCase):
@@ -548,6 +573,22 @@ class TestKnownProblems(unittest.TestCase):
         from nbtsim import known
 
         self.assertTrue(known.load())
+
+
+class TestReleases(unittest.TestCase):
+    def test_each_unit_has_its_own(self) -> None:
+        from nbtsim import manager
+
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("0.9.0", "0.53.1", "0.53.1-x86", "0.54.0-x86", "0.60.0-entrynav2"):
+                open(os.path.join(folder, f"nbt-manager-{name}.nbtr"), "wb").close()
+            kept, manager.RELEASES = manager.RELEASES, folder
+            try:
+                found = {t: os.path.basename(manager.newest_release(t) or "") for t in ("evo", "nbt", "entrynav2")}
+            finally:
+                manager.RELEASES = kept
+        self.assertEqual(found, {"evo": "nbt-manager-0.53.1.nbtr", "nbt": "nbt-manager-0.54.0-x86.nbtr",
+                                 "entrynav2": "nbt-manager-0.60.0-entrynav2.nbtr"})
 
 
 class TestReleaseCheck(unittest.TestCase):

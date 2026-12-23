@@ -7,7 +7,11 @@ simulator: [README](../README.md).
 ## NBT EVO and NBT
 
 - **Machine**: QEMU with a disk made from your firmware's `/opt`. Each start is a copy-on-write
-  overlay; the image stays as it was made. A snapshot takes under 100 ms (`nbt-sim snapshot`).
+  overlay; the image stays as it was made. A snapshot takes under a second (`nbt-sim snapshot`,
+  `host/nbtsim/snapshot.py`): QEMU's, and beside it what the unit has in the PC's graphics driver
+  (`host/gpu/gl_snapshot.c`: textures, buffers, programs and framebuffers, made again under the
+  names the unit knows; the driver needs OpenGL ES 3.1). `nbt-sim up --snapshot <name>` begins a
+  session with one. It is the profile's: `--fresh` and a new image drop it.
 - **Unmodified**: the QNX kernel, drivers and tools of your toolchain, the unit's servicebroker
   and libraries, NBT Manager and the applications, and on NBT EVO iDrive itself.
 - **Boot** (`guest/common/boot.sh.in`): network, USB disk, the stand-ins below, then SSH as the
@@ -239,5 +243,14 @@ after 3 s, the main menu after about 20. Everything under `guest/entrynav2/`; th
   records its other end and mixes it to stereo for the PC. `/nbt-sim/bin/audio-smoke [name] [ms]`
   plays a tone through one of the unit's names (`entertainment`, `navi`, `tel_out1`...).
 - **iDrive's log**: the unit's own diagnostic log, `dlt-receive -a localhost`.
-- **Not there**: NBT Manager, the phone's Wi-Fi, USB, Bluetooth, navigation, and the online and
-  telephone services (iDrive runs without them).
+- **NBT Manager** is being written for this unit; the simulator is ready for it.
+  `tests/verify_entrynav2_manager.py` installs a release as the installer does (`/` writable
+  meanwhile), and iDrive loads its plugin after a restart: BMW Apps are coded, without which it
+  loads none. `tools/manager_gate.py --target entrynav2` builds one from a manager checkout
+  (`NBT_TOOLCHAIN`: the toolchain with the Linux target); `nbt-sim app --target entrynav2
+  --release <file>`, or a file dropped on the window, shows it. The manager's log is written once
+  `/var/opt/nbt-manager/manager/debug.log` exists.
+- **The phone's Wi-Fi** is `wlan0`, 172.16.222.1, behind the unit's own packet filter; the PC
+  reaches the manager's port 8080 there on SSH's port + 6000 (`nbtsim.phone.SimPhone`).
+- **Not there**: USB, Bluetooth, navigation, and the online and telephone services (iDrive runs
+  without them).

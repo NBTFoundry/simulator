@@ -9,8 +9,9 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
 | iDrive | the unit's own, from your firmware | not there: the manager shows alone | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
-| NBT Manager, applications, phone | yes | yes | not yet: the manager does not run on this unit |
+| NBT Manager, applications, phone | yes | yes | in progress: installed, opened from iDrive, reached by a phone; no window, no applications yet |
 | Ready in | about 2 min with iDrive | seconds | 20 s |
+| From a snapshot | 2 s | 1 s | 1 s |
 
 It holds no BMW or QNX files: it makes its images from your own firmware and toolchain.
 
@@ -70,9 +71,10 @@ in MENU > Media/Radio > App Manager.
 ## Before a manager release
 
 ```sh
-./bin/nbt-sim release-check                    # a build of ../manager's HEAD, both units
+./bin/nbt-sim release-check                    # a build of ../manager's HEAD, NBT EVO and NBT
 ./bin/nbt-sim release-check --version 0.51.1   # a published release
 ./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
+./bin/nbt-sim release-check --targets entrynav2   # its gate alone; needs NBT_TOOLCHAIN
 ```
 
 On both units side by side, about 15 minutes:
@@ -113,6 +115,7 @@ the units run side by side (SSH on 2222, 2223 and 2227).
 ./bin/nbt-sim ssh "sim-most ctl turn 1"  # the controller: turn, push, tilt, key back
 ./bin/nbt-sim screenshot panel.png
 ./bin/nbt-sim snapshot save here         # and: snapshot load here
+./bin/nbt-sim up --snapshot here &       # a later session goes on from it, without booting
 ./bin/nbt-sim down
 ```
 
@@ -129,23 +132,22 @@ How each part works, its controls and its logs: [docs/how-it-works.md](docs/how-
 - iDrive's colours and glows are approximate.
 - My Vehicle has no range, driving information or vehicle status.
 - NBT has no iDrive, and its display follows the firmware's code, not a unit.
-- A snapshot holds the unit, not what it drew on the PC's graphics card: once iDrive has shown
-  other texts, some are garbled after `snapshot load`.
 
 ## Tests
 
 ```sh
 make test                                  # on the host, seconds
 python3 tests/verify_nbt.py                # NBT, 75 s
-python3 tests/verify_entrynav2.py          # EntryNav2, 1 min
+python3 tests/verify_entrynav2.py          # EntryNav2, 80 s
+python3 tests/verify_entrynav2_manager.py  # EntryNav2: a release in iDrive, 80 s
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots
 python3 tests/verify_screen.py             # NBT EVO: the picture, the manager's menu
 python3 tests/verify_idrive.py             # NBT EVO: iDrive and its sound, 5 min
 python3 tests/verify_manager.py            # NBT EVO: a release in iDrive, 2 min
 ```
 
-`NBT_SIM_SAVE_SHOTS=<folder>` keeps the pictures. `NBT_SIM_EVO_RELEASE`, `NBT_SIM_X86_RELEASE` and
-`NBT_SIM_X86_APP` choose the files, else the newest in `~/.cache/nbt-sim`.
+`NBT_SIM_SAVE_SHOTS=<folder>` keeps the pictures. `NBT_SIM_EVO_RELEASE`, `NBT_SIM_X86_RELEASE`,
+`NBT_SIM_ENTRYNAV2_RELEASE` and `NBT_SIM_X86_APP` choose the files, else the newest in `~/.cache/nbt-sim`.
 
 ## The repository
 

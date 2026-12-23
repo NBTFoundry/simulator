@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import struct
 import sys
 import threading
 import time
@@ -36,6 +37,34 @@ def wait_until(probe: Callable[[], bool], timeout: float, step: float = 0.25) ->
             return True
         time.sleep(step)
     return probe()
+
+
+Rows = list[bytes]
+
+
+def read_bmp(path: str) -> tuple[int, int, Rows]:
+    """Width, height and the rows from the top, red, green and blue of each point."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    start, width, height = struct.unpack_from("<I", raw, 10)[0], *struct.unpack_from("<ii", raw, 18)
+    step = struct.unpack_from("<H", raw, 28)[0] // 8
+    line = (width * step + 3) & ~3
+    rows = []
+    for n in range(abs(height)):
+        row, out = raw[start + n * line:start + n * line + width * step], bytearray(width * 3)
+        out[0::3], out[1::3], out[2::3] = row[2::step], row[1::step], row[0::step]
+        rows.append(bytes(out))
+    return width, abs(height), rows if height < 0 else rows[::-1]
+
+
+def changed(a: Rows, b: Rows, top: int = 60) -> int:
+    """Points that differ between two pictures, below the line with the clock."""
+    count = 0
+    for one, other in zip(a[top:], b[top:]):
+        if one != other:
+            count += sum(1 for x in range(0, len(one), 3)
+                         if any(abs(one[x + c] - other[x + c]) > 24 for c in range(3)))
+    return count
 
 
 class Background:

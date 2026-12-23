@@ -32,7 +32,8 @@ PLUGIN = f"{TARGET.hmi_root}/Plugins/NbtManager"
 NO_WINDOW = "no window"
 
 
-def gates(sup: SimSupervisor, screen: Screen, release: str) -> None:
+def gates(sup: SimSupervisor, screen: Screen, release: str) -> str:
+    """What was left out, for the summary."""
     def log() -> str:
         return ssh_rc(sup, f"cat {DEBUG_LOG}")[1]
 
@@ -100,7 +101,9 @@ def gates(sup: SimSupervisor, screen: Screen, release: str) -> None:
     time.sleep(2.0)
     before = screen.rows
     shown = screen.take("manager").rows != before
+    left_out = ""
     if NO_WINDOW in log():
+        left_out = "; not checked: its picture, this manager has no window on the EntryNav2 yet"
         print("NOT CHECKED: its picture; this manager has no window on the EntryNav2 yet", flush=True)
     else:
         check(shown and "window" in log(), "the manager's picture is on the screen")
@@ -137,6 +140,7 @@ def gates(sup: SimSupervisor, screen: Screen, release: str) -> None:
     restart(sup)
     ssh_up(sup)
     check(wait_until(lambda: main_menu(screen), 60.0, 1.0) and said("plugin["), "after a restart iDrive loads it again")
+    return left_out
 
 
 def restart(sup: SimSupervisor) -> None:
@@ -160,7 +164,7 @@ def main() -> int:
         sup = SimSupervisor(TARGET, profile="verify", ssh_port=TARGET.default_ssh_port + 20, fresh_overlay=True)
         begun = time.monotonic()
         try:
-            gates(sup, Screen(sup, folder), release)
+            left_out = gates(sup, Screen(sup, folder), release)
         except (AssertionError, RuntimeError, TimeoutError, OSError) as exc:
             print(exc, flush=True)
             for command in (f"tail -n 40 {DEBUG_LOG}", "iptables -S | grep nbt"):
@@ -171,7 +175,7 @@ def main() -> int:
             return 1
         finally:
             sup.stop()
-    print(f"\nNBT Manager on the EntryNav2 passed in {time.monotonic() - begun:.0f} s", flush=True)
+    print(f"\nNBT Manager on the EntryNav2 passed in {time.monotonic() - begun:.0f} s{left_out}", flush=True)
     return 0
 
 

@@ -15,6 +15,7 @@ from .gpu import gpu_rpc
 from .init_cmd import run_init, target_cache_dir
 from .qemu import SimSupervisor, _run_dir
 from .qmp import QmpClient
+from .snapshot import Snapshots
 from .release_check import add_parser as add_release_check_parser
 from .setup_cmd import add_get_manager_parser, add_parser as add_setup_parser
 from .ssh_util import interactive_ssh, wait_for_ssh
@@ -64,6 +65,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         fresh_overlay=args.fresh,
         enable_gpu=enable_gpu,
         headless_gpu=headless_gpu,
+        snapshot=args.snapshot,
     )
     sup.start()
     os.makedirs(sup.run_dir, exist_ok=True)
@@ -153,23 +155,25 @@ def cmd_ssh(args: argparse.Namespace) -> int:
     )
 
 
+def _snapshots(state: dict) -> Snapshots:
+    return Snapshots(state["qmp_sock"], state.get("gpu_sock") or None, os.path.dirname(state["qmp_sock"]))
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     target = get_target(args.target)
     cache = target_cache_dir(target, args.cache_root)
     st = _load_state(cache, args.profile)
-    with QmpClient(st["qmp_sock"], timeout=30.0) as q:
-        if args.action == "save":
-            ms = q.savevm(args.name)
-            print(f"Saved snapshot '{args.name}' in {ms:.1f} ms")
-        elif args.action == "load":
-            ms = q.loadvm(args.name)
-            print(f"Loaded snapshot '{args.name}' in {ms:.1f} ms")
-        elif args.action == "delete":
-            q.delvm(args.name)
-            print(f"Deleted snapshot '{args.name}'")
-        elif args.action == "list":
-            for nm in q.list_snapshots():
-                print(nm)
+    snapshots = _snapshots(st)
+    if args.action == "save":
+        print(f"Saved snapshot '{args.name}' in {snapshots.save(args.name):.1f} ms")
+    elif args.action == "load":
+        print(f"Loaded snapshot '{args.name}' in {snapshots.load(args.name):.1f} ms")
+    elif args.action == "delete":
+        snapshots.delete(args.name)
+        print(f"Deleted snapshot '{args.name}'")
+    elif args.action == "list":
+        for nm in snapshots.names():
+            print(nm)
     return 0
 
 
@@ -177,13 +181,12 @@ def cmd_reset(args: argparse.Namespace) -> int:
     target = get_target(args.target)
     cache = target_cache_dir(target, args.cache_root)
     st = _load_state(cache, args.profile)
+    if args.snapshot:
+        print(f"Reset to snapshot '{args.snapshot}' in {_snapshots(st).load(args.snapshot):.1f} ms")
+        return 0
     with QmpClient(st["qmp_sock"], timeout=30.0) as q:
-        if args.snapshot:
-            ms = q.loadvm(args.snapshot)
-            print(f"Reset to snapshot '{args.snapshot}' in {ms:.1f} ms")
-        else:
-            q.system_reset()
-            print("Issued QMP system_reset")
+        q.system_reset()
+        print("Issued QMP system_reset")
     return 0
 
 
@@ -237,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("--ssh-port", type=int, default=0)
     pu.add_argument("--no-autostart-ssh", action="store_true")
     pu.add_argument("--fresh", action="store_true", help="Discard previous CoW overlay")
+    pu.add_argument("--snapshot", default="", help="Go on from this snapshot of the profile instead of booting")
     pu.add_argument("--no-gpu", action="store_true", help="Do not launch host nbt-sim-gpu compositor")
     pu.add_argument("--headless", action="store_true", help="Run host GPU compositor offscreen (Mesa surfaceless)")
     pu.set_defaults(func=cmd_up)

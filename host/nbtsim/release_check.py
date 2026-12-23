@@ -136,7 +136,7 @@ def run(args: argparse.Namespace) -> int:
                      f"(`{found[target]}`)")
     lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
     for name, passed, minutes, log in results:
-        summary = last_line(log, "summary: ").removeprefix("summary: ") or last_line(log, "ALL ", "self test:", "FAIL", "Error", "SystemExit")
+        summary = last_line(log, "summary: ").removeprefix("summary: ") or last_line(log, "ALL ", " passed in ", "self test:", "FAIL", "Error", "SystemExit")
         lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
     ok = all(passed for _, passed, _, _ in results)
     lines += ["", "PASSED" if ok else "FAILED", ""]

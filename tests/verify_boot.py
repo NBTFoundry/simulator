@@ -148,12 +148,10 @@ def test_main_flow(target_id: str, cache_root: str) -> None:
               f"Host read back guest magic={gmagic:#x} reply={greply:#x}")
 
         print("\n=== Gate 4: QMP Snapshots (savevm / loadvm) ===", flush=True)
-        with sup.qmp() as q:
-            save_ms = q.savevm("clean-boot")
+        save_ms = sup.snapshots().save("clean-boot")
         print(f"  savevm clean-boot: {save_ms:.1f} ms", flush=True)
         ssh_ok(sup, "echo marker > /var/opt/nbt_sim_marker && test -f /var/opt/nbt_sim_marker && echo MARKED")
-        with sup.qmp() as q:
-            load_ms = q.loadvm("clean-boot")
+        load_ms = sup.snapshots().load("clean-boot")
         print(f"  loadvm clean-boot: {load_ms:.1f} ms", flush=True)
         check(wait_for_ssh(target.default_ssh_host, 2222, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
               "SSH live after loadvm")
@@ -243,8 +241,7 @@ def test_main_flow(target_id: str, cache_root: str) -> None:
         ssh_ok(sup, "mount -ur /net/hu-omap/fs/sda0 && echo OK")
 
         print("\n=== Gate 9: Snapshot Reset Back to Stock ===", flush=True)
-        with sup.qmp() as q:
-            reset_ms = q.loadvm("clean-boot")
+        reset_ms = sup.snapshots().load("clean-boot")
         check(wait_for_ssh(target.default_ssh_host, 2222, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
               f"SSH live after snapshot reset ({reset_ms:.1f} ms)")
         rc_gone, _, _ = ssh_rc(sup, "test ! -e /var/opt/nbt-manager")

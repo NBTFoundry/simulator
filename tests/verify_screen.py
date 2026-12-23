@@ -383,11 +383,9 @@ def main() -> int:
                   f"nbt-runner loaded libscreen/libEGL/libGLESv2 cleanly with zero missing libs/symbols (rc={rc_run})")
 
             print("\n=== Gate 5: QMP Snapshot Round-Trip With GPU Daemon Live ===", flush=True)
-            with sup.qmp() as q:
-                save_ms = q.savevm("screen-clean")
+            save_ms = sup.snapshots().save("screen-clean")
             print(f"  savevm screen-clean: {save_ms:.1f} ms", flush=True)
-            with sup.qmp() as q:
-                load_ms = q.loadvm("screen-clean")
+            load_ms = sup.snapshots().load("screen-clean")
             print(f"  loadvm screen-clean: {load_ms:.1f} ms", flush=True)
             check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
                   "SSH live after loadvm")

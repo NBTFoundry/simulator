@@ -109,7 +109,7 @@ class QmpClient:
             if not in_table or not s or s.startswith("There is no"):
                 continue
             parts = s.split()
-            if len(parts) >= 2 and parts[0].isdigit():
+            if len(parts) >= 2 and (parts[0].isdigit() or parts[0] == "--"):
                 names.append(parts[1])
         return names
 

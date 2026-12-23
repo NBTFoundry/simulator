@@ -10,13 +10,12 @@ NBT_SIM_SAVE_SHOTS=<folder> keeps the pictures.
 from __future__ import annotations
 
 import os
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from simtest import check, ssh_ok, ssh_rc, wait_until
+from simtest import changed, check, read_bmp, ssh_ok, ssh_rc, wait_until
 
 from nbtsim.qemu import SimSupervisor
 from nbtsim.ssh_util import wait_for_ssh
@@ -26,21 +25,6 @@ TARGET = get_target("entrynav2")
 Box = tuple[int, int, int, int]
 CLOCK, LIST = (1180, 10, 1275, 45), (160, 60, 780, 470)
 TILES = (90, 55, 435, 120), (470, 55, 810, 120), (850, 55, 1190, 120)  # the main menu's three names
-
-
-def read_bmp(path: str) -> tuple[int, int, list[bytes]]:
-    """Width, height and the rows from the top, red, green and blue of each point."""
-    with open(path, "rb") as fh:
-        raw = fh.read()
-    start, width, height = struct.unpack_from("<I", raw, 10)[0], *struct.unpack_from("<ii", raw, 18)
-    step = struct.unpack_from("<H", raw, 28)[0] // 8
-    line = (width * step + 3) & ~3
-    rows = []
-    for n in range(abs(height)):
-        row, out = raw[start + n * line:start + n * line + width * step], bytearray(width * 3)
-        out[0::3], out[1::3], out[2::3] = row[2::step], row[1::step], row[0::step]
-        rows.append(bytes(out))
-    return width, abs(height), rows if height < 0 else rows[::-1]
 
 
 class Screen:
@@ -135,12 +119,37 @@ def gates(sup: SimSupervisor, screen: Screen) -> None:
         check(40000 < loud < 50000, f"{out}, {loud} of them heard on the PC")
 
     print("\n=== Gate 5: a snapshot ===", flush=True)
-    with sup.qmp() as q:
-        q.savevm("gate")
-        ssh_ok(sup, "touch /tmp/after")
-        ms = q.loadvm("gate")
+    time.sleep(2.0)
+    menu = screen.take("before").rows
+
+    def vehicle(name: str) -> list[bytes]:
+        """My Vehicle, two rows down: texts iDrive has not drawn on the main menu."""
+        ctl(sup, "turn 2", "push")
+        time.sleep(3.0)
+        ctl(sup, "turn 2")
+        time.sleep(1.5)
+        return screen.take(name).rows
+
+    ms = sup.snapshots().save("gate")
+    ssh_ok(sup, "touch /tmp/after")
+    first = vehicle("snapshot_1")
+    check(changed(menu, first) > 10000, f"saved in {ms:.0f} ms, iDrive goes on")
+    ms = sup.snapshots().load("gate")
+    time.sleep(1.0)
     check(ssh_rc(sup, "test -e /tmp/after")[0] != 0 and ssh_ok(sup, "pidof HmiMain3D").strip() == pid,
           f"loaded in {ms:.0f} ms, the unit is as it was; iDrive never ended")
+    points = changed(menu, screen.take("loaded").rows), changed(first, vehicle("snapshot_2"))
+    check(points == (0, 0), f"its picture is the same, and a list opened from it: {points} points differ")
+    sup.stop()
+    sup.fresh_overlay, sup.snapshot = False, "gate"
+    begun = time.monotonic()
+    sup.start()
+    ssh_up(sup)
+    took = time.monotonic() - begun
+    points = changed(menu, screen.take("session").rows), changed(first, vehicle("snapshot_3"))
+    check(points == (0, 0), f"a new session goes on from it in {took:.1f} s, with the same pictures: {points} points differ")
+    ctl(sup, "key menu")
+    time.sleep(2.0)
 
     print("\n=== Gate 6: a restart ===", flush=True)
     boots = sup.boot_count()

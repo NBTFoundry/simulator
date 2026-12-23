@@ -16,6 +16,7 @@ from .gpu import GpuDaemon
 from .init_cmd import REPO_ROOT, target_cache_dir
 from .qcow2 import boot_args, create_cow_overlay, machine_args
 from .qmp import QmpClient, QmpError
+from .snapshot import Snapshots
 from .targets.base import TargetSpec
 
 APPRESET_SENTINEL = b"@@NBT-SIM-APPRESET@@"
@@ -125,8 +126,10 @@ class SimSupervisor:
         enable_gpu: bool = True,
         headless_gpu: bool = True,
         window_title: str = "",
+        snapshot: str = "",
     ) -> None:
         self.target = target
+        self.snapshot = snapshot  # start() goes on from it, instead of booting the unit
         self.profile = profile
         self.cache_dir = target_cache_dir(target, cache_root or paths.image_root(target.id))
         self.run_dir = _run_dir(self.cache_dir, profile)
@@ -171,6 +174,8 @@ class SimSupervisor:
                 raise FileNotFoundError(f"Missing {base}; run `nbt-sim init --target {self.target.id}` first")
             if fresh:
                 create_cow_overlay(base, overlay)
+        if fresh:
+            self.snapshots().forget()
 
         # Ensure ivshmem backing file exists before starting GPU daemon and QEMU.
         min_shm = self.target.ivshmem_size_mb * 1024 * 1024
@@ -211,6 +216,8 @@ class SimSupervisor:
             audiodev=qemu_audiodev(self.run_dir, self.headless_gpu or not self.enable_gpu),
             phone_port=self.phone_port,
         )
+        if self.snapshot:
+            cmd.append("-S")  # stopped until the snapshot is in its memory
         self._stop_evt.clear()
         self._boot_evt.clear()
         self._log_fp = open(self.serial_log_path, "wb")
@@ -225,6 +232,12 @@ class SimSupervisor:
             self._reader = threading.Thread(target=self._serial_loop, daemon=True)
             self._reader.start()
             self._wait_qmp(timeout=15.0)
+            if self.snapshot:
+                self.snapshots().load(self.snapshot)
+                with self.qmp() as q:
+                    q.execute("cont")
+                with self._lock:
+                    self._boot_count += 1
         except Exception:
             self.stop()
             raise
@@ -316,6 +329,9 @@ class SimSupervisor:
             return ""
         with open(self.serial_log_path, "rb") as f:
             return f.read().decode("utf-8", errors="replace")
+
+    def snapshots(self) -> Snapshots:
+        return Snapshots(self.qmp_sock, self.gpu_sock if self.enable_gpu else None, self.run_dir)
 
     def qmp(self, timeout: float = 30.0) -> QmpClient:
         return QmpClient(self.qmp_sock, timeout=timeout)
