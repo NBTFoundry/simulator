@@ -69,6 +69,8 @@ def main() -> int:
                         words += ["--ssh-port", str(get_target(unit).default_ssh_port + PORT)] + (["--release", manager] if manager else [])
                     elif unit == "entrynav2" and not manager and words[1] in ("open", "install", "log", "leave"):
                         continue  # nothing is published for it yet
+                    elif unit == "entrynav2" and "doom" in words[2:]:
+                        continue  # nor an application: the published ones refuse this unit
                     said = run(name + command, words, 300.0, NBT_SIM_TARGET=unit)
                     if words[1] == "up":
                         check("ready" in said and ("NBT Manager not" not in said or unit == "entrynav2"), name + said.strip().splitlines()[-1])
