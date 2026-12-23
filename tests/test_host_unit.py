@@ -877,6 +877,33 @@ class TestKnownProblems(unittest.TestCase):
         self.assertFalse(known.of_manager(known.FOCUS, "0.53.2", "evo") or known.of_manager(known.FOCUS, "0.53.3", "nbt"))
 
 
+class TestInit(unittest.TestCase):
+    def test_not_under_a_running_unit(self) -> None:
+        import fcntl
+
+        from nbtsim.init_cmd import run_init
+        from nbtsim.targets import get_target
+
+        with tempfile.TemporaryDirectory() as root:
+            run = os.path.join(root, "evo", "runs", "sweep")
+            os.makedirs(run)
+            with open(os.path.join(run, "lock"), "w", encoding="utf-8") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(RuntimeError, "profile sweep"):
+                    run_init(get_target("evo"), cache_root=root)
+            self.assertEqual(os.listdir(os.path.join(root, "evo")), ["runs"])
+
+    def test_the_folder_asked_for(self) -> None:
+        from unittest import mock
+
+        from nbtsim import cli
+
+        for env, root in (({"NBT_SIM_CACHE": "/elsewhere"}, "/elsewhere"), ({"NBT_SIM_CACHE": ""}, cli.paths.FULL_CACHE_ROOT)):
+            with mock.patch.dict(os.environ, env), mock.patch.object(cli, "run_init", return_value=root) as init:
+                cli.main(["--target", "evo", "init", "--skip-qcow2"])
+                self.assertEqual(init.call_args.kwargs["cache_root"], root)
+
+
 class TestReleases(unittest.TestCase):
     def test_each_unit_has_its_own(self) -> None:
         from nbtsim import manager

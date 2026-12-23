@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import glob
 import os
 import shutil
 import subprocess
@@ -186,6 +187,17 @@ def build_ifs(
             multiboot.wrap_file(out_ifs)
 
 
+def refuse_in_use(cache: str) -> None:
+    """An image is not replaced under a unit that runs from it, somebody's test perhaps."""
+    from .qemu import locked  # it imports this module
+
+    busy = [os.path.basename(os.path.dirname(lock)) for lock in sorted(glob.glob(os.path.join(cache, "runs", "*", "lock")))
+            if locked(lock)]
+    if busy:
+        raise RuntimeError(f"a unit runs from {cache} (profile {', '.join(busy)}): stop it first, or make the image "
+                           "elsewhere (--cache-root)")
+
+
 def run_init(
     target: TargetSpec,
     opt_dir: Optional[str] = None,
@@ -201,6 +213,7 @@ def run_init(
 ) -> str:
     """What is not given comes from `nbt-sim setup`'s folders (paths.py)."""
     cache = target_cache_dir(target, cache_root)
+    refuse_in_use(cache)
     if target.os == "linux":
         data = psdzdata or paths.setting("psdzdata")
         swe = os.path.join(data, "swe") if data and os.path.isdir(os.path.join(data, "swe")) else data

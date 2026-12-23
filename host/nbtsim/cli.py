@@ -164,9 +164,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if not hasattr(args, "cache_root"):
         # NBT EVO with iDrive has a folder of its own, taken when it is there.
-        full = args.subcmd == "init" and args.target == "evo" and not args.minimal_opt
-        args.cache_root = paths.FULL_CACHE_ROOT if full else (
-            paths.CACHE_ROOT if args.subcmd == "init" else paths.image_root(args.target))
+        if args.subcmd != "init" or os.environ.get("NBT_SIM_CACHE"):
+            args.cache_root = paths.image_root(args.target)
+        else:
+            args.cache_root = paths.FULL_CACHE_ROOT if args.target == "evo" and not args.minimal_opt else paths.CACHE_ROOT
     try:
         return args.func(args)
     except (RuntimeError, OSError) as exc:
