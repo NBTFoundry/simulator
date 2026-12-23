@@ -48,7 +48,8 @@ ifeq ($(TARGET),entrynav2)
   COMMON_BINS :=
   ROOT        := $(BUILD_DIR)/root
   TARGET_BINS := $(BUILD_DIR)/zImage $(ROOT)/bin/sim-screen $(ROOT)/lib/libEGL.so.1 $(ROOT)/lib/libGLESv2.so.2 \
-                 $(ROOT)/lib/libpvr_wlegl.so $(ROOT)/lib/libwlxs-sim-output.so $(ROOT)/bin/gl-smoke
+                 $(ROOT)/lib/libpvr_wlegl.so $(ROOT)/lib/libwlxs-sim-output.so $(ROOT)/bin/gl-smoke \
+                 $(ROOT)/lib/vmost/libsimcar.so $(ROOT)/bin/sim-most
 else ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
@@ -108,7 +109,7 @@ $(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DI
 $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
-$(BUILD_DIR)/sim-most: guest/common/sim_most.c common/sim_conn_proto.h | $(BUILD_DIR)
+$(BUILD_DIR)/sim-most: guest/common/sim_most.c guest/common/car_model.h common/sim_conn_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
 $(BUILD_DIR)/sim-coding: guest/evo/sim_coding.c | $(BUILD_DIR)
@@ -202,7 +203,7 @@ $(SYSROOT)/.stamp: guest/entrynav2/sysroot.sh
 	guest/entrynav2/sysroot.sh "$(abspath $(DOWNLOADS))" "$(abspath $(SYSROOT))"
 	touch $@
 
-$(ROOT)/bin $(ROOT)/lib:
+$(ROOT)/bin $(ROOT)/lib $(ROOT)/lib/vmost:
 	mkdir -p $@
 
 $(ROOT)/bin/sim-screen: guest/entrynav2/sim_screen.c guest/common/sim_screen_core.c $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/bin
@@ -228,6 +229,13 @@ $(ROOT)/bin/gl-smoke: guest/entrynav2/gl_smoke.c $(ROOT)/lib/libEGL.so.1 $(ROOT)
 
 $(ROOT)/lib/libwlxs-sim-output.so: guest/entrynav2/winston_output.c guest/entrynav2/winston.h $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/lib
 	$(GUEST_LIB) -fvisibility=hidden -o $@ $< -lrt
+
+# vmostd has GLib loaded: its names stay open here.
+$(ROOT)/lib/vmost/libsimcar.so: guest/entrynav2/sim_car.c guest/common/car_model.h $(SYSROOT)/.stamp | $(ROOT)/lib/vmost
+	$(GUEST_LIB) -fvisibility=hidden -Iguest/common -o $@ $< -lrt
+
+$(ROOT)/bin/sim-most: guest/entrynav2/sim_most_ctl.c $(SYSROOT)/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -o $@ $<
 endif
 
 ifeq ($(TARGET),evo)

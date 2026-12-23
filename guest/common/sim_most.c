@@ -79,6 +79,10 @@
 #include <sys/pathmgr.h>
 
 #include "sim_conn_proto.h"
+#ifdef __X86__
+#define CAR_CCS
+#endif
+#include "car_model.h"
 
 /* ---- the DSI library's C interface, as the unit's programs use it ---- */
 
@@ -200,7 +204,6 @@ static const char *const kReqNames[] = {
 #define MAX_KEYS    256
 #define MAX_NODES   256
 #define MAX_DATA    65535
-#define MAX_VALUES  64
 #define CAR_NODE    0x0101
 
 struct keyset { int n; uint16_t k[MAX_KEYS]; };
@@ -215,21 +218,7 @@ struct client {
     unsigned sent, received;
 };
 
-struct most_msg {
-    uint32_t type;
-    int32_t  vtag;
-    uint32_t vval;
-    uint16_t dst, src;
-    uint8_t  fblock, inst;
-    uint16_t fn;
-    uint8_t  op;
-    uint32_t tag;
-    int32_t  len;
-    uint8_t *data;
-};
-
 struct node { uint16_t address, key; };
-struct car_value { uint8_t fblock, inst; uint16_t fn; int len; uint8_t data[32]; };
 
 static struct {
     dsi_server dsi;                    /* first: the library's part */
@@ -237,8 +226,6 @@ static struct {
     uint32_t next_client;
     struct node nodes[MAX_NODES];      /* ring nodes named by hand */
     int      nnodes;
-    struct car_value values[MAX_VALUES];   /* what the car's node answers with */
-    int      nvalues;
     uint32_t comm_state, comm_ctrl;
     uint16_t device_id;
     int      quiet;
@@ -492,14 +479,6 @@ static void write_message(dsi_stream *out, const struct most_msg *m) {
     if (m->len) wr(out, m->data, (unsigned)m->len, 1);
 }
 
-static void describe(char *buf, size_t size, const struct most_msg *m) {
-    int i, n = snprintf(buf, size, "%04X>%04X %02X.%02X fn %03X op %X len %d", m->src, m->dst,
-                        m->fblock, m->inst, m->fn, m->op, (int)m->len);
-    for (i = 0; i < m->len && i < 24 && n > 0 && (size_t)n + 4 < size; i++)
-        n += snprintf(buf + n, size - (size_t)n, "%s%02X", i ? " " : ": ", m->data[i]);
-    if (i < m->len && n > 0 && (size_t)n + 4 < size) snprintf(buf + n, size - (size_t)n, " ..");
-}
-
 /*
  * One message to the clients registered for its FBlock: a command (op 0..8) to those
  * that hold the FBlock, a report (op 9..F) to those that control it. A client that
@@ -545,36 +524,24 @@ static int route(dsi_server *s, struct client *from, const struct most_msg *in) 
 
 /* ---- the car's values ---- */
 
-static void car_report(dsi_server *s, const struct car_value *v) {
+static void car_report(void *to, const struct car_value *v) {
     struct most_msg m;
     memset(&m, 0, sizeof m);
     m.src = CAR_NODE; m.dst = S.device_id; m.fblock = v->fblock; m.inst = v->inst; m.fn = v->fn; m.op = 0xc;
     m.len = v->len; m.data = (uint8_t *)v->data;
-    route(s, NULL, &m);
+    route(to, NULL, &m);
 }
 
-/* Stores a value; 1 when its FBlock is new in the registry. */
+/* Stores a value; 1 when its FBlock is new in the registry, -1 when there is no room. */
 static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *data, int len, struct car_value **out) {
     uint16_t key = (uint16_t)(fblock << 8 | inst);
-    struct car_value *v = NULL;
-    int i, added = 0;
-    for (i = 0; i < S.nvalues && !v; i++)
-        if (S.values[i].fblock == fblock && S.values[i].inst == inst && S.values[i].fn == fn) v = &S.values[i];
-    if (!v) {
-        if (S.nvalues == MAX_VALUES) return -1;
-        v = &S.values[S.nvalues++];
-        v->fblock = fblock; v->inst = inst; v->fn = fn;
-    }
-    v->len = len > (int)sizeof v->data ? (int)sizeof v->data : len;
-    memcpy(v->data, data, (size_t)v->len);
+    int i;
+    if (car_put(fblock, inst, fn, data, len, out) < 0) return -1;
     for (i = 0; i < S.nnodes && S.nodes[i].key != key; i++) {}
-    if (i == S.nnodes && S.nnodes < MAX_NODES) {
-        S.nodes[S.nnodes].address = CAR_NODE;
-        S.nodes[S.nnodes++].key = key;
-        added = 1;
-    }
-    if (out) *out = v;
-    return added;
+    if (i < S.nnodes || S.nnodes == MAX_NODES) return 0;
+    S.nodes[S.nnodes].address = CAR_NODE;
+    S.nodes[S.nnodes++].key = key;
+    return 1;
 }
 
 /*
@@ -604,8 +571,7 @@ static void conn_publish(dsi_server *s) {
         __sync_synchronize();
         S.shared->seq++;
     }
-    for (i = 0; i < S.nvalues && !v; i++)
-        if (S.values[i].fblock == 0x03 && S.values[i].inst == 0x00 && S.values[i].fn == 0xc03) v = &S.values[i];
+    v = car_value(0x03, 0x00, 0xc03);
     if (v && v->len == n && !memcmp(v->data, row, (size_t)n)) return;
     if (car_store(0x03, 0x00, 0xc03, row, n, &v) >= 0 && s) car_report(s, v);
 }
@@ -662,39 +628,15 @@ static void conn_init(void) {
 }
 #endif
 
-/* Whether a command asks for this value. */
-static int car_wanted(const struct car_value *v, const struct most_msg *m) {
-    int j;
-    if (v->fblock != m->fblock || v->inst != m->inst) return 0;
-    if (m->fn == v->fn && m->op == 1) return 1;
-    if (m->fn != 0x001 || (m->op != 0 && m->op != 2) || m->len < 3) return 0;
-    if (m->data[0] == 0) return 1;
-    for (j = 3; m->data[0] == 1 && j + 1 < m->len; j += 2)
-        if (((m->data[j] << 8 | m->data[j + 1]) & 0xfff) == v->fn) return 1;
-    return 0;
-}
-
-/*
- * A command to an FBlock the car holds values of: a Get gives the value, a notification
- * request (function 001, Set: what to do, the device, the functions; 0 = all of them,
- * 1 = these) gives each one asked for, as the FBlock would. A Set of another function
- * is kept as its value, and reported when the car had it or it is a SetGet. Anything else the node takes and leaves unanswered.
- */
+/* A command to an FBlock the car holds values of (car_answer), and the audio connections. */
 static int car_command(dsi_server *s, const struct client *from, const struct most_msg *m) {
     char text[160];
-    int i, mine = 0, sent = 0, set;
-    if (m->op >= 9) return 0;
-    for (i = 0; i < S.nvalues; i++) {
-        if (S.values[i].fblock == m->fblock && S.values[i].inst == m->inst) mine = 1;
-        sent += car_wanted(&S.values[i], m);
-    }
-    if (!mine) return 0;
-    /* A property set (not the notification matrix, not the function list): kept. */
-    set = (m->op == 0 || m->op == 2) && m->fn > 0x001 && m->len > 0;
+    int what = car_understands(m);
+    if (!what) return 0;
     if (!S.quiet) {
         describe(text, sizeof text, m);
         logf_("msg %s from %s -> the car%s", text, from ? from->name : "ring",
-              set ? " (kept)" : sent ? "" : " (no value to give)");
+              what == CAR_SET ? " (kept)" : what == CAR_ASKED ? "" : " (no value to give)");
     }
     S.routed++;
 #ifndef __X86__
@@ -702,6 +644,7 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
     if (m->fblock == 0x03 && (m->fn == 0x053 || m->fn == 0x054)) {
         int at = m->op == 6 ? 2 : 0;       /* StartResultAck: the sender's handle first */
         struct most_msg a;
+        int i;
         if (m->len < at + 2) return 1;
         i = conn_change(s, (uint16_t)(m->data[at] << 8 | m->data[at + 1]), m->fn == 0x053, from ? from->name : "ring");
         if (m->op != 2 && m->op != 6) return 1;
@@ -715,36 +658,8 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
         return 1;
     }
 #endif
-    if (set) {
-        struct car_value *v = NULL;
-        int known = 0;
-        for (i = 0; i < S.nvalues; i++)
-            if (S.values[i].fblock == m->fblock && S.values[i].inst == m->inst && S.values[i].fn == m->fn) known = 1;
-        /* A value the car has reports its change; one a client alone names is only kept. */
-        if (car_store(m->fblock, m->inst, m->fn, m->data, m->len, &v) >= 0 && (known || m->op == 2)) car_report(s, v);
-        return 1;
-    }
-    for (i = 0; i < S.nvalues; i++)
-        if (car_wanted(&S.values[i], m)) car_report(s, &S.values[i]);
+    car_answer(s, m);
     return 1;
-}
-
-/*
- * The cluster's time of day, KombiInterface (E0.00) ShowTimeDate (515), as iDrive reads
- * it: a word it does not use, flags (bit 0: valid), hour, minute, second, day, weekday
- * (1-7, Monday first), month, year (2 bytes). The guest's clock holds the host's local
- * time (sim-rtc), so its UTC fields are the host's.
- */
-static int car_time(uint8_t data[11]) {
-    time_t now = time(NULL);
-    struct tm tm;
-    gmtime_r(&now, &tm);
-    data[0] = 0; data[1] = 0; data[2] = 0x01;
-    data[3] = (uint8_t)tm.tm_hour; data[4] = (uint8_t)tm.tm_min; data[5] = (uint8_t)tm.tm_sec;
-    data[6] = (uint8_t)tm.tm_mday; data[7] = (uint8_t)(tm.tm_wday ? tm.tm_wday : 7);
-    data[8] = (uint8_t)(tm.tm_mon + 1);
-    data[9] = (uint8_t)((tm.tm_year + 1900) >> 8); data[10] = (uint8_t)(tm.tm_year + 1900);
-    return 11;
 }
 
 /* A new minute: the time again, to the clients that control the cluster. */
@@ -882,12 +797,10 @@ static void keys_request(dsi_server *s, dsi_stream *in, unsigned id) {
      * hidden)"), where here it starts with the manager shown. */
 #ifdef __X86__
     if (c && id == REQ_REGISTER_DEVCTRLS && strstr(text, " E501"))
-        for (i = 0; i < S.nvalues; i++)
-            if (S.values[i].fblock == 0xe5 && S.values[i].inst == 0x01 && S.values[i].fn == 0xc10) car_report(s, &S.values[i]);
+        car_report(s, car_value(0xe5, 0x01, 0xc10));
 #else
     if (c && id == REQ_REGISTER_DEVCTRLS && strstr(text, " E503"))
-        for (i = 0; i < S.nvalues; i++)
-            if (S.values[i].fblock == 0xe5 && S.values[i].inst == 0x03 && S.values[i].fn == 0xc46) car_report(s, &S.values[i]);
+        car_report(s, car_value(0xe5, 0x03, 0xc46));
 #endif
 }
 
@@ -998,124 +911,13 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
         out_add(r, "\n");
     }
     for (i = 0; i < S.nnodes; i++) out_add(r, "node %04X holds %04X\n", S.nodes[i].address, S.nodes[i].key);
-    for (i = 0; i < S.nvalues; i++) {
-        const struct car_value *v = &S.values[i];
+    for (i = 0; i < Car.nvalues; i++) {
+        const struct car_value *v = &Car.values[i];
         out_add(r, "value %02X.%02X fn %03X:", v->fblock, v->inst, v->fn);
         for (j = 0; j < v->len; j++) out_add(r, " %02X", v->data[j]);
         out_add(r, "\n");
     }
 }
-
-/*
- * The controller as NBT EVO's iDrive and NBT Manager read it: CentralControlSystem35up,
- * FBlock E5 instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,
- * position (2, absolute), press, tilt (0 centred, 1 up, 4 right, 7 down, 10 left), 3 unused;
- * iDrive drops a shorter one and keeps asking) and PushButtonsState (C47: one byte a key,
- * MENU, BACK, OPTION first). Both are values of the car, so a notification request gets
- * the state.
- */
-static void controller_report(dsi_server *s, uint8_t inst, uint16_t fn, const uint8_t *data, int len) {
-    struct car_value *v = NULL;
-    if (car_store(0xe5, inst, fn, data, len, &v) >= 0) car_report(s, v);
-}
-
-/* `key <name> [down|up]`: the key's index in kKeys, and whether it is pressed (1),
- * released (0) or both, a press then a release (-1); -1 for no such key. */
-static int key_arg(const char *arg, int *state) {
-    static const char *const kKeys[] = { "menu", "back", "option" };
-    size_t n = strcspn(arg, " \t");
-    const char *rest = arg + n + strspn(arg + n, " \t");
-    int i;
-    *state = !*rest ? -1 : !strcmp(rest, "down") ? 1 : !strcmp(rest, "up") ? 0 : -2;
-    if (*state == -2) return -1;
-    for (i = 0; i < 3; i++)
-        if (strlen(kKeys[i]) == n && !strncmp(arg, kKeys[i], n)) return i;
-    return -1;
-}
-
-#ifdef __X86__
-/*
- * NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
- * the knob's position in ccsRotaryEncoder (C10, 7 bytes: counter, 0, 0 (FF: no value),
- * position (2), 1E, 0 (else a new base)) and each key in ccsPushButton (C20, 7 bytes:
- * counter, 0, 0, state (1 pressed, 0 released), direction (tilt: 1 up, 2 right, 4 down,
- * 8 left), cluster (1E the press, sensor 1; 1D the tilt; 00 the hard keys, sensor bit
- * 1 MENU, 2 BACK, 4 OPTION), sensor).
- */
-static void ccs_button(dsi_server *s, uint8_t *counter, uint8_t direction, uint8_t cluster, uint8_t sensor) {
-    uint8_t b[7] = { 0, 0, 0, 1, 0, 0, 0 };
-    b[0] = (*counter)++; b[4] = direction; b[5] = cluster; b[6] = sensor;
-    controller_report(s, 0x01, 0xc20, b, sizeof b);
-    b[0] = (*counter)++; b[3] = 0; b[4] = 0;
-    controller_report(s, 0x01, 0xc20, b, sizeof b);
-}
-
-static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
-    static uint16_t position = 100;
-    static uint8_t counter;
-    uint8_t knob[7] = { 0, 0, 0, 0, 0, 0x1e, 0 };
-
-    if (!strcmp(cmd, "turn")) {
-        position = (uint16_t)(position + atoi(arg));
-        knob[0] = counter++; knob[3] = (uint8_t)(position >> 8); knob[4] = (uint8_t)position;
-        controller_report(s, 0x01, 0xc10, knob, sizeof knob);
-    } else if (!strcmp(cmd, "push")) {
-        ccs_button(s, &counter, 0, 0x1e, 0x01);
-    } else if (!strcmp(cmd, "tilt")) {
-        uint8_t d = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 2 : !strcmp(arg, "down") ? 4 : !strcmp(arg, "left") ? 8 : 0;
-        if (!d) return -1;
-        ccs_button(s, &counter, d, 0x1d, 0);
-    } else if (!strcmp(cmd, "key")) {
-        int state, k = key_arg(arg, &state);
-        uint8_t b[7] = { 0, 0, 0, 0, 0, 0, 0 };
-        if (k < 0) return -1;
-        if (state < 0) {
-            ccs_button(s, &counter, 0, 0, (uint8_t)(1u << k));
-        } else {  /* held: down now, up by a later command */
-            b[0] = counter++; b[3] = (uint8_t)state; b[6] = (uint8_t)(1u << k);
-            controller_report(s, 0x01, 0xc20, b, sizeof b);
-        }
-    } else return 0;
-    return 1;
-}
-#else
-static int controller_command(dsi_server *s, const char *cmd, const char *arg) {
-    static uint16_t position = 100;
-    static uint8_t counter;
-    uint8_t knob[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
-    int press = 0, tilt = 0, key = -1, state = -1;
-
-    if (!strcmp(cmd, "turn")) position = (uint16_t)(position + atoi(arg));
-    else if (!strcmp(cmd, "push")) press = 1;
-    else if (!strcmp(cmd, "tilt")) {
-        tilt = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 4 : !strcmp(arg, "down") ? 7 : !strcmp(arg, "left") ? 10 : 0;
-        if (!tilt) return -1;
-    } else if (!strcmp(cmd, "key")) {
-        key = key_arg(arg, &state);
-        if (key < 0) return -1;
-    } else return 0;
-
-    if (key >= 0) {
-        if (state != 0) {
-            keys[key] = 1;
-            controller_report(s, 0x03, 0xc47, keys, sizeof keys);
-        }
-        if (state != 1) {  /* held: up by a later command */
-            keys[key] = 0;
-            controller_report(s, 0x03, 0xc47, keys, sizeof keys);
-        }
-        return 1;
-    }
-    knob[0] = counter++; knob[1] = (uint8_t)(position >> 8); knob[2] = (uint8_t)position;
-    knob[3] = (uint8_t)press; knob[4] = (uint8_t)tilt;
-    controller_report(s, 0x03, 0xc46, knob, sizeof knob);
-    if (press || tilt) {
-        knob[0] = counter++; knob[3] = knob[4] = 0;
-        controller_report(s, 0x03, 0xc46, knob, sizeof knob);
-    }
-    return 1;
-}
-#endif
 
 /* `conn ...`, and `audioconn` through it; the answers are that tool's words (car logs). */
 static void conn_command(dsi_server *s, struct ctl_req *r, char *arg) {
@@ -1363,54 +1165,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: sim-most [-d <device id>] [-q] | sim-most ctl <command>\n"); return 2; }
     }
     if (!load_dsi()) return 1;
-    {
-        /* SystemFunctions (D1.02) PowerStateDetailed: full on, the driver in the car. */
-        static const uint8_t kFullOn[] = { 0x63 };
-        static const uint8_t kRest[7] = { 0, 0, 0, 0, 0, 0, 0 };
-        static const uint8_t kKnob[8] = { 0, 0, 100, 0, 0, 0, 0, 0 };
-        static const uint8_t kMonitorOn[] = { 0x01 };
-        /* PowerState (430): full on, the user in the car, as 434 says; iDrive asks every 16 s. */
-        static const uint8_t kPowerOn[] = { 0x03 };
-        /* Vehicle (05.00) TerminalStatus (21F): ignition on (terminal 15). The first byte is
-         * the terminal (6, 7 off; 8, 9 R; 10, 12 15; 13 50). Without it iDrive keeps the
-         * terminal off and My Vehicle's rows say "Function currently not available". */
-        static const uint8_t kTerminal15[] = { 0x0a, 0x00, 0x00 };
-        car_store(0xd1, 0x02, 0x434, kFullOn, sizeof kFullOn, NULL);
-        car_store(0xd1, 0x02, 0x430, kPowerOn, sizeof kPowerOn, NULL);
-        car_store(0x05, 0x00, 0x21f, kTerminal15, sizeof kTerminal15, NULL);
-        /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
-         * is and a key only asks for the display. */
-        car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
-        /* Vehicle (05.00) CarSpeed (221): u16, 1/64 km/h (car data driving.speedActual):
-         * standing still. Climate (71.00) TemperatureExterior (256): u8, half degrees from
-         * -40 (sensors.temperatureExterior; FF none): 20 °C. */
-        static const uint8_t kStill[] = { 0x00, 0x00 };
-        static const uint8_t kOutside[] = { 0x78 };
-        car_store(0x05, 0x00, 0x221, kStill, sizeof kStill, NULL);
-        car_store(0x71, 0x00, 0x256, kOutside, sizeof kOutside, NULL);
-        /* The controller at rest: its knob (C46) and its keys (C47); the older one's
-         * (C10, C20). */
-#ifdef __X86__
-        static const uint8_t kCcsKnob[7] = { 0, 0, 0, 0, 100, 0x1e, 0 };
-        (void)kKnob; (void)kRest;
-        car_store(0xe5, 0x01, 0xc10, kCcsKnob, sizeof kCcsKnob, NULL);
-        car_store(0xe5, 0x01, 0xc20, kRest, 7, NULL);
-#else
-        car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
-        car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
-#endif
-    }
-    {
-        /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's
-         * averages (BordcomputerAverage, 509: five words, then two codes iDrive needs
-         * non-zero to show them; tenths. Words 2 and 3 are average speeds, 4 and 5
-         * consumptions: the On-board computer shows 2 and 4, the My Vehicle tile 3 and 5):
-         * 48.5 km/h, 7.4 l/100 km. */
-        static const uint8_t kAverage[12] = { 0x00, 0x01, 0x01, 0xe5, 0x01, 0xe5, 0x00, 0x4a, 0x00, 0x4a, 0x01, 0x01 };
-        uint8_t now[11];
-        car_store(0xe0, 0x00, 0x515, now, car_time(now), NULL);
-        car_store(0xe0, 0x00, 0x509, kAverage, sizeof kAverage, NULL);
-    }
+    car_defaults();
 #ifndef __X86__
     conn_init();
 #endif
