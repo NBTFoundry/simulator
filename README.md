@@ -9,7 +9,7 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
 | iDrive | the unit's own, from your firmware | the unit's own, from BMW's flash data | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
-| NBT Manager, applications, phone | yes | yes | yes, few applications yet |
+| NBT Manager, applications, phone | yes | yes | yes, not every application |
 | First start in a window | 45 s | 20 s | 25 s |
 | The next ones | 2 s | 1 s | 2 s |
 

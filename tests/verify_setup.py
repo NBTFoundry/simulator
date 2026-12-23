@@ -67,8 +67,6 @@ def main() -> int:
                     words = command.split()
                     if words[1] == "up":
                         words += ["--ssh-port", str(get_target(unit).default_ssh_port + PORT)] + (["--release", manager] if manager else [])
-                    elif unit == "entrynav2":  # the published Doom was made before this unit was supported
-                        words = [word.replace("doom", "snes9x") for word in words]
                     said = run(name + " ".join(words), words, 300.0, NBT_SIM_TARGET=unit)
                     if words[1] == "up":
                         check("ready" in said and "NBT Manager not" not in said, name + said.strip().splitlines()[-1])
