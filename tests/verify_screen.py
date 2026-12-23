@@ -129,8 +129,8 @@ def main() -> int:
                 os.makedirs(save_shots, exist_ok=True)
 
             sup.wait_for_boot(min_count=1, timeout=90.0)
-            check(wait_for_ssh(target.default_ssh_host, 2223, target.default_ssh_user, target.default_ssh_password, timeout=30.0),
-                  "SSH reachable on 127.0.0.1:2223")
+            check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=30.0),
+                  f"SSH reachable on 127.0.0.1:{sup.ssh_port}")
             assert sup.gpu is not None
 
             print("\n=== Gate 1: LayerManagerControl Shadow & Standby Surface 256 ===", flush=True)
@@ -389,7 +389,7 @@ def main() -> int:
             with sup.qmp() as q:
                 load_ms = q.loadvm("screen-clean")
             print(f"  loadvm screen-clean: {load_ms:.1f} ms", flush=True)
-            check(wait_for_ssh(target.default_ssh_host, 2223, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
+            check(wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user, target.default_ssh_password, timeout=15.0),
                   "SSH live after loadvm")
             st_post = sup.gpu.status()
             check(st_post.get("host_ready") is True, f"GPU daemon still live after loadvm -> {st_post}")
