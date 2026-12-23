@@ -95,6 +95,10 @@ static int car_understands(const struct most_msg *m) {
     return asked ? CAR_ASKED : CAR_NOTHING;
 }
 
+#ifdef CAR_CCS
+static int ccs_config(void *to, const struct most_msg *m);
+#endif
+
 /*
  * A command to an FBlock the car holds values of: a Get gives the value, a notification
  * request (function 001, Set: what to do, the device, the functions; 0 = all of them,
@@ -104,6 +108,9 @@ static int car_understands(const struct most_msg *m) {
  */
 static void car_answer(void *to, const struct most_msg *m) {
     int i;
+#ifdef CAR_CCS
+    if (car_understands(m) == CAR_SET && ccs_config(to, m)) return;
+#endif
     if (car_understands(m) == CAR_SET) {
         int known = car_value(m->fblock, m->inst, m->fn) != NULL;
         struct car_value *v = NULL;
@@ -178,46 +185,67 @@ static int key_arg(const char *arg, int *state) {
 #ifdef CAR_CCS
 /*
  * NBT's controller: CentralControlSystem, FBlock E5 instance 01, reports
- * the knob's position in ccsRotaryEncoder (C10, 7 bytes: counter, 0, 0 (FF: no value),
- * position (2), 1E, 0 (else a new base)) and each key in ccsPushButton (C20, 7 bytes:
- * counter, 0, 0, state (1 pressed, 0 released), direction (tilt: 1 up, 2 right, 4 down,
- * 8 left), cluster (1E the press, sensor 1; 1D the tilt; 00 the hard keys, sensor bit
- * 1 MENU, 2 BACK, 4 OPTION), sensor).
+ * the knob's position in ccsRotaryEncoder (C10, 7 bytes: from, to, the handle of the
+ * configuration it counts by (FF: none), position (2), 1E, 0 (else a new base)) and each
+ * key in ccsPushButton (C20, 7 bytes: from, to, 0, state (1 pressed, 0 released), direction
+ * (tilt: 1 up, 2 right, 4 down, 8 left), cluster (1E the press, sensor 1; 1D the tilt; 00
+ * the hard keys, sensor bit 1 MENU, 2 BACK, 4 OPTION), sensor). From: the controller, 01;
+ * to: iDrive, 1D, which takes no other.
  */
-static void ccs_button(void *to, uint8_t *counter, int state, uint8_t direction, uint8_t cluster, uint8_t sensor) {
-    uint8_t b[7] = { 0, 0, 0, 0, 0, 0, 0 };
+enum { CCS_CONTROLLER = 0x01, CCS_IDRIVE = 0x1d };
+static struct { uint16_t position; uint8_t handle; } Knob = { 0x7fff, 0 };
+
+static void ccs_knob(void *to) {
+    uint8_t b[7] = { CCS_CONTROLLER, CCS_IDRIVE, 0, 0, 0, 0x1e, 0 };
+    b[2] = Knob.handle; b[3] = (uint8_t)(Knob.position >> 8); b[4] = (uint8_t)Knob.position;
+    controller_report(to, 0x01, 0xc10, b, sizeof b);
+}
+
+/*
+ * iDrive setting the knob up, ccsRotaryEncoderConfig (C30, 9 bytes: from, to, handle, 0,
+ * detents (2, 0: no end), the position to count from (2), 1E): the controller answers with
+ * the same, from itself, and counts from there. Unanswered, iDrive asks again for ever.
+ */
+static int ccs_config(void *to, const struct most_msg *m) {
+    uint8_t b[9];
+    if (m->fblock != 0xe5 || m->inst != 0x01 || m->fn != 0xc30 || m->len != (int)sizeof b) return 0;
+    memcpy(b, m->data, sizeof b);
+    b[0] = m->data[1]; b[1] = m->data[0];
+    controller_report(to, 0x01, 0xc30, b, sizeof b);
+    Knob.handle = b[2]; Knob.position = (uint16_t)(b[6] << 8 | b[7]);
+    ccs_knob(to);
+    return 1;
+}
+
+static void ccs_button(void *to, int state, uint8_t direction, uint8_t cluster, uint8_t sensor) {
+    uint8_t b[7] = { CCS_CONTROLLER, CCS_IDRIVE, 0, 0, 0, 0, 0 };
     b[5] = cluster; b[6] = sensor;
     if (state != 0) {
-        b[0] = (*counter)++; b[3] = 1; b[4] = direction;
+        b[3] = 1; b[4] = direction;
         controller_report(to, 0x01, 0xc20, b, sizeof b);
     }
     if (state != 1) {  /* held: up by a later command */
-        b[0] = (*counter)++; b[3] = 0; b[4] = 0;
+        b[3] = 0; b[4] = 0;
         controller_report(to, 0x01, 0xc20, b, sizeof b);
     }
 }
 
 static int controller_command(void *to, const char *cmd, const char *arg) {
-    static uint16_t position = 100;
-    static uint8_t counter;
-    uint8_t knob[7] = { 0, 0, 0, 0, 0, 0x1e, 0 };
-
     if (!strcmp(cmd, "turn")) {
-        position = (uint16_t)(position + atoi(arg));
-        knob[0] = counter++; knob[3] = (uint8_t)(position >> 8); knob[4] = (uint8_t)position;
-        controller_report(to, 0x01, 0xc10, knob, sizeof knob);
+        Knob.position = (uint16_t)(Knob.position + atoi(arg));
+        ccs_knob(to);
     } else if (!strcmp(cmd, "push")) {
         int state = held_arg(arg);
         if (state == -2) return -1;
-        ccs_button(to, &counter, state, 0, 0x1e, 0x01);
+        ccs_button(to, state, 0, 0x1e, 0x01);
     } else if (!strcmp(cmd, "tilt")) {
         uint8_t d = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 2 : !strcmp(arg, "down") ? 4 : !strcmp(arg, "left") ? 8 : 0;
         if (!d) return -1;
-        ccs_button(to, &counter, -1, d, 0x1d, 0);
+        ccs_button(to, -1, d, 0x1d, 0);
     } else if (!strcmp(cmd, "key")) {
         int state, k = key_arg(arg, &state);
         if (k < 0) return -1;
-        ccs_button(to, &counter, state, 0, 0, (uint8_t)(1u << k));
+        ccs_button(to, state, 0, 0, (uint8_t)(1u << k));
     } else return 0;
     return 1;
 }
@@ -296,10 +324,11 @@ static void car_defaults(void) {
         /* The controller at rest: its knob (C46) and its keys (C47); the older one's
          * (C10, C20). */
 #ifdef CAR_CCS
-        static const uint8_t kCcsKnob[7] = { 0, 0, 0, 0, 100, 0x1e, 0 };
+        static const uint8_t kCcsKnob[7] = { CCS_CONTROLLER, CCS_IDRIVE, 0, 0x7f, 0xff, 0x1e, 0 };
+        static const uint8_t kCcsKeys[7] = { CCS_CONTROLLER, CCS_IDRIVE, 0, 0, 0, 0, 0 };
         (void)kKnob; (void)kRest;
         car_store(0xe5, 0x01, 0xc10, kCcsKnob, sizeof kCcsKnob, NULL);
-        car_store(0xe5, 0x01, 0xc20, kRest, 7, NULL);
+        car_store(0xe5, 0x01, 0xc20, kCcsKeys, sizeof kCcsKeys, NULL);
 #else
         car_store(0xe5, 0x03, 0xc46, kKnob, sizeof kKnob, NULL);
         car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
