@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,6 +38,11 @@ extern void wl_proxy_set_queue(struct wl_proxy *, struct wl_event_queue *);
 extern void wl_proxy_destroy(struct wl_proxy *);
 extern struct wl_event_queue *wl_display_create_queue(void *);
 extern int wl_display_dispatch_queue(void *, struct wl_event_queue *);
+extern int wl_display_dispatch_queue_pending(void *, struct wl_event_queue *);
+extern int wl_display_prepare_read_queue(void *, struct wl_event_queue *);
+extern int wl_display_read_events(void *);
+extern void wl_display_cancel_read(void *);
+extern int wl_display_get_fd(void *);
 extern int wl_display_flush(void *);
 extern int wl_display_get_error(void *);
 
@@ -236,6 +242,25 @@ int sim_screen_gl_run(void *native, const char *shm_name, uint32_t cmd_bytes, ui
     return 0;
 }
 
+/* What the compositor sent, taken from the connection without waiting: ours is dispatched, the
+ * application's stays in its queue. The unit's driver does so too; the compositor cuts off a
+ * client whose connection nobody reads. */
+static void read_events(void)
+{
+    if (!g_queue) {
+        return;
+    }
+    if (wl_display_prepare_read_queue(g_display, g_queue) == 0) {
+        struct pollfd at = {.fd = wl_display_get_fd(g_display), .events = POLLIN};
+        if (poll(&at, 1, 0) > 0) {
+            wl_display_read_events(g_display);
+        } else {
+            wl_display_cancel_read(g_display);
+        }
+    }
+    wl_display_dispatch_queue_pending(g_display, g_queue);
+}
+
 /* After a frame: the compositor learns of it, and the caller waits for the panel's next
  * refresh (60 a second) as the unit's driver has it wait. */
 void sim_win_swapped(void *native, int interval)
@@ -253,6 +278,7 @@ void sim_win_swapped(void *native, int interval)
     wl_proxy_marshal(w->native->surface, WL_SURFACE_DAMAGE, 0, 0, w->width, w->height);
     wl_proxy_marshal(w->native->surface, WL_SURFACE_COMMIT);
     wl_display_flush(g_display);
+    read_events();
     if (interval > 0) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
