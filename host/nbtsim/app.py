@@ -130,7 +130,7 @@ class App:
         self.version: Optional[str] = None
         self.shell: Optional[GuestShell] = None
         self.up = False
-        self.closed: Optional[int] = None  # the window went first: the exit code
+        self.closed: Optional[int] = None  # it is to end, with this exit code
 
     def note(self, ready: bool) -> None:
         """state.json: how the commands reach this unit."""
@@ -170,9 +170,10 @@ class App:
     def shown(self) -> str:
         """The window's title once the unit is up."""
         if self.linux or self.idrive:
-            return f"iDrive, {self.manager}" + (" (MENU > Media/Radio > App Manager)" if self.version else "")
+            menu = "Multimedia" if self.target.id == "nbt" else "Media/Radio"
+            return f"iDrive, {self.manager}" + (f" (MENU > {menu} > App Manager)" if self.version else "")
         if self.version:
-            return f"{self.manager} (MENU opens and closes it: no iDrive on this unit yet)"
+            return f"{self.manager} (MENU opens and closes it: no iDrive in this image)"
         return "no iDrive in this image and no release: SSH only"
 
     def start_screen(self) -> None:
@@ -328,6 +329,8 @@ class App:
     def loop(self) -> int:
         """The window's input goes to the unit, until one of them ends."""
         while True:
+            if self.closed is not None:
+                return self.closed
             if self.sup.proc is None or self.sup.proc.poll() is not None:
                 if self.sup.proc is not None and self.sup.proc.returncode == 0:
                     print("stopped", flush=True)  # nbt-sim down, or the unit switched itself off
@@ -357,12 +360,15 @@ class App:
             time.sleep(0.2 if self.headless else 0.03)
 
     def run(self) -> int:
-        # Stopped from outside (a logout, a closed terminal, kill): the emulator stops with it, as on closing.
+        # Stopped from outside (Ctrl+C, a logout, a closed terminal, kill): the emulator stops with it, as on
+        # closing. The exit may be lost in what runs then (a clean-up, a call that failed): the loop looks too.
         def ended(number: int, frame: object) -> None:
             signal.signal(number, signal.SIG_IGN)  # once: what follows is the stop itself
-            sys.exit(128 + number if self.closed is None else self.closed)
+            if self.closed is None:
+                self.closed = 0 if number == signal.SIGINT else 128 + number
+            sys.exit(self.closed)
 
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(signum, ended)
         t = self.target
         threading.Thread(target=self.watch_window, daemon=True).start()

@@ -116,6 +116,9 @@ def run(args: argparse.Namespace) -> int:
             os.makedirs(os.path.dirname(LOCK), exist_ok=True)
             gate = ["flock", LOCK, py, "tests/verify_nbt.py"]
         results = [step(f"{target}-gate", gate, env, out)]
+        if target == "nbt" and paths.has_idrive(os.path.join(paths.CACHE_ROOT, "nbt")):
+            results.append(step("nbt-idrive", ["flock", LOCK, py, "tests/verify_nbt_idrive.py"],
+                                dict(env, NBT_SIM_SAVE_SHOTS=os.path.join(out, "nbt-idrive")), out))
         sweep = [py, "tools/app_sweep.py", "--target", target, "--release", release, "--self-test",
                  "--out", os.path.join(out, f"{target}-sweep"), "--seconds", str(args.seconds)]
         if target == "evo":

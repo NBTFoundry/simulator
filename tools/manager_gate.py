@@ -6,7 +6,7 @@ Builds a release of the checkout's HEAD as the release workflow does (launcher, 
 worker, plugin, runner; on NBT EVO the capture shim and the self-test applications
 too), signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/
 (the checkout is not written to), then gates it: NBT EVO with tests/verify_manager.py
-in the full image, NBT (--target nbt) with tests/verify_nbt.py, EntryNav2 (--target
+in the full image, NBT (--target nbt) with tests/verify_nbt.py and verify_nbt_idrive.py, EntryNav2 (--target
 entrynav2) with tests/verify_entrynav2_manager.py.
 
   QNX_ENV=... QNX_SCREEN_LIBDIR=... RHMI_LIBDIR=... python3 tools/manager_gate.py
@@ -151,8 +151,8 @@ def main() -> int:
             env.setdefault("NBT_SIM_EVO_RELEASE", evo)
         lock = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
         os.makedirs(os.path.dirname(lock), exist_ok=True)
-        gate = ["flock", lock, sys.executable, os.path.join(ROOT, "tests", "verify_nbt.py")]
-        return subprocess.run(gate, env=env).returncode
+        return max(subprocess.run(["flock", lock, sys.executable, os.path.join(ROOT, "tests", test)], env=env).returncode
+                   for test in ("verify_nbt.py", "verify_nbt_idrive.py"))
     env = dict(os.environ, NBT_SIM_EVO_RELEASE=release)
     env.setdefault("NBT_SIM_CACHE", os.path.expanduser("~/.cache/nbt-sim-full"))
     return subprocess.run([sys.executable, os.path.join(ROOT, "tests", "verify_manager.py")], env=env).returncode

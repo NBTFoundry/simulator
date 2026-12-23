@@ -21,7 +21,7 @@ from nbtsim import paths
 
 UNITS = {
     "evo": ["verify_boot.py", "verify_screen.py", "verify_idrive.py", "verify_manager.py"],
-    "nbt": ["verify_nbt.py"],
+    "nbt": ["verify_nbt.py", "verify_nbt_idrive.py"],
     "entrynav2": ["verify_entrynav2.py", "verify_entrynav2_manager.py"],
 }
 
@@ -39,7 +39,7 @@ def main() -> int:
         env = dict(os.environ)
         if name != "verify_setup":
             env.setdefault("NBT_SIM_SAVE_SHOTS", os.path.join(out, name))
-        lock = ["flock", f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"] if name == "verify_nbt" else []
+        lock = ["flock", f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"] if name.startswith("verify_nbt") else []
         with open(log, "w", encoding="utf-8") as fh:
             rc = subprocess.run([*lock, *command], cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT).returncode
         with said:

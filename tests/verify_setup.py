@@ -25,7 +25,7 @@ from simtest import NbtLock, ROOT, check
 from nbtsim import paths
 from nbtsim.targets import get_target
 
-NEEDS = {"evo": ("qnx", "firmware"), "nbt": ("qnx", "nbt"), "entrynav2": ("psdzdata",)}
+NEEDS = {"evo": ("qnx", "firmware"), "nbt": ("qnx", "psdzdata"), "entrynav2": ("psdzdata",)}
 PORT = 60
 
 
@@ -87,6 +87,8 @@ def main() -> int:
                            "--units", ",".join(units)], 3000.0)
         menu = os.path.join(home, ".local/share/applications")
         check(len(os.listdir(menu)) >= len(units), "the units are in the application menu")
+        if "nbt" in units:
+            check(paths.has_idrive(os.path.join(home, ".cache/nbt-sim/nbt")), "NBT has its iDrive")
         run("./setup.sh again, without the folders", ["./setup.sh"], 1200.0)
         with ThreadPoolExecutor(len(units)) as pool:
             list(pool.map(use, units))

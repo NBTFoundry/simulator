@@ -42,7 +42,7 @@ SMOKE = {
     "nbt": "audio-smoke 1 1000",
     "entrynav2": "/nbt-sim/bin/audio-smoke entertainment 1000",
 }
-# What each key changes in what the car's controller last said: its counter, or a pressed key.
+# What each key changes in what the car's controller last said: its counter (or that of its reports), or a pressed key.
 STEPS = ("Down", "Up", "Enter", "Space", "Right", "Left", "Shift+Up", "Shift+Down")
 HELD = {"Backspace": 1, "Esc": 1, "Home": 0, "m": 0, "o": 2}
 
@@ -87,10 +87,11 @@ class Window:
         self.log = tempfile.mkstemp(suffix=".log", dir=folder)[1]
         self.shot = os.path.join(folder, "screen.bmp")
         self.begun = time.monotonic()
+        self.idrive = paths.unit_has_idrive(unit)
         # Sound that plays for the tests alone.
         self.wav = os.path.join(folder, "sound.wav")
         env = dict(os.environ, DISPLAY=desktop.name, SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy",
-                   NBT_SIM_AUDIODEV=f"wav,path={self.wav}")
+                   NBT_SIM_AUDIODEV=f"wav,path={self.wav}", PYTHONFAULTHANDLER="1")
         env.pop("WAYLAND_DISPLAY", None)
         command = [os.path.join(ROOT, "bin", "nbt-sim"), "--target", unit, *cache_option(unit), "up", "--profile", PROFILE, "--ssh-port",
                    str(self.sup.ssh_port), *more]
@@ -141,7 +142,8 @@ class Window:
     def controller(self) -> dict[str, list[str]]:
         """What the car's controller last said, by function."""
         said = ssh_ok(self.sup, f"{self.sup.target.controller} ctl status").upper()
-        return {m[1]: m[2].split() for m in re.finditer(r"E5\.0[13](?: FN)? (C\w\w): ([0-9A-F ]+)", said)}
+        found = {m[1]: m[2].split() for m in re.finditer(r"E5\.0[13](?: FN)? (C\w\w): ([0-9A-F ]+)", said)}
+        return dict(found, count=re.findall(r"CONTROLLER REPORTS (\d+)", said))
 
     def pressed(self) -> list[int]:
         """The keys (0 MENU, 1 BACK, 2 OPTION) held on the unit."""
@@ -159,10 +161,22 @@ class Window:
             return button[3] == "01" and button[5] == "1E"
         return said.get("C46", ["00"] * 8)[3] != "00"
 
+    def ended(self) -> int:
+        """Its exit status; one that does not end says where it is."""
+        try:
+            return self.proc.wait(30)
+        except subprocess.TimeoutExpired:
+            left = self.children()
+            self.proc.send_signal(signal.SIGABRT)
+            self.proc.wait(10)
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
+            raise
+
     def end(self) -> int:
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
-        return self.proc.wait(30)
+        return self.ended()
 
 
 def every_key(window: Window) -> None:
@@ -173,7 +187,7 @@ def every_key(window: Window) -> None:
         desktop.type(keys)
         check(wait_until(lambda: window.controller() != before, 5.0, 0.1), f"{keys} reaches the unit")
     for keys, key in HELD.items():
-        if window.unit == "nbt":  # without it on the screen MENU opens the manager instead
+        if not window.idrive:  # without it on the screen MENU opens the manager instead
             drive.open_manager(window.sup)
             desktop.window()
         desktop.key(keys, True)
@@ -235,8 +249,8 @@ def the_manager(window: Window, app: str) -> None:
     sup, desktop = window.sup, window.desktop
     before = desktop.picture()
     drive.open_manager(sup)
-    check(drive.gui_live(sup) and (window.unit == "nbt" or changed(before, desktop.picture()) > 8000), "NBT Manager opens with the keys")
-    if window.unit == "nbt":  # there is no iDrive behind it
+    check(drive.gui_live(sup) and (not window.idrive or changed(before, desktop.picture()) > 8000), "NBT Manager opens with the keys")
+    if not window.idrive:
         desktop.type("m")
         check(wait_until(lambda: not drive.gui_live(sup), 10.0), "MENU closes it")
         time.sleep(1.0)
@@ -284,7 +298,7 @@ def verify(unit: str) -> None:
             check(wait_until(lambda: "booting" in hasty.said() and desktop.windows(), 30.0), "the window is there while the unit boots")
             time.sleep(1.0)
             desktop.close_window()
-            check(hasty.proc.wait(10) == 0 and nothing_left(hasty), "closed then, all of it ends at once")
+            check(hasty.ended() == 0 and nothing_left(hasty), "closed then, all of it ends at once")
             first = window("--boot")
             booted = first.up(240.0)
             check("saved for the next start" in first.said(), f"the first start boots the unit and saves it ({booted:.0f} s)")
@@ -295,7 +309,7 @@ def verify(unit: str) -> None:
             ssh_ok(first.sup, f"echo x > {marker}")
             every_key(first)
             desktop.close_window()
-            check(first.proc.wait(30) == 0 and nothing_left(first), "the window's cross ends it, nothing stays behind")
+            check(first.ended() == 0 and nothing_left(first), "the window's cross ends it, nothing stays behind")
 
             while time.time() // 60 == saved_at:  # so that the clock shows whether it was set
                 time.sleep(0.5)
@@ -306,7 +320,7 @@ def verify(unit: str) -> None:
             time.sleep(1.5)
             points = changed(before, desktop.picture())
             # NBT Manager's own screen has a moving part.
-            check(points < (6000 if unit == "nbt" else 200), f"with the same picture ({points} points differ)")
+            check(points < (200 if second.idrive else 6000), f"with the same picture ({points} points differ)")
             check(ssh_rc(second.sup, f"test -e {marker}")[0] != 0, "a clean unit: nothing of the session before")
 
             def time_shown() -> bool:
@@ -323,18 +337,20 @@ def verify(unit: str) -> None:
             third = window()
             check(third.proc.wait(20) == 1 and "already running" in third.said() and second.proc.poll() is None,
                   f"a second start is refused: {third.said().strip()}")
-            if unit != "nbt":
+            if second.idrive:
                 menus(second)
             if release_of(unit):
                 the_manager(second, sample(unit))
             if unit == "nbt":
                 titles = second.said().count("then the screen starts again")
                 second.rpc(cmd="input", event=f"drop {release_of(unit)}")
+                there = second.said().count("rejected")  # not a newer one: refused, as in a car
                 check(wait_until(lambda: second.said().count("then the screen starts again") > titles, 5.0)
-                      and wait_until(lambda: "installed" in second.said() and drive.gui_live(second.sup), 60.0),
-                      "a release dropped on the window is installed")
+                      and wait_until(lambda: second.said().count("rejected") > there and (
+                          drive.state(second.sup) == drive.MAIN_MENU["nbt"] if second.idrive else drive.gui_live(second.sup)), 60.0),
+                      "a release dropped on the window goes to the unit")
             second.proc.send_signal(signal.SIGINT)
-            check(second.proc.wait(30) == 0 and nothing_left(second), "Ctrl+C ends it, nothing stays behind")
+            check(second.ended() == 0 and nothing_left(second), "Ctrl+C ends it, nothing stays behind")
 
             with open(os.path.join(second.sup.run_dir, "snapshot-ready.gl"), "r+b") as fh:
                 fh.truncate(10)
@@ -343,11 +359,11 @@ def verify(unit: str) -> None:
             check("no fast start" in fourth.said() and "saved for the next start" in fourth.said(),
                   f"a damaged one is left and the unit booted ({again:.0f} s)")
             os.kill(fourth.children()[0], signal.SIGKILL)
-            check(fourth.proc.wait(30) == 1 and "the emulator stopped" in fourth.said() and nothing_left(fourth),
+            check(fourth.ended() == 1 and "the emulator stopped" in fourth.said() and nothing_left(fourth),
                   "an emulator that dies is said, and the window goes with it")
         except BaseException:
-            if windows:
-                print(windows[-1].said(), flush=True)
+            for one in windows:
+                print(f"-- {one.said()}", flush=True)
             raise
         finally:
             for one in windows:

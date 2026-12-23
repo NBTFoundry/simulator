@@ -30,7 +30,7 @@ nbt-sim down
 - **MENU** goes to iDrive's main menu; in the main menu it opens an overview, and once more leaves it.
 - **Several of one unit**: `--profile NAME` on each command, and `--ssh-port N` on `up`.
 - **Clean each time**: `up` starts a unit without what was done before. `--keep` goes on with that disk.
-- **NBT** has no iDrive: `open` and `ctl menu` show the manager, and it closes itself after 2 minutes without a key.
+- **NBT set up without `--psdzdata`** has no iDrive: `open` and `ctl menu` show the manager, and it closes itself after 2 minutes without a key.
 - **EntryNav2** has no published manager yet: `--release FILE` with a build of one.
 - **Your own manager build**: `tools/manager_gate.py` builds and signs one. A release signed with another key
   needs its `manager-public.pem` beside it.

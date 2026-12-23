@@ -37,10 +37,10 @@ SIMULATOR: dict[str, tuple[str, str, str]] = {
 }
 
 
-# The NBT's simulator in addition: the manager's GUI runs without the unit's iDrive (the
-# plugin's signal is the simulator's), and the unit has no Wi-Fi Direct there.
+# The NBT's simulator in addition: an image without iDrive (the plugin's signal is then the
+# simulator's), and no Wi-Fi Direct.
 SIMULATOR_NBT: dict[str, tuple[str, str, str]] = {
-    "manager.plugin": ("s", r"^no-idrive$", "no iDrive in the NBT simulator"),
+    "manager.plugin": ("s", r"^no-idrive$", "no iDrive in this image"),
     "unit.wifi": ("s", r"^no Wi-Fi Direct$", "no Wi-Fi Direct in the NBT simulator"),
 }
 

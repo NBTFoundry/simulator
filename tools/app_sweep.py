@@ -56,7 +56,7 @@ from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
 from nbtsim import catalog, drive, fill, known, selftest  # noqa: E402
-from nbtsim.drive import DEBUG_LOG, back_to_apps, context, gui_live, open_manager, shown_screen  # noqa: E402
+from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
@@ -93,19 +93,19 @@ def source_back(sup: SimSupervisor) -> Optional[bool]:
 
 
 def start_idrive(sup: SimSupervisor) -> int:
-    """NBT EVO: iDrive started with the manager's plugin and shim, as the unit starts it; the
-    focus id of the manager's entry in Media/Radio."""
+    """iDrive started with the manager's plugin (and NBT EVO's shim), as the unit starts it; the
+    focus id of the manager's entry in its menu."""
     ssh_rc(sup, f": > {DEBUG_LOG}")
     drive.start_screen(sup, True, True)
 
     def ready() -> bool:
         if "rc=" in ssh_rc(sup, "cat /tmp/hmi.log", timeout=60.0)[1]:
             raise SystemExit("app_sweep: iDrive stopped while starting (/tmp/hmi.log)")
-        ctx = context(sup)
-        return bool(ctx and ctx[0] == 3 and "shim loaded" in ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
+        return drive.state(sup) == drive.MAIN_MENU[sup.target.id] and (
+            not sup.target.hmi_partition or "shim loaded" in ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
 
     if not wait_for(ready, 480.0, 5.0):
-        raise SystemExit("app_sweep: iDrive's main menu with the manager's shim did not come up")
+        raise SystemExit("app_sweep: iDrive's main menu with the manager's plugin did not come up")
     time.sleep(15.0)  # its applications finish starting
     return drive.entry_of(sup)
 
@@ -250,6 +250,8 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
     with open(os.path.join(out, "selftest.txt"), "wb") as fh:
         fh.write(text)
     problems = selftest.judge(rows, sup.target.id)
+    if any(key == "manager.plugin" and result != "p" for key, result, _ in rows) and drive.has_idrive(sup):
+        problems.append("the plugin is not loaded, with an iDrive to load it")
     if sound <= 0 and selftest.ran(rows):  # the module's rising tone
         problems.append("no sound from the tone (loud frames)")
     summary = (f"self test: {sum(r[1] == 'p' for r in rows)} passed, {sum(r[1] == 'f' for r in rows)} failed, "
@@ -379,14 +381,16 @@ def main() -> int:
         base = low_priority_seconds(sup)
         print(f"app_sweep: priority 10 work takes {base} s with no application", flush=True)
         entry = 0
+        idrive = drive.has_idrive(sup)
         if target.hmi_partition:
-            if ssh_rc(sup, "test -x /opt/hmi/bin/HmiMain3D")[0] != 0:
+            if not idrive:
                 raise SystemExit("app_sweep: this NBT EVO image has no iDrive, where the manager takes the "
                                  "controller: the image setup.sh makes with --firmware is needed")
             # The driver's music, before iDrive starts: in a car it plays already then, and one that
             # comes later takes iDrive to its screen.
             ssh_rc(sup, f"sim-most ctl conn build {MUSIC}")
-            print("app_sweep: starting iDrive (minutes)", flush=True)
+        if idrive:
+            print("app_sweep: starting iDrive", flush=True)
             entry = start_idrive(sup)
         phone = SimPhone(sup)
         try:

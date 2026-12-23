@@ -9,10 +9,12 @@ Guest files of `--target nbt`. Everything else is shared: `guest/common/`, `host
 | `sim_wal.c` | `/opt/sys/bin/WalControl` (shadowed by `sim-screen`) and the test controls |
 | `libkd.c`, `libegl_kd.c`, `libgles_cm.c` | `/lib/libKD.so`, `/lib/libEGL.so`, `/lib/libGLESv2_CM.so`: what the manager opens for its KD window |
 | `sim_kd.h` | Their shared window record and the fault file |
+| `scripts/sim-hmi`, `hmi/` | iDrive's start, and the libraries it needs that no package holds |
+| `coding.conf`, `sim_syset.c` | The car's coding by name, and the settings iDrive asks for |
 
 ## What it reproduces, and from what
 
-No file or trace of a unit is used. The window server's behaviour is the manager's own reading
+No trace of a unit is used. The window server's behaviour is the manager's own reading
 of the firmware (`manager/docs/original-nbt.md`, `src/display/wal_*.cpp`, the SDK's
 `nbt/app/video_kd.hpp`): a change here that the manager's tests do not ask for is a guess. The
 z values of the unit's windows are not known and are chosen to leave room between them.
@@ -50,6 +52,7 @@ sim-wal sim wake                      # WalServer's "wake up" notice
 - `qemu-system-i386 -M pc -cpu n270,-ss -smp 2`, KVM; multiboot `-kernel`, no U-Boot.
 - Stock `pci-bios` (two attachers of the shared-memory device: `PCI_SHARE`), `io-usb -dehci`.
 - No `tar` in the x86 toolchain: `/opt` is unpacked with `pax`.
-- `/opt` is a skeleton (folders and `nbt_version.txt`); `--opt <dump>` adds a unit's files.
+- `/opt` is what `nbt_firmware.py` takes out of BMW's flash data; without it a skeleton (folders and
+  `nbt_version.txt`).
 - No capture shim, no `starter.cfg` edit, no remount for the plugin folder.
 - Panel 1280×480; the host compositor's size reaches the guest through the shared header.

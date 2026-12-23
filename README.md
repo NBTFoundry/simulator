@@ -7,10 +7,10 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | | NBT EVO | NBT | EntryNav2 |
 | --- | --- | --- | --- |
 | System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
-| iDrive | the unit's own, from your firmware | not there: the manager shows alone | the unit's own, from BMW's flash data |
+| iDrive | the unit's own, from your firmware | the unit's own, from BMW's flash data | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
 | NBT Manager, applications, phone | yes | yes | not released for it yet |
-| First start in a window | 45 s with iDrive | 12 s | 25 s |
+| First start in a window | 45 s | 20 s | 25 s |
 | The next ones | 2 s | 1 s | 2 s |
 
 It holds no BMW or QNX files: it makes its images from your own firmware and toolchain.
@@ -19,26 +19,27 @@ It holds no BMW or QNX files: it makes its images from your own firmware and too
 
 ```sh
 git clone https://github.com/NBTFoundry/simulator && cd simulator
-./setup.sh --qnx ~/qnx650 --firmware ~/my-nbt-evo     # NBT EVO and NBT
-./setup.sh --qnx ~/qnx650                             # NBT only
-./setup.sh --psdzdata ~/psdzdata                      # EntryNav2 only
+./setup.sh --qnx ~/qnx650 --firmware ~/my-nbt-evo --psdzdata ~/psdzdata     # all three
+./setup.sh --qnx ~/qnx650 --firmware ~/my-nbt-evo --units evo               # NBT EVO only
+./setup.sh --qnx ~/qnx650 --psdzdata ~/psdzdata --units nbt                 # NBT only
+./setup.sh --psdzdata ~/psdzdata                                            # EntryNav2 only
 ```
 
 Then `./bin/nbt-sim up`, or "NBT EVO simulator", "NBT simulator" or "EntryNav2 simulator" in the
-application menu. All the folders together set up all three.
+application menu.
 
 | Option | Folder | For |
 | --- | --- | --- |
 | `--qnx` | QNX SDP 6.5 SP1 for Linux: `host/` and `target/`, or a folder with an `env.sh` | NBT EVO, NBT |
 | `--firmware` | a copy of an NBT EVO's `/opt` and `/etc`, as `opt/` and `etc/` | NBT EVO |
-| `--psdzdata` | BMW's flash data (PSdZData, with `swe/`) | EntryNav2; NBT's controller (without it NBT's keys do nothing) |
+| `--psdzdata` | BMW's flash data (PSdZData, with `swe/`) | EntryNav2, and NBT's iDrive (without it NBT shows the manager alone, and its keys do nothing) |
 
 `setup.sh`:
 
 - checks the PC and prints the command that installs what is missing (Debian, Ubuntu, Fedora,
   Arch); `--check` does only that,
 - gets the submodules, builds the window and the units' images (a few minutes; 1.1 GB for NBT
-  EVO, 2.5 GB and 90 MB of downloads for EntryNav2), downloads the newest NBT Manager and adds the menu entries,
+  EVO, 0.4 GB for NBT, 2.5 GB and 90 MB of downloads for EntryNav2), downloads the newest NBT Manager and adds the menu entries,
 - needs no root, and remembers the folders: after `git pull`, run `./setup.sh` again.
 
 It needs an x86-64 Linux desktop with X11 or XWayland and Python 3.9. NBT is fast with KVM only.
@@ -65,7 +66,7 @@ disk as you left it. A new release or `./setup.sh` makes the next start a first 
 
 Press, BACK, MENU and OPTION are held as long as the key is: hold BACK for 2 s to leave an application.
 
-- **NBT Manager** is in MENU > Media/Radio > App Manager. NBT has no iDrive: MENU opens and closes it.
+- **NBT Manager** is in MENU > Media/Radio > App Manager, on NBT in MENU > Multimedia > App Manager.
 - **Drop a release** (`.nbtr`) on the window to install or update the manager. An older one is
   refused, as in a car.
 - **Drop an application** (`.nbt`) with the manager open, then confirm Install on the screen (Up, Enter).
@@ -134,7 +135,7 @@ python3 tools/app_sweep.py --target evo my-app-1.0.0.nbt
   iDrive's screens for them are empty.
 - iDrive's colours and glows are approximate.
 - My Vehicle has no range, driving information or vehicle status.
-- NBT has no iDrive, and its display follows the firmware's code, not a unit.
+- NBT's iDrive shows the hour of its clock without the minutes, and BMW Services is empty.
 
 ## Tests
 
@@ -145,6 +146,7 @@ python3 tests/verify_window.py             # the window alone, no firmware, 6 s
 python3 tests/verify_app.py                # a person at the window, every unit, 3 min
 python3 tests/verify_use.py                # every command, every unit, 4 min
 python3 tests/verify_nbt.py                # NBT, 75 s
+python3 tests/verify_nbt_idrive.py         # NBT: iDrive, and a release in it, 2 min
 python3 tests/verify_entrynav2.py          # EntryNav2, 80 s
 python3 tests/verify_entrynav2_manager.py  # EntryNav2: a release in iDrive, 80 s
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots

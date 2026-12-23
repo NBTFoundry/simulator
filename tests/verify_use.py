@@ -118,7 +118,7 @@ def use(sim: Cli, folder: str) -> None:
         check(fh.read(4) == b"\x89PNG", "a PNG too")
     check(sim.ok("log", "system"), "the system has a log")
     controller(sim)
-    if unit != "nbt":
+    if paths.unit_has_idrive(unit):
         lines = len(sim.ok("log", "idrive", what="log idrive").splitlines())
         check(lines > 100 and len(sim.run("log", "idrive")[1].splitlines()) >= lines, f"{lines} lines, and there again the next time")
     sim.no("install", os.path.join(ROOT, "README.md"), says="neither an application")
@@ -158,7 +158,7 @@ def manager(sim: Cli, folder: str) -> None:
     sim.ok("install", release_of(unit), says=": installed")
     before = picture(sim, folder, "before")
     sim.ok("open", says="NBT Manager is open")
-    if unit != "nbt":
+    if paths.unit_has_idrive(unit):
         check(picture(sim, folder, "manager") != before, "and is in the picture")
     sim.ok("open", says="NBT Manager is open", what="open, when it is already")
     sim.ok("log", "manager", "-n", "5")

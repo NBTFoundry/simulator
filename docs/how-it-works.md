@@ -17,7 +17,7 @@ simulator: [README](../README.md).
   note beside it names the release, the image, QEMU's version and command, and the compositor;
   with any other, or when it does not load, the unit boots.
 - **Unmodified**: the QNX kernel, drivers and tools of your toolchain, the unit's servicebroker
-  and libraries, NBT Manager and the applications, and on NBT EVO iDrive itself.
+  and libraries, NBT Manager and the applications, and iDrive itself.
 - **Boot** (`guest/common/boot.sh.in`): network, USB disk, the stand-ins below, then SSH as the
   unit's `OPT_DEBUG` starts it.
 - **`starter-sim`** serves `/dev/starter/start` and `OPT_DEBUG`: the unit's own starter waits for
@@ -54,7 +54,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   framebuffers use packed depth-stencil when the host has it.
   `nbt-sim-gpu` copies a window when its frame is finished (`eglSwapBuffers`) and draws the panel
   from that copy: what the guest is drawing never shows, in the window or in a screenshot.
-- **Trace** (`libhmitrace.c`, preloaded by `sim-hmi`; `NBT_SIM_HMI_TRACE=0` to leave it out):
+- **Trace** (`guest/common/libhmitrace.c`, on both units; preloaded by `sim-hmi`; `NBT_SIM_HMI_TRACE=0` to leave it out):
   `/tmp/hmi-trace.log` holds iDrive's own trace (on a unit it goes to the trace agent,
   `/dev/BMWOTFagent`), the files it asked for and did not get, its window and EGL set-up, a crash
   report (registers, code addresses on the stack) and how it ended.
@@ -161,7 +161,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
     iDrive draws about 45 frames a second while a list moves (was 0.4).
   - The EntryNav2's `HmiMain3D.service` gets the same setting (`units/HmiMain3D.service.d`): its
     menus move at 60 frames a second (were at 2 or 3).
-- **Coding** (`guest/evo/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
+- **Coding** (`guest/common/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
   the car's coding from the shared memory object `/sysetpage` at its start; without it there
   is no main menu. `sim-coding make` writes the page at boot. The repository holds only the
   chosen values by name (`coding.conf`: a G30 with the 1440x540 touch screen, iDrive 6, BMW
@@ -182,6 +182,18 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
 QEMU starts. No capture from a unit exists, so its display follows what the manager's
 developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README.md).
 
+- **Firmware** (`host/nbtsim/nbt_firmware.py`): iDrive, its pictures and the unit's libraries come
+  out of BMW's flash data, the newest version for the unit. `setup.sh --psdzdata` does it;
+  `python3 -m nbtsim.nbt_firmware <swe> <out> [--version V]` (in `host/`) by hand.
+- **iDrive** (`HmiMain3D`, unmodified) starts with `sim-hmi`, in its main menu after 6 s. NBT Manager's
+  plugin loads in it from the writable plugin folder. `guest/nbt/hmi/` holds what no package has:
+  `libwal` (its window at WalServer) and empty NVIDIA libraries it only links to.
+- **iDrive's shaders** are binaries for its own GPU, but the unit holds their sources too, as files and
+  inside its 3D scenes: `gles_shader_binary.c` finds the source of each binary and compiles that.
+- **Coding** (`guest/nbt/coding.conf`): as NBT EVO's, a car by name on `/sysetpage`.
+- **Settings service** (`guest/nbt/sim_syset.c` → `sim-syset`): the language, units and display
+  settings iDrive asks for. On a unit their master runs on its other processor, which is not here.
+
 - **Boot**: `mkifs` image with a multiboot header in front (`host/nbtsim/multiboot.py`), loaded
   by `-kernel`. No IPL, GRUB or U-Boot.
 - **Shared with NBT EVO**: host tools, disk and snapshot handling, `boot.sh`, `sim-screen`,
@@ -198,7 +210,8 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
 - **MOST service** (`sim-most`, with the unit's `opt/sys` from `--opt`): the unit's servicebroker
   and `libsys_dsi_base.so.2`, serving `MOSTSubSystemIntel.DSYSMOSTServer` 4.4. The controller is
   the older CentralControlSystem (`E5.01`): turns in `C10` (the knob's position, sent once as
-  the base when a client registers the controller), keys in `C20`. Same `sim-most ctl` commands
+  the base when a client registers the controller), keys in `C20`; iDrive sets the knob up with
+  `C30`, and the controller answers and counts from the position given there. Same `sim-most ctl` commands
   as NBT EVO; the window's keys drive it. Without the unit's files no MOST service starts.
 - **Sound**: QEMU's AC'97 card with the SDK's `io-audio -d i8x0`, as the unit's `io-audio`
   serves `libasound.so.2` programs (`/dev/snd/pcmPreferredp`). Headless the card writes
@@ -213,8 +226,8 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
   and later: by the CPU, no GL) and play through `io-audio`.
 - **Packet filter**: io-pkt's `pf` (`lsm-pf-v6.so`, `pfctl`), an open ruleset, as the unit
   has one: the manager opens its phone and application ports in it (both targets).
-- **Not there**: the unit's iDrive (`HmiMain`) and its plugin loader. Android Auto, which holds
-  iDrive itself, is therefore not stopped by the forced escape (BACK held 5 s).
+- **Without `--psdzdata`** there is no iDrive: the manager shows alone, and what holds iDrive
+  itself (Android Auto) is not stopped by the forced escape (BACK held 5 s).
 - **No audio connections**: the unit has no `audioconn`; everything `io-audio` plays is heard.
 
 ## EntryNav2

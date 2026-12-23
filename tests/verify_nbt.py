@@ -4,7 +4,7 @@
 
 A published x86 NBT Manager release installed as the installer installs it, its
 display probe and its menu on the simulator's WAL compositor, the controller through
-the MOST service (the unit's own DSI files from tools/nbt_unit_opt.py), sound through
+the MOST service (with the unit's own DSI files), sound through
 io-audio, a camera window taking the screen, display failures, an x86 application
 installed from a phone and opened with the controller, a restart, a snapshot reset.
 

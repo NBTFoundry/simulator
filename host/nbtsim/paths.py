@@ -55,6 +55,11 @@ def has_idrive(folder: str) -> bool:
     return os.path.exists(os.path.join(folder, "hmi/bin/HmiMain3D")) or os.path.exists(os.path.join(folder, "with_idrive"))
 
 
+def unit_has_idrive(target_id: str) -> bool:
+    """The unit set up here runs its iDrive (NBT's image may be without)."""
+    return target_id != "nbt" or has_idrive(os.path.join(image_root("nbt"), "nbt"))
+
+
 def default_unit() -> str:
     """The unit commands mean when none is named: the first one set up here."""
     return next((unit for unit in ("evo", "nbt", "entrynav2") if has_image(unit)), "evo")

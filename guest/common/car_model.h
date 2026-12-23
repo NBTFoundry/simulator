@@ -158,8 +158,11 @@ static int clock_command(const char *cmd, const char *arg) {
  * MENU, BACK, OPTION first). Both are values of the car, so a notification request gets
  * the state.
  */
+static unsigned Controller_reports;  /* so far: the same key twice says the same twice */
+
 static void controller_report(void *to, uint8_t inst, uint16_t fn, const uint8_t *data, int len) {
     struct car_value *v = NULL;
+    Controller_reports++;
     if (car_store(0xe5, inst, fn, data, len, &v) >= 0) car_report(to, v);
 }
 

@@ -918,6 +918,7 @@ static void ctl_status(dsi_server *s, struct ctl_req *r) {
         for (j = 0; j < v->len; j++) out_add(r, " %02X", v->data[j]);
         out_add(r, "\n");
     }
+    out_add(r, "controller reports %u\n", Controller_reports);
 }
 
 /* `conn ...`, and `audioconn` through it; the answers are that tool's words (car logs). */
