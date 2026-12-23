@@ -165,6 +165,9 @@ def start_idrive(sup: SimSupervisor) -> int:
     return int(fid.group(1))
 
 
+ENTRY_SEARCH = 180.0  # an application that still holds iDrive takes the knob: do not turn for long
+
+
 def show_manager(sup: SimSupervisor, entry: int = 0) -> None:
     """The manager on the screen, as iDrive's entry opens it (NBT EVO: from Media/Radio with the
     controller, `entry` its focus id; NBT: the plugin's signal)."""
@@ -184,13 +187,17 @@ def show_manager(sup: SimSupervisor, entry: int = 0) -> None:
             break
         ctl(sup, "push")
         wait_for(lambda: (context(sup) or (0,))[0] == 20, 20.0)
+
     def on_entry() -> bool:
-        for step in [1] * 20 + [-1] * 40:  # down the list, then back up past the start
+        step, still, end = 1, 0, time.monotonic() + ENTRY_SEARCH
+        while time.monotonic() < end:
             ctx = context(sup)
             if ctx and ctx[0] == 20 and ctx[1] == entry:
                 return True
             ctl(sup, f"turn {step}")
-            wait_for(lambda: context(sup) != ctx, 10.0, 1.0)
+            still = 0 if wait_for(lambda: context(sup) != ctx, 10.0, 1.0) else still + 1
+            if still == 2:  # an end of the list (one turn may be lost): the other way
+                step, still = -step, 0
             time.sleep(0.5)  # the focus settles
         return False
 
@@ -217,6 +224,7 @@ def crashes(phone: SimPhone, app: str) -> list[str]:
 def new_row(package: str) -> dict:
     return {"package": os.path.basename(package), "app": "?", "installed": False, "started": False,
             "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
+            "broke_off": False,
             "note": ""}
 
 
@@ -269,17 +277,19 @@ def stop(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> str:
 def end_app(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> bool:
     """An application the escape left running (it holds iDrive itself, as Android Auto does):
     its processes ended from the shell, as no driver can, so the next one starts clean."""
-    listing = ssh_rc(sup, "pidin -f a arg", timeout=60.0)[1]
-    pids = [line.split()[0] for line in listing.splitlines()
-            if f"/apps/{app}/" in line and line.split() and line.split()[0].isdigit()]
-    if pids:
-        ssh_rc(sup, "kill -TERM " + " ".join(pids))
-    ended = wait_for(lambda: not phone.apps().get(app, ("", False))[1], 20.0)
-    if not ended and pids:
-        ssh_rc(sup, "kill -KILL " + " ".join(pids))
-        ended = wait_for(lambda: not phone.apps().get(app, ("", False))[1], 10.0)
+
+    def pids() -> list[str]:  # not from the manager, which may be closed
+        listing = ssh_rc(sup, "pidin -f a arg", timeout=60.0)[1]
+        return [line.split()[0] for line in listing.splitlines()
+                if f"/apps/{app}/" in line and line.split()[0].isdigit()]
+
+    for signal, seconds in (("TERM", 20.0), ("KILL", 10.0)):
+        left = pids()
+        if left:
+            ssh_rc(sup, f"kill -{signal} " + " ".join(left))
+            wait_for(lambda: not pids(), seconds, 1.0)
     show_manager(sup, entry)
-    return ended
+    return wait_for(lambda: not phone.apps().get(app, ("", False))[1], 10.0)
 
 
 def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float, out: str, row: dict,
@@ -524,6 +534,7 @@ def main() -> int:
                 try:
                     sweep_one(sup, phone, package, args.seconds, out, row, entry)
                 except Exception as exc:  # one application's trouble is its row, the sweep goes on
+                    row["broke_off"] = True
                     row["note"] = f"{type(exc).__name__}: {exc}"[:120]
                     try:  # the unit's threads then, for whoever reads the report
                         name = row["app"] if row["app"] != "?" else os.path.basename(package)
@@ -543,6 +554,12 @@ def main() -> int:
                                 time.sleep(10.0)
                     except Exception:
                         pass
+                    if row["app"] != "?":  # not left running under the next ones
+                        try:
+                            ended = end_app(sup, phone, row["app"], entry)
+                        except Exception:
+                            ended = False
+                        row["note"] += "; ended by the sweep" if ended else "; could not be ended"
                 print(f"  {row}", flush=True)
                 rows.append(row)
             if args.fill:

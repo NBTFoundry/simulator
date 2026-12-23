@@ -623,6 +623,8 @@ class TestKnownProblems(unittest.TestCase):
         self.assertEqual(problems(self.row(sound=0, unheard=9000, source_back=False)),
                          ["not heard", "driver's source not back"])
         self.assertEqual(problems(self.row(source_back=None)), [])
+        self.assertEqual(problems(self.row(source_back=None, broke_off=True)), ["check broke off"])
+        self.assertEqual(problems(self.row(low=None, broke_off=True)), ["starves the unit"])
 
     def test_only_that_version_unit_and_problem(self) -> None:
         from nbtsim.known import split, version_of

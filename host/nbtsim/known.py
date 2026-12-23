@@ -12,7 +12,7 @@ import re
 
 FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-problems.json")
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back")
+            "driver's source not back", "check broke off")
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86)?\.nbt$")
 
 
@@ -44,6 +44,9 @@ def problems(row: dict) -> list[str]:
         found.append("not heard")
     if row["source_back"] is False:
         found.append("driver's source not back")
+    # The sweep's own steps failed, such as leaving it (its note says where); a starved unit fails them too.
+    if row.get("broke_off") and row["low"] is not None:
+        found.append("check broke off")
     return found
 
 
