@@ -31,7 +31,7 @@ nbt-sim down
 - **Several of one unit**: `--profile NAME` on each command, and `--ssh-port N` on `up`.
 - **Clean each time**: `up` starts a unit without what was done before. `--keep` goes on with that disk.
 - **NBT set up without `--psdzdata`** has no iDrive: `open` and `ctl menu` show the manager, and it closes itself after 2 minutes without a key.
-- **EntryNav2** has no published manager yet: `--release FILE` with a build of one.
+- **EntryNav2** runs few applications yet (Snes9x, PicoDrive, HA Bridge, Aura): it refuses those made for another unit only.
 - **Your own manager build**: `tools/manager_gate.py` builds and signs one. A release signed with another key
   needs its `manager-public.pem` beside it.
 - A whole check of an application (it stays up, is heard, gives the music back): `tools/app_sweep.py my-app.nbt`.

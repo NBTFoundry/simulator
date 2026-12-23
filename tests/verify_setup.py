@@ -7,8 +7,8 @@ building.
 
     tests/verify_setup.py [evo] [nbt] [entrynav2]      (default: what this PC's setup knows)
 
-The folders are this PC's (~/.config/nbt-sim/settings.json). NBT_SIM_ENTRYNAV2_RELEASE: a manager for
-the EntryNav2, until one is published."""
+The folders are this PC's (~/.config/nbt-sim/settings.json). NBT_SIM_ENTRYNAV2_RELEASE: another
+manager for the EntryNav2 than the published one."""
 from __future__ import annotations
 
 import os
@@ -67,13 +67,11 @@ def main() -> int:
                     words = command.split()
                     if words[1] == "up":
                         words += ["--ssh-port", str(get_target(unit).default_ssh_port + PORT)] + (["--release", manager] if manager else [])
-                    elif unit == "entrynav2" and not manager and words[1] in ("open", "install", "log", "leave"):
-                        continue  # nothing is published for it yet
-                    elif unit == "entrynav2" and "doom" in words[2:]:
-                        continue  # nor an application: the published ones refuse this unit
-                    said = run(name + command, words, 300.0, NBT_SIM_TARGET=unit)
+                    elif unit == "entrynav2":  # the published Doom was made before this unit was supported
+                        words = [word.replace("doom", "snes9x") for word in words]
+                    said = run(name + " ".join(words[:4]), words, 300.0, NBT_SIM_TARGET=unit)
                     if words[1] == "up":
-                        check("ready" in said and ("NBT Manager not" not in said or unit == "entrynav2"), name + said.strip().splitlines()[-1])
+                        check("ready" in said and "NBT Manager not" not in said, name + said.strip().splitlines()[-1])
                     if words[1] == "screenshot":
                         check("non_blank=True" in said, name + "there is a picture")
             finally:

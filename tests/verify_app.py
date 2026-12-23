@@ -13,7 +13,7 @@ picture, the PC's time, a clean disk and sound; a second one beside it is refuse
 start is damaged boots again; Ctrl+C ends it.
 
 EntryNav2 needs a release for its manager part (NBT_SIM_ENTRYNAV2_RELEASE, or one downloaded)
-and has no applications yet. tests/verify_window.py has the window alone."""
+and few applications yet. tests/verify_window.py has the window alone."""
 from __future__ import annotations
 
 import glob

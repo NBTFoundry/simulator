@@ -13,7 +13,7 @@ tools/manager_gate.py builds it), a published version (--version), or files
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
               leaves them out, --only picks some), then 64 of them at once (--fill)
 
-EntryNav2 only when --targets names it, until NBT Manager is released for it.
+--targets leaves units out. A build for the EntryNav2 needs NBT_TOOLCHAIN.
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed; an application's known problem (known-problems.json) is named there and
@@ -159,7 +159,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--evo-release", help="NBT EVO's release file instead")
     p.add_argument("--nbt-release", help="NBT's release file (-x86) instead")
     p.add_argument("--entrynav2-release", help="EntryNav2's release file instead")
-    p.add_argument("--targets", default="evo,nbt", help="which of evo,nbt,entrynav2 (default evo,nbt)")
+    p.add_argument("--targets", default="evo,nbt,entrynav2", help="which of evo,nbt,entrynav2 (default all)")
     p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
     p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")
     p.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")

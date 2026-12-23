@@ -9,7 +9,7 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
 | iDrive | the unit's own, from your firmware | the unit's own, from BMW's flash data | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
-| NBT Manager, applications, phone | yes | yes | not released for it yet |
+| NBT Manager, applications, phone | yes | yes | yes, few applications yet |
 | First start in a window | 45 s | 20 s | 25 s |
 | The next ones | 2 s | 1 s | 2 s |
 
@@ -94,13 +94,12 @@ More: [docs/agents.md](docs/agents.md).
 ## Before a manager release
 
 ```sh
-./bin/nbt-sim release-check                    # a build of ../manager's HEAD, NBT EVO and NBT
+./bin/nbt-sim release-check                    # a build of ../manager's HEAD, every unit
 ./bin/nbt-sim release-check --version 0.51.1   # a published release
 ./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
-./bin/nbt-sim release-check --targets entrynav2   # needs NBT_TOOLCHAIN
 ```
 
-On NBT EVO and NBT side by side, about 15 minutes:
+On every unit side by side, about 15 minutes:
 
 1. **Manager**: installed, opened from iDrive's menu, controlled, closed.
 2. **Self test**: the manager's own, started from the phone and answered with the controller.
@@ -118,7 +117,7 @@ fail it. An entry covers one problem of one version, so anything new, or not fix
 version, still fails.
 
 Building a manager needs `QNX_ENV`, `QNX_SCREEN_LIBDIR` and `RHMI_LIBDIR` (and
-`QNX_SCREEN_LIBDIR_X86`, `RHMI_LIBDIR_X86` for NBT), as its own build does.
+`QNX_SCREEN_LIBDIR_X86`, `RHMI_LIBDIR_X86` for NBT, `NBT_TOOLCHAIN` for EntryNav2), as its own build does.
 
 One application, or your own package:
 
