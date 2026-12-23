@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# SSH from the PC past the unit's firewall, then the line the PC waits for.
+iptables -I INPUT -i sim0 -j ACCEPT
+iptables -I OUTPUT -o sim0 -j ACCEPT
+echo "<1>@@NBT-SIM-BOOT-READY@@" > /dev/kmsg

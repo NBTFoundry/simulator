@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from typing import Iterable, Optional
 
-from . import multiboot, paths
+from . import entrynav2, multiboot, paths
 from .qcow2 import build_base_qcow2
 from .targets.base import TargetSpec
 from .uboot import write_pflash_env
@@ -197,9 +197,14 @@ def run_init(
     skip_prefixes: Optional[Iterable[str]] = None,
     rebuild_qcow2: bool = True,
     quiet: bool = False,
+    psdzdata: Optional[str] = None,
 ) -> str:
     """What is not given comes from `nbt-sim setup`'s folders (paths.py)."""
     cache = target_cache_dir(target, cache_root)
+    if target.os == "linux":
+        data = psdzdata or paths.setting("psdzdata")
+        swe = os.path.join(data, "swe") if data and os.path.isdir(os.path.join(data, "swe")) else data
+        return entrynav2.init(target, cache, swe, rebuild_qcow2, quiet=quiet)
     os.makedirs(cache, exist_ok=True)
     qnx_tools = qnx_tools or paths.setting("qnx") or ""
     firmware = paths.setting("firmware")

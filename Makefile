@@ -11,8 +11,8 @@ else ifeq ($(TARGET),nbt)
   QNX_CPU       ?= x86
   VARIANT       ?= gcc_ntox86
   CROSS_PREFIX  ?= i486-pc-nto-qnx6.5.0-
-else
-  $(error Unsupported TARGET=$(TARGET); expected evo or nbt)
+else ifneq ($(TARGET),entrynav2)
+  $(error Unsupported TARGET=$(TARGET); expected evo, nbt or entrynav2)
 endif
 
 QNX65_TOOLS       ?= $(HOME)/src/tools/qnx-6.5sp1-tools
@@ -43,7 +43,11 @@ COMMON_BINS := \
 
 HOST_BIN := $(HOST_BUILD_DIR)/nbt-sim-gpu
 
-ifeq ($(TARGET),evo)
+ifeq ($(TARGET),entrynav2)
+  # Linux: its kernel and what goes onto the /nbt-sim disk (build/entrynav2/root).
+  COMMON_BINS :=
+  TARGET_BINS := $(BUILD_DIR)/zImage
+else ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
   HMI_DIR     := $(BUILD_DIR)/hmi
@@ -172,6 +176,12 @@ $(KD_DIR)/libEGL.so: guest/nbt/libegl_kd.c guest/nbt/sim_kd.h common/sim_gpu_pro
 
 $(KD_DIR)/libGLESv2_CM.so: guest/nbt/libgles_cm.c $(KD_DIR)/libEGL.so | $(KD_DIR)
 	$(QCC_NBT) -shared -fPIC -Wl,-soname,libGLESv2_CM.so -L$(KD_DIR) -o "$@" "$<" -lEGL'
+endif
+
+ifeq ($(TARGET),entrynav2)
+DOWNLOADS ?= build/dl
+$(BUILD_DIR)/zImage: $(wildcard guest/entrynav2/kernel/*) | $(BUILD_DIR)
+	guest/entrynav2/kernel/build.sh "$(abspath $(DOWNLOADS))" "$(abspath build/entrynav2-kernel)" "$(abspath $@)" > build/kernel.log 2>&1 || { tail -30 build/kernel.log; exit 1; }
 endif
 
 ifeq ($(TARGET),evo)

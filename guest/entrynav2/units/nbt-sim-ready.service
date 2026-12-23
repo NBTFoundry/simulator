@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=The simulator: SSH from the PC, and the word that the unit is up
+After=iptables.service iptables-firewall.service sshdgenkeys.service sshd.socket net-init.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/nbt-sim/bin/sim-ready

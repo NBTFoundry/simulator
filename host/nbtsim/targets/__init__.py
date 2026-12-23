@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from .base import TargetSpec
+from .entrynav2 import ENTRYNAV2_TARGET
 from .evo import EVO_TARGET
 from .nbt import NBT_TARGET
 
 TARGETS = {
     EVO_TARGET.id: EVO_TARGET,
     NBT_TARGET.id: NBT_TARGET,
+    ENTRYNAV2_TARGET.id: ENTRYNAV2_TARGET,
 }
 
 

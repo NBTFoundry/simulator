@@ -1,0 +1,74 @@
+SPDX-License-Identifier: GPL-2.0-only
+Linux 3.12.25 on QEMU's "virt" board, for the EntryNav2 simulator:
+the board's clocks (serial port, real-time clock), restart and power-off through PSCI,
+and simshm=<size>@<address>, memory kept out of the kernel's hands but mapped through
+/dev/mem as ordinary cached memory (the window to the PC's compositor).
+
+--- a/arch/arm/mach-virt/virt.c
++++ b/arch/arm/mach-virt/virt.c
+@@ -18,14 +18,56 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <linux/clk-provider.h>
++#include <linux/kernel.h>
++#include <linux/memblock.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_platform.h>
++#include <linux/pm.h>
++#include <linux/reboot.h>
+ #include <linux/smp.h>
+ 
+ #include <asm/mach/arch.h>
++#include <asm/opcodes-virt.h>
++
++static phys_addr_t simshm_base, simshm_size;
++
++static int __init simshm_param(char *p)
++{
++	simshm_size = memparse(p, &p);
++	if (*p == '@')
++		simshm_base = memparse(p + 1, &p);
++	return 0;
++}
++early_param("simshm", simshm_param);
++
++static void __init virt_reserve(void)
++{
++	if (simshm_base && simshm_size)
++		memblock_reserve(simshm_base, simshm_size);
++}
++
++static noinline void virt_psci(u32 function)
++{
++	register u32 r0 asm("r0") = function;
++
++	asm volatile(__HVC(0) : "+r" (r0) : : "r1", "r2", "r3", "memory");
++}
++
++static void virt_restart(enum reboot_mode mode, const char *cmd)
++{
++	virt_psci(0x84000009);	/* SYSTEM_RESET */
++}
++
++static void virt_power_off(void)
++{
++	virt_psci(0x84000008);	/* SYSTEM_OFF */
++}
+ 
+ static void __init virt_init(void)
+ {
++	of_clk_init(NULL);
++	pm_power_off = virt_power_off;
+ 	of_platform_populate(NULL, of_default_bus_match_table, NULL, NULL);
+ }
+ 
+@@ -36,6 +78,8 @@
+ };
+ 
+ DT_MACHINE_START(VIRT, "Dummy Virtual Machine")
++	.reserve	= virt_reserve,
+ 	.init_machine	= virt_init,
++	.restart	= virt_restart,
+ 	.dt_compat	= virt_dt_match,
+ MACHINE_END

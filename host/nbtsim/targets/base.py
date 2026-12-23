@@ -72,6 +72,9 @@ class TargetSpec:
     # card in pci_addrs["wifi"]); its port 8080 is forwarded to SimSupervisor.phone_port.
     phone_ip: str = ""
 
+    # "qnx", or "linux": the EntryNav2 (entrynav2.py makes its disks and QEMU's command).
+    os: str = "qnx"
+
     @property
     def plugins_dir(self) -> str:
         return f"{self.hmi_root}/Plugins"

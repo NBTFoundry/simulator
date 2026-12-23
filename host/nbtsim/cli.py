@@ -18,7 +18,7 @@ from .qmp import QmpClient
 from .release_check import add_parser as add_release_check_parser
 from .setup_cmd import add_get_manager_parser, add_parser as add_setup_parser
 from .ssh_util import interactive_ssh, wait_for_ssh
-from .targets import get_target
+from .targets import TARGETS, get_target
 
 
 def _state_path(cache_dir: str, profile: str) -> str:
@@ -44,6 +44,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         minimal_opt=args.minimal_opt,
         full_opt=args.full_opt,
         rebuild_qcow2=not args.skip_qcow2,
+        psdzdata=args.psdzdata,
     )
     print(f"Initialized target '{target.id}' in {cache}")
     return 0
@@ -107,7 +108,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         else:
             print(f"{target.display_name} [{args.profile}] ready (OPT_DEBUG stopped)")
         print(f"Serial log: {sup.serial_log_path}")
-        print(f"QMP socket: {sup.qmp_sock}")
+        print(f"QMP socket: {sup.qmp_sock}", flush=True)
         while sup.proc and sup.proc.poll() is None:
             time.sleep(0.5)
     finally:
@@ -202,7 +203,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--target", default=argparse.SUPPRESS, choices=["evo", "nbt"], help="Head unit target")
+    common.add_argument("--target", default=argparse.SUPPRESS, choices=sorted(TARGETS), help="Head unit target")
     common.add_argument("--cache-root", default=argparse.SUPPRESS, help="Cache directory for images & keys")
 
     p = argparse.ArgumentParser(
@@ -224,6 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="A copy of the unit's /etc, which iDrive needs (default: setup's). Accounts and SSH keys "
         "are left out; the simulator's own files win",
     )
+    pi.add_argument("--psdzdata", default=None, help="EntryNav2: BMW's flash data, the folder with swe/ (default: setup's)")
     pi.add_argument("--qnx-env", default=None, help="The QNX toolchain's folder (default: setup's)")
     pi.add_argument("--minimal-opt", action="store_true", help="NBT EVO without iDrive: a small image, quick to make")
     pi.add_argument("--full-opt", action="store_true", help="Include full /opt without pruning")

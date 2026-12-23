@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Optional
 
-from . import paths
+from . import entrynav2, paths
 from .gpu import GpuDaemon
 from .init_cmd import REPO_ROOT, target_cache_dir
 from .qcow2 import boot_args, create_cow_overlay, machine_args
@@ -161,11 +161,16 @@ class SimSupervisor:
 
     def start(self) -> None:
         os.makedirs(self.run_dir, exist_ok=True)
-        base_qcow2 = os.path.join(self.cache_dir, "base.qcow2")
-        if not os.path.exists(base_qcow2):
-            raise FileNotFoundError(f"Missing {base_qcow2}; run `nbt-sim init` first")
-        if self.fresh_overlay or not os.path.exists(self.overlay_path):
-            create_cow_overlay(base_qcow2, self.overlay_path)
+        disks = {"base.qcow2": self.overlay_path}
+        if self.target.os == "linux":
+            disks = {"system.qcow2": self.overlay_path, "data.qcow2": os.path.join(self.run_dir, "data.qcow2")}
+        fresh = self.fresh_overlay or not all(os.path.exists(p) for p in disks.values())
+        for name, overlay in disks.items():
+            base = os.path.join(self.cache_dir, name)
+            if not os.path.exists(base):
+                raise FileNotFoundError(f"Missing {base}; run `nbt-sim init --target {self.target.id}` first")
+            if fresh:
+                create_cow_overlay(base, overlay)
 
         # Ensure ivshmem backing file exists before starting GPU daemon and QEMU.
         min_shm = self.target.ivshmem_size_mb * 1024 * 1024
@@ -193,7 +198,9 @@ class SimSupervisor:
         if os.path.exists(self.qmp_sock):
             os.unlink(self.qmp_sock)
 
-        cmd = build_qemu_cmd(
+        cmd = entrynav2.qemu_cmd(
+            self.target, self.cache_dir, self.run_dir, self.ssh_port, self.qmp_sock, self.shm_path,
+        ) if self.target.os == "linux" else build_qemu_cmd(
             target=self.target,
             cache_dir=self.cache_dir,
             run_dir=self.run_dir,

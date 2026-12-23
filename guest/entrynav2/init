@@ -1,0 +1,66 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# The EntryNav2 simulator's first program, instead of the unit's own (/sbin/init, which
+# loads drivers for hardware that is not here). It prepares what that one prepares, then
+# starts the unit's systemd. This folder, /nbt-sim, is a disk of its own: the unit's
+# files stay as they are, and what differs is mounted over them.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+log() { echo "nbt-sim: $*" > /dev/kmsg; }
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o mode=620,gid=5 devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=755 tmpfs /run
+mount -t tmpfs tmpfs /media
+mount -t tmpfs tmpfs /var/volatile
+mount -t tmpfs -o mode=755 tmpfs /sys/fs/cgroup
+mkdir -p /sys/fs/cgroup/systemd /run/system/0 /run/systemd/system /run/lock /tmp/logdata/coredump \
+    /tmp/bootwart /var/volatile/log /var/volatile/tmp /var/volatile/lib /var/volatile/cache
+mount -t cgroup -o none,name=systemd cgroup /sys/fs/cgroup/systemd
+chmod 1777 /var/volatile/tmp
+# An unlocked unit: its SSH answers and its firewall lets it.
+touch /run/backdoor
+
+# The data partition under the name the unit's script mounts.
+ln -s /dev/vdc /dev/mmcblk0p2
+
+# Two network cards: sim0 is SSH from the PC, eth0 the car's.
+for card in $(cd /sys/class/net && ls -d eth*); do
+    case $(cat "/sys/class/net/$card/address") in
+        52:54:00:4e:42:01) ip link set "$card" name sim0 ;;
+        52:54:00:4e:42:02) car=$card ;;
+    esac
+done
+[ "$car" = eth0 ] || ip link set "$car" name eth0
+ip addr add 10.0.2.15/24 dev sim0
+ip link set sim0 up
+
+# systemd's units: the unit's, of which only those listed in services.conf are started,
+# and the simulator's own (units/).
+units=/run/nbt-sim/system
+mkdir -p "$units"
+cp -a /etc/systemd/system/. "$units"
+rm -rf "$units"/*.wants
+cp /nbt-sim/units/* "$units"
+while read -r target service; do
+    case $target in ''|'#'*) continue ;; esac
+    mkdir -p "$units/$target.wants"
+    for at in "$units" /lib/systemd/system /usr/lib/systemd/system; do
+        [ -e "$at/$service" ] && ln -s "$at/$service" "$units/$target.wants/$service" && break
+    done
+done < /nbt-sim/services.conf
+mount --bind "$units" /etc/systemd/system
+mount --bind /nbt-sim/shadow /etc/shadow
+
+# Programs of the simulator's that run before systemd, as the unit's display server does.
+for early in /nbt-sim/early/*; do
+    [ -x "$early" ] && "$early"
+done
+
+log "starting systemd"
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/session_bus_socket
+exec /lib/systemd/systemd
