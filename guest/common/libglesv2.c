@@ -106,15 +106,25 @@ int sim_gles_flush_swap(int swap_interval)
 
 /* glGetError costs a round trip to the host, and iDrive asks after nearly
  * every call (about 800 times a frame). NBT_SIM_GL_ERRORS=0 answers "no error"
- * here instead; sim-hmi sets it for iDrive. */
+ * here instead; NBT EVO's sim-hmi sets it for iDrive. The first errors a program is told of are in
+ * /tmp/sim-gl-errors.log, each with the code that asked. */
 GL_APICALL GLenum GL_APIENTRY glGetError(void)
 {
-    static int ask = -1;
+    static int ask = -1, told;
+    GLenum error;
     if (ask < 0) {
         const char *v = getenv("NBT_SIM_GL_ERRORS");
         ask = !(v && v[0] == '0');
     }
-    return ask ? sim_raw_glGetError() : 0 /* GL_NO_ERROR */;
+    error = ask ? sim_raw_glGetError() : 0 /* GL_NO_ERROR */;
+    if (error && told < 200) {
+        FILE *log = fopen("/tmp/sim-gl-errors.log", told++ ? "a" : "w");
+        if (log) {
+            fprintf(log, "%d: 0x%04X at %p\n", (int)getpid(), (unsigned)error, __builtin_return_address(0));
+            fclose(log);
+        }
+    }
+    return error;
 }
 
 void *sim_gles_get_proc(const char *name)
