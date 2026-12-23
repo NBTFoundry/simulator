@@ -43,8 +43,13 @@ ip link set dummy0 name icec0
 ip addr add 10.0.2.15/24 dev sim0
 ip link set sim0 up
 if [ -e /sys/class/net/wlan0 ]; then
-    ip addr add 172.16.222.1/24 dev wlan0
+    # As the unit's Wi-Fi service, which has no radio here: its address, and the access point's
+    # settings where it leaves them.
+    ip addr add 172.16.222.49/28 dev wlan0
     ip link set wlan0 up
+    mkdir -p /tmp/wland
+    printf 'interface=wlan0\nssid=NBT-SIM\nwpa_passphrase=simulator\n' > /tmp/wland/ap.conf
+    chmod 600 /tmp/wland/ap.conf
 fi
 
 # systemd's units: the unit's, of which only those listed in services.conf are started,

@@ -48,7 +48,7 @@
  *   sim-most ctl clock <seconds>         the guest's clock: local time, counted from 1970
  *   sim-most ctl comm <state>            communication state (1 = up)
  *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
- *   sim-most ctl push                    its press
+ *   sim-most ctl push [down|up]          its press (down, up: held until up)
  *   sim-most ctl tilt up|down|left|right
  *   sim-most ctl key menu|back|option [down|up]  its keys (down, up: held until up)
  *   sim-most ctl conn build|remove <id>  an audio connection (hex): what a driver picking a

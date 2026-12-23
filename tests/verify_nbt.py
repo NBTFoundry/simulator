@@ -28,8 +28,10 @@ import sys
 import tempfile
 import time
 
-from simtest import LAUNCHER, Background, bootstrap_manager, check, release_info, ssh_ok, ssh_rc, wait_until
+from simtest import LAUNCHER, Background, bootstrap_manager, check, release_info, ssh_ok, ssh_rc, wait_until, wav_tone
 
+from nbtsim import drive  # noqa: E402
+from nbtsim.drive import hmi_signal, stop_gui  # noqa: E402
 from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.manager import newest_release  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package  # noqa: E402
@@ -83,35 +85,9 @@ def shot(sup: SimSupervisor, shots: str, name: str) -> dict:
     return sup.gpu.screenshot(os.path.join(shots, name))
 
 
-def wav_tone(path: str) -> tuple[int, int, int]:
-    """QEMU's WAV of the sound card so far (44-byte header, then s16 stereo): frames,
-    frames louder than 64, peak."""
-    data = open(path, "rb").read()[44:] if os.path.exists(path) else b""
-    samples = memoryview(data[: len(data) // 4 * 4]).cast("h")
-    loud = peak = 0
-    for i in range(0, len(samples), 2):
-        level = max(abs(samples[i]), abs(samples[i + 1]))
-        loud += level > 64
-        peak = max(peak, level)
-    return len(samples) // 2, loud, peak
-
-
-def hmi_signal(sup: SimSupervisor, text: bytes) -> None:
-    """What the plugin writes when iDrive opens or leaves the manager's entry."""
-    ssh_ok(sup, "umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi", stdin_data=text)
-
-
 def start_gui(sup: SimSupervisor) -> None:
-    ssh_ok(sup, f"rm -f /tmp/mgr.log /dev/shmem/nbt-manager-hmi; ({LAUNCHER} --open >/tmp/mgr.log 2>&1 &); echo STARTED")
-    up = wait_until(lambda: ssh_rc(sup, "test -e /dev/shmem/nbt-manager-gui-live")[0] == 0, 20.0)
-    if not up:
-        print("\n".join(ssh_rc(sup, "cat /tmp/mgr.log; ls /dev/shmem; pidin ar; sloginfo")[1:])[-6000:], flush=True)
-    check(up, "the manager's GUI is up (/dev/shmem/nbt-manager-gui-live)")
-
-
-def stop_gui(sup: SimSupervisor) -> None:
-    ssh_rc(sup, "slay -s TERM nbt-manager-launcher nbt-manager-gui 2>/dev/null; rm -f /dev/shmem/nbt-manager-hmi; true")
-    wait_until(lambda: ssh_rc(sup, "test ! -e /dev/shmem/nbt-manager-gui-live")[0] == 0, 10.0)
+    drive.start_gui(sup, show=False)
+    check(True, "the manager's GUI is up (/dev/shmem/nbt-manager-gui-live)")
 
 
 def gate_opt_debug(target_id: str, cache_root: str) -> None:

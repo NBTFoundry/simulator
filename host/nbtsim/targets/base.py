@@ -71,6 +71,7 @@ class TargetSpec:
     # The address on which the phone reaches the manager (the unit's Wi-Fi, a second
     # card in pci_addrs["wifi"]); its port 8080 is forwarded to SimSupervisor.phone_port.
     phone_ip: str = ""
+    phone_prefix: int = 24
 
     # "qnx", or "linux": the EntryNav2 (entrynav2.py makes its disks and QEMU's command).
     os: str = "qnx"

@@ -16,6 +16,7 @@ simshm= and mapped through /dev/mem in the guest.
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import os
 import shutil
@@ -169,9 +170,9 @@ def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_so
         "-device", f"virtio-net-device,netdev=sim,mac={SIM_CARD}",
     ]
     if target.phone_ip and phone_port:
-        net = target.phone_ip.rsplit(".", 1)[0]
+        net = ipaddress.ip_interface(f"{target.phone_ip}/{target.phone_prefix}").network
         cmd += [
-            "-netdev", f"user,id=wifi,net={net}.0/24,host={net}.2,restrict=on,"
+            "-netdev", f"user,id=wifi,net={net},host={net[2]},dns={net[3]},dhcpstart={net[4]},restrict=on,"
                        f"hostfwd=tcp:{target.default_ssh_host}:{phone_port}-{target.phone_ip}:8080",
             "-device", f"virtio-net-device,netdev=wifi,mac={WIFI_CARD}",
         ]

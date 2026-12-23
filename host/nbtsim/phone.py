@@ -32,17 +32,19 @@ def _openssl(*args: str, data: Optional[bytes] = None) -> bytes:
 
 
 class SimPhone:
-    """One phone with its own P-256 key (a temporary file, removed by close())."""
+    """One phone with its own P-256 key: `key`, a file kept for the next time, else a temporary
+    one that close() removes."""
 
-    def __init__(self, sup: SimSupervisor, name: str = "Simulator phone") -> None:
+    def __init__(self, sup: SimSupervisor, name: str = "Simulator phone", key: str = "") -> None:
         if not sup.phone_port:
             raise RuntimeError(f"target {sup.target.id} has no phone Wi-Fi")
         self.sup = sup
         self.name = name
         self.host = f"{sup.target.phone_ip}:8080"  # the Host header the manager expects
         self._dir = tempfile.TemporaryDirectory(prefix="nbt-sim-phone-")
-        self.key = os.path.join(self._dir.name, "phone.pem")
-        _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", self.key)
+        self.key = key or os.path.join(self._dir.name, "phone.pem")
+        if not os.path.exists(self.key):
+            _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", self.key)
         self.public = _openssl("pkey", "-in", self.key, "-pubout", "-outform", "DER")[-65:]
         self.id = hashlib.sha256(self.public).hexdigest()
         self._nonce: Optional[str] = None
@@ -175,7 +177,8 @@ def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: 
     status, data = phone.request("POST", "/v1/upload", body, timeout=timeout)
     log(f"upload {os.path.basename(package)}: HTTP {status} {data.decode('utf-8', 'replace').strip()}")
     if status != 202:
-        return data.decode("utf-8", "replace").rstrip("\n").split("\t")
+        why = phone.status()  # the answer itself is one word for every reason
+        return why if why[1:2] == ["failed"] else data.decode("utf-8", "replace").rstrip("\n").split("\t")
     last = [""]
 
     def settled() -> bool:

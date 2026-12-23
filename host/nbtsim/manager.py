@@ -76,11 +76,12 @@ DOWNLOADS = f"https://github.com/{REPOSITORY}/releases/download"
 PUBLIC_KEY = os.path.join(RELEASES, "manager-public.pem")
 
 
-def manager_public_key() -> str:
-    """The key the releases are signed for: NBT_SIM_MANAGER_KEY, the one of a developer's own
-    builds, or the published releases' (fetch_release)."""
+def manager_public_key(release: str = "") -> str:
+    """The key a release is signed for: NBT_SIM_MANAGER_KEY, the manager-public.pem beside it (the
+    downloaded ones have it), the one of a developer's own builds, or the published releases'."""
     own = os.path.expanduser("~/.local/share/nbt-manager/keys/manager-public.pem")
-    path = os.environ.get("NBT_SIM_MANAGER_KEY") or (own if os.path.exists(own) else PUBLIC_KEY)
+    beside = os.path.join(os.path.dirname(os.path.abspath(release)), "manager-public.pem")
+    path = os.environ.get("NBT_SIM_MANAGER_KEY") or next(filter(os.path.exists, (*([beside] if release else []), own)), PUBLIC_KEY)
     if not os.path.exists(path):
         raise RuntimeError("no public key of NBT Manager's releases: ./bin/nbt-sim get-manager")
     return path
@@ -132,7 +133,7 @@ def bootstrap_manager(
     `--bootstrap-manager` with the public key and `release` on its input."""
     launcher, _, _ = release_info(launcher_from)
     _, fields, sha = release_info(release)
-    key = open(manager_public_key(), "rb").read()
+    key = open(manager_public_key(release), "rb").read()
     rel = open(release, "rb").read()
     staging = f"/tmp/nbt-manager-{secrets.token_hex(12)}"
     rc, out, err = ssh_rc(
@@ -179,6 +180,22 @@ def update_manager(sup: SimSupervisor, release: str, timeout: float = 300.0) -> 
 def install_manager(sup: SimSupervisor, release: str) -> str:
     """The release put on the unit as the installer does it, an update when a manager is there
     already; its version. iDrive loads it at its next start."""
+    version = _install(sup, release)
+    with open(os.path.join(sup.run_dir, "manager"), "w", encoding="utf-8") as fh:
+        fh.write(version)
+    return version
+
+
+def installed_version(sup: SimSupervisor) -> str:
+    """The version install_manager last put on this disk."""
+    try:
+        with open(os.path.join(sup.run_dir, "manager"), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "(kept disk)"
+
+
+def _install(sup: SimSupervisor, release: str) -> str:
     version = release_info(release)[1].get("version", "?")
     linux = sup.target.os == "linux"
     if linux:

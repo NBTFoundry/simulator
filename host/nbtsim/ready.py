@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""The window's fast start (`nbt-sim app`): its first start boots the unit, installs the
+"""The fast start (`nbt-sim app`, `nbt-sim up`): the first start boots the unit, installs the
 manager, and saves a snapshot once the screen is up; the next ones go on from there.
 
 The snapshot is of use with what it was saved with only: the image, the release, QEMU and
@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Callable, Optional
 
-from .gpu import DEFAULT_GPU_BIN
+from .gpu import DEFAULT_GPU_BIN, gpu_rpc
 from .qemu import SimSupervisor
 
 NAME = "ready"
@@ -43,7 +43,8 @@ class ReadyStart:
         return {
             "release": _sha256(self.release) if self.release else None,
             "qemu": qemu.stdout.splitlines()[:1],
-            "command": self.sup.command(),
+            # A window and a headless unit differ in where QEMU's sound goes: no part of the unit.
+            "command": ["audiodev" if "id=snd0" in word and "," in word else word for word in self.sup.command()],
             "window": _sha256(DEFAULT_GPU_BIN),
             "image": self._image(),
         }
@@ -80,14 +81,14 @@ class ReadyStart:
 
     def booted(self) -> None:
         """The picture so far is the boot's."""
-        self.boot_picture = self._picture()
+        self.boot_picture = self.picture()
 
     def wait(self, timeout: float, going_on: Callable[[], bool]) -> bool:
         """Until the screen is up; False: not in that time, or `going_on` said no."""
         deadline = time.monotonic() + timeout
         last, since, busy = self.boot_picture, time.monotonic(), self._cpu()
         while time.monotonic() < deadline and going_on():
-            picture, now, cpu = self._picture(), time.monotonic(), self._cpu()
+            picture, now, cpu = self.picture(), time.monotonic(), self._cpu()
             up = difference(picture, self.boot_picture) > OTHER and len(set(picture)) >= COLOURS
             if not up or difference(picture, last) > SAME or cpu - busy > BUSY * QUIET:
                 last, since, busy = picture, now, cpu
@@ -96,16 +97,16 @@ class ReadyStart:
             time.sleep(0.5)
         return False
 
-    def _picture(self) -> list[bytes]:
+    def picture(self) -> list[bytes]:
         with tempfile.TemporaryDirectory(prefix="nbt-sim-ready-") as folder:
             path = os.path.join(folder, "screen.bmp")
-            self.sup.gpu.screenshot(path)  # type: ignore[union-attr]
+            gpu_rpc(self.sup.gpu_sock, {"cmd": "screenshot", "path": path})
             with open(path, "rb") as fh:
                 return some_points(fh.read())
 
     def _cpu(self) -> float:
         """Seconds of processor time QEMU has used."""
-        with open(f"/proc/{self.sup.proc.pid}/stat", encoding="utf-8") as fh:  # type: ignore[union-attr]
+        with open(f"/proc/{self.sup.pid}/stat", encoding="utf-8") as fh:
             fields = fh.read().rsplit(")", 1)[1].split()
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
@@ -120,4 +121,6 @@ def some_points(bmp: bytes) -> list[bytes]:
 
 def difference(one: list[bytes], other: list[bytes]) -> float:
     """The part of the points that are not the same."""
+    if len(one) != len(other):  # none yet
+        return 1.0
     return sum(a != b for a, b in zip(one, other)) / max(1, len(one))

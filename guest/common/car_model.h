@@ -156,14 +156,19 @@ static void controller_report(void *to, uint8_t inst, uint16_t fn, const uint8_t
     if (car_store(0xe5, inst, fn, data, len, &v) >= 0) car_report(to, v);
 }
 
-/* `key <name> [down|up]`: the key's index in kKeys, and whether it is pressed (1),
- * released (0) or both, a press then a release (-1); -1 for no such key. */
+/* `[down|up]` after `push` or a key: pressed (1), released (0) or both, a press then a
+ * release (-1); -2 for another word. */
+static int held_arg(const char *rest) {
+    rest += strspn(rest, " \t");
+    return !*rest ? -1 : !strcmp(rest, "down") ? 1 : !strcmp(rest, "up") ? 0 : -2;
+}
+
+/* `key <name> [down|up]`: the key's index in kKeys; -1 for no such key. */
 static int key_arg(const char *arg, int *state) {
     static const char *const kKeys[] = { "menu", "back", "option" };
     size_t n = strcspn(arg, " \t");
-    const char *rest = arg + n + strspn(arg + n, " \t");
     int i;
-    *state = !*rest ? -1 : !strcmp(rest, "down") ? 1 : !strcmp(rest, "up") ? 0 : -2;
+    *state = held_arg(arg + n);
     if (*state == -2) return -1;
     for (i = 0; i < 3; i++)
         if (strlen(kKeys[i]) == n && !strncmp(arg, kKeys[i], n)) return i;
@@ -179,12 +184,17 @@ static int key_arg(const char *arg, int *state) {
  * 8 left), cluster (1E the press, sensor 1; 1D the tilt; 00 the hard keys, sensor bit
  * 1 MENU, 2 BACK, 4 OPTION), sensor).
  */
-static void ccs_button(void *to, uint8_t *counter, uint8_t direction, uint8_t cluster, uint8_t sensor) {
-    uint8_t b[7] = { 0, 0, 0, 1, 0, 0, 0 };
-    b[0] = (*counter)++; b[4] = direction; b[5] = cluster; b[6] = sensor;
-    controller_report(to, 0x01, 0xc20, b, sizeof b);
-    b[0] = (*counter)++; b[3] = 0; b[4] = 0;
-    controller_report(to, 0x01, 0xc20, b, sizeof b);
+static void ccs_button(void *to, uint8_t *counter, int state, uint8_t direction, uint8_t cluster, uint8_t sensor) {
+    uint8_t b[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    b[5] = cluster; b[6] = sensor;
+    if (state != 0) {
+        b[0] = (*counter)++; b[3] = 1; b[4] = direction;
+        controller_report(to, 0x01, 0xc20, b, sizeof b);
+    }
+    if (state != 1) {  /* held: up by a later command */
+        b[0] = (*counter)++; b[3] = 0; b[4] = 0;
+        controller_report(to, 0x01, 0xc20, b, sizeof b);
+    }
 }
 
 static int controller_command(void *to, const char *cmd, const char *arg) {
@@ -197,21 +207,17 @@ static int controller_command(void *to, const char *cmd, const char *arg) {
         knob[0] = counter++; knob[3] = (uint8_t)(position >> 8); knob[4] = (uint8_t)position;
         controller_report(to, 0x01, 0xc10, knob, sizeof knob);
     } else if (!strcmp(cmd, "push")) {
-        ccs_button(to, &counter, 0, 0x1e, 0x01);
+        int state = held_arg(arg);
+        if (state == -2) return -1;
+        ccs_button(to, &counter, state, 0, 0x1e, 0x01);
     } else if (!strcmp(cmd, "tilt")) {
         uint8_t d = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 2 : !strcmp(arg, "down") ? 4 : !strcmp(arg, "left") ? 8 : 0;
         if (!d) return -1;
-        ccs_button(to, &counter, d, 0x1d, 0);
+        ccs_button(to, &counter, -1, d, 0x1d, 0);
     } else if (!strcmp(cmd, "key")) {
         int state, k = key_arg(arg, &state);
-        uint8_t b[7] = { 0, 0, 0, 0, 0, 0, 0 };
         if (k < 0) return -1;
-        if (state < 0) {
-            ccs_button(to, &counter, 0, 0, (uint8_t)(1u << k));
-        } else {  /* held: down now, up by a later command */
-            b[0] = counter++; b[3] = (uint8_t)state; b[6] = (uint8_t)(1u << k);
-            controller_report(to, 0x01, 0xc20, b, sizeof b);
-        }
+        ccs_button(to, &counter, state, 0, 0, (uint8_t)(1u << k));
     } else return 0;
     return 1;
 }
@@ -219,11 +225,17 @@ static int controller_command(void *to, const char *cmd, const char *arg) {
 static int controller_command(void *to, const char *cmd, const char *arg) {
     static uint16_t position = 100;
     static uint8_t counter;
+    static int held;  /* the knob: every report of it says so, one of a turn too */
     uint8_t knob[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, keys[7] = { 0, 0, 0, 0, 0, 0, 0 };
     int press = 0, tilt = 0, key = -1, state = -1;
 
     if (!strcmp(cmd, "turn")) position = (uint16_t)(position + atoi(arg));
-    else if (!strcmp(cmd, "push")) press = 1;
+    else if (!strcmp(cmd, "push")) {
+        state = held_arg(arg);
+        if (state == -2) return -1;
+        held = state == 1;
+        press = state < 0;
+    }
     else if (!strcmp(cmd, "tilt")) {
         tilt = !strcmp(arg, "up") ? 1 : !strcmp(arg, "right") ? 4 : !strcmp(arg, "down") ? 7 : !strcmp(arg, "left") ? 10 : 0;
         if (!tilt) return -1;
@@ -244,10 +256,10 @@ static int controller_command(void *to, const char *cmd, const char *arg) {
         return 1;
     }
     knob[0] = counter++; knob[1] = (uint8_t)(position >> 8); knob[2] = (uint8_t)position;
-    knob[3] = (uint8_t)press; knob[4] = (uint8_t)tilt;
+    knob[3] = (uint8_t)(press || held); knob[4] = (uint8_t)tilt;
     controller_report(to, 0x03, 0xc46, knob, sizeof knob);
     if (press || tilt) {
-        knob[0] = counter++; knob[3] = knob[4] = 0;
+        knob[0] = counter++; knob[3] = (uint8_t)held; knob[4] = 0;
         controller_report(to, 0x03, 0xc46, knob, sizeof knob);
     }
     return 1;

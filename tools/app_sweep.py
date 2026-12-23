@@ -41,14 +41,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
-import json
 import os
 import re
 import subprocess
 import sys
 import time
-import urllib.request
 from typing import Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,48 +55,15 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
-from nbtsim import fill, known, selftest  # noqa: E402
+from nbtsim import catalog, drive, fill, known, selftest  # noqa: E402
+from nbtsim.drive import DEBUG_LOG, back_to_apps, context, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
-
-CATALOG = "https://nbtfoundry.github.io/catalog.json"
-APPS = os.path.expanduser("~/.cache/nbt-sim/apps/catalog")
-PLATFORMS = {"nbt": "qnx6.5-x86", "evo": "qnx6.5-armle-v7"}
-
-
-def catalog_packages(url: str, platform: str, only: list[str]) -> list[str]:
-    """The newest release's package of each application the catalog lists for the platform."""
-    with urllib.request.urlopen(url, timeout=30) as response:
-        catalog = json.load(response)
-    apps = catalog.get("platforms", {}).get(platform, {}).get("apps") if platform != "qnx6.5-armle-v7" else None
-    apps = apps if apps is not None else catalog["apps"]
-    os.makedirs(APPS, exist_ok=True)
-    paths = []
-    for app in apps:
-        if app["id"] == "manager" or not app.get("releases") or (only and app["id"] not in only):
-            continue
-        files = [f for f in app["releases"][0]["files"] if f["name"].endswith(".nbt")]
-        if not files:
-            continue
-        f = files[0]
-        path = os.path.join(APPS, f["name"])
-        if not (os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == f["sha256"]):
-            print(f"downloading {f['name']}", flush=True)
-            with urllib.request.urlopen(f["url"], timeout=300) as response:
-                data = response.read()
-            if hashlib.sha256(data).hexdigest() != f["sha256"]:
-                raise SystemExit(f"{f['name']}: SHA-256 differs from the catalog's")
-            with open(path + ".part", "wb") as out:
-                out.write(data)
-            os.replace(path + ".part", path)
-        paths.append(path)
-    return paths
-
 
 def loud_frames(sup: SimSupervisor) -> int:
     """Sound so far, as frames louder than 64."""
     if sup.target.qemu_sound:
-        from verify_nbt import wav_tone
+        from simtest import wav_tone
 
         return wav_tone(os.path.join(sup.run_dir, "sound.wav"))[1]
     return int(sup.gpu.audio().get("loud_frames", 0)) if sup.gpu else 0
@@ -128,26 +92,11 @@ def source_back(sup: SimSupervisor) -> Optional[bool]:
     return wait_for(lambda: sorted(connections(sup)) == sorted(["0x1c1", MUSIC]), 15.0)
 
 
-def gui_live(sup: SimSupervisor) -> bool:
-    return ssh_rc(sup, "test -e /dev/shmem/nbt-manager-gui-live")[0] == 0
-
-
-CONTEXT = re.compile(r"StateID=(\d+), FocusIndex=(\d+), ListIndex=(\d+)")
-DEBUG_LOG = "/var/opt/nbt-manager/manager/debug.log"
-SCREEN = re.compile(r"gui\[\d+\] screen \S+ -> ([^\s:]+)")  # its lines on what it shows
-
-
-def context(sup: SimSupervisor) -> Optional[tuple[int, ...]]:
-    """iDrive's screen (state) and focus, as its stand-in MOST service last saw them (NBT EVO)."""
-    found = CONTEXT.search(ssh_rc(sup, "cat /tmp/hmi-context", timeout=60.0)[1])
-    return tuple(int(x) for x in found.groups()) if found else None
-
-
 def start_idrive(sup: SimSupervisor) -> int:
     """NBT EVO: iDrive started with the manager's plugin and shim, as the unit starts it; the
     focus id of the manager's entry in Media/Radio."""
-    ssh_rc(sup, f"umask 077; : > {DEBUG_LOG}; rm -f /tmp/hmi.log; "
-                "( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
+    ssh_rc(sup, f": > {DEBUG_LOG}")
+    drive.start_screen(sup, True, True)
 
     def ready() -> bool:
         if "rc=" in ssh_rc(sup, "cat /tmp/hmi.log", timeout=60.0)[1]:
@@ -158,62 +107,7 @@ def start_idrive(sup: SimSupervisor) -> int:
     if not wait_for(ready, 480.0, 5.0):
         raise SystemExit("app_sweep: iDrive's main menu with the manager's shim did not come up")
     time.sleep(15.0)  # its applications finish starting
-    trace = ssh_rc(sup, "cat /tmp/hmi-trace.log", timeout=300.0)[1]
-    fid = re.search(r"Assigned new FID (\d+) for <app 'NbtManager', RemoteId: 1>", trace)
-    if not fid:
-        raise SystemExit("app_sweep: iDrive did not list the manager's entry")
-    return int(fid.group(1))
-
-
-ENTRY_SEARCH = 180.0  # an application that still holds iDrive takes the knob: do not turn for long
-
-
-def show_manager(sup: SimSupervisor, entry: int = 0) -> None:
-    """The manager on the screen, as iDrive's entry opens it (NBT EVO: from Media/Radio with the
-    controller, `entry` its focus id; NBT: the plugin's signal)."""
-    from verify_nbt import hmi_signal, start_gui, stop_gui
-
-    if not entry:
-        if not gui_live(sup):
-            stop_gui(sup)
-            start_gui(sup)
-        hmi_signal(sup, b"1 show\n")
-        time.sleep(2.0)
-        return
-    if gui_live(sup):
-        return
-    for _ in range(3):  # Media/Radio: the main menu's first tile
-        if (context(sup) or (0,))[0] == 20:
-            break
-        ctl(sup, "push")
-        wait_for(lambda: (context(sup) or (0,))[0] == 20, 20.0)
-
-    def on_entry() -> bool:
-        step, still, end = 1, 0, time.monotonic() + ENTRY_SEARCH
-        while time.monotonic() < end:
-            ctx = context(sup)
-            if ctx and ctx[0] == 20 and ctx[1] == entry:
-                return True
-            ctl(sup, f"turn {step}")
-            still = 0 if wait_for(lambda: context(sup) != ctx, 10.0, 1.0) else still + 1
-            if still == 2:  # an end of the list (one turn may be lost): the other way
-                step, still = -step, 0
-            time.sleep(0.5)  # the focus settles
-        return False
-
-    if not on_entry():
-        raise RuntimeError(f"the knob did not reach the manager's entry {entry} (iDrive at {context(sup)})")
-    for _ in range(3):  # a press while iDrive still settles (an application just ended) is lost
-        ctl(sup, "push")
-        if wait_for(lambda: gui_live(sup), 30.0):
-            break
-        if not on_entry():
-            break
-    else:
-        raise RuntimeError(f"the manager did not open from iDrive's entry (iDrive at {context(sup)})")
-    if not gui_live(sup):
-        raise RuntimeError(f"the manager did not open from iDrive's entry (iDrive at {context(sup)})")
-    time.sleep(5.0)
+    return drive.entry_of(sup)
 
 
 def crashes(phone: SimPhone, app: str) -> list[str]:
@@ -256,19 +150,10 @@ def stop(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> str:
         except OSError:
             return None
 
-    ctl(sup, "key back down")
-    start = time.monotonic()
-    try:
-        while time.monotonic() - start < 6.5:
-            if running() is False:
-                break
-            time.sleep(0.3)
-    finally:
-        ctl(sup, "key back up")
-    held = time.monotonic() - start
+    held = drive.leave_app(sup, lambda: running() is False)
     if held >= 4.5:
         time.sleep(2.0)
-        show_manager(sup, entry)  # the forced escape closed it
+        open_manager(sup, entry)  # the forced escape closed it
     if wait_for(lambda: running() is False, 15.0):
         return "BACK" if held < 4.5 else "BACK held 5 s"
     return ""
@@ -288,13 +173,13 @@ def end_app(sup: SimSupervisor, phone: SimPhone, app: str, entry: int) -> bool:
         if left:
             ssh_rc(sup, f"kill -{signal} " + " ".join(left))
             wait_for(lambda: not pids(), seconds, 1.0)
-    show_manager(sup, entry)
+    open_manager(sup, entry)
     return wait_for(lambda: not phone.apps().get(app, ("", False))[1], 10.0)
 
 
 def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float, out: str, row: dict,
               entry: int) -> None:
-    show_manager(sup, entry)
+    open_manager(sup, entry)
     menu = sup.gpu.screenshot(os.path.join(out, "menu.png"))
     menu_bytes = open(menu["path"], "rb").read()
     before = phone.apps()
@@ -348,7 +233,7 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
     its report in selftest.md and selftest.txt."""
     print("\n== the manager's self test", flush=True)
     try:
-        show_manager(sup, entry)
+        open_manager(sup, entry)
         loud = loud_frames(sup)
         rows = selftest.run(phone, log=lambda text: print(f"  {text}", flush=True))
     except Exception as exc:
@@ -378,14 +263,14 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
 
 def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: str) -> str:
     """--fill: the menu with the applications there are, then with `count`; one line on both."""
-    show_manager(sup, entry)
+    open_manager(sup, entry)
     have, (idle, turning) = sorted(phone.apps()), fill.menu_cost(sup)
     print(f"  menu with {len(have)}: left alone {idle}, turning {turning} (% of a CPU)", flush=True)
     ctl(sup, "key back")  # closed, and opened on the new list
     wait_for(lambda: not gui_live(sup), 20.0)
     small = fill.fill(sup, have, count)  # the phone is answered while the manager is open
     started = time.monotonic()
-    show_manager(sup, entry)
+    open_manager(sup, entry)
     opened = time.monotonic() - started
     sup.gpu.screenshot(os.path.join(out, "filled.png"))
     idle, turning = fill.menu_cost(sup)
@@ -396,24 +281,6 @@ def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: 
     lasting = gui_live(sup)
     ok = listed == count and lasting
     return f"fill: {'OK' if ok else 'FAILED'}, {listed} of {count} listed, the menu {'stays open' if lasting else 'closed'}"
-
-
-def shown_screen(sup: SimSupervisor) -> str:
-    """The manager's screen, as its log says ("" before the first change)."""
-    found = SCREEN.findall(ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
-    return found[-1] if found else ""
-
-
-def back_to_apps(sup: SimSupervisor) -> bool:
-    """The manager's Apps list on the screen again after the self test's results, where an uploaded
-    package's review does not show: BACK until its log says so (one more would close it)."""
-    for _ in range(5):
-        here = shown_screen(sup) or "apps"
-        if here == "apps":
-            return True
-        ctl(sup, "key back")
-        wait_for(lambda: shown_screen(sup) != here, 5.0, 0.5)
-    return shown_screen(sup) == "apps"
 
 
 def apps_summary(rows: list[dict], target: str) -> tuple[bool, str]:
@@ -456,7 +323,7 @@ def main() -> int:
     parser.add_argument("packages", nargs="*")
     parser.add_argument("--target", choices=("nbt", "evo"), default="nbt")
     parser.add_argument("--release", help="the manager release (default: the newest cached one)")
-    parser.add_argument("--catalog", default=CATALOG)
+    parser.add_argument("--catalog", default=catalog.CATALOG)
     parser.add_argument("--only", default="", help="application ids, comma-separated (catalog names' prefix)")
     parser.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
     parser.add_argument("--out", default=os.path.expanduser("~/.cache/nbt-sim/sweep"))
@@ -471,7 +338,7 @@ def main() -> int:
         raise SystemExit(f"app_sweep: target {args.target} has no phone Wi-Fi in the simulator yet")
     wanted = [w for w in args.only.split(",") if w]
     packages = [] if args.no_apps else [os.path.abspath(p) for p in args.packages] or \
-        catalog_packages(args.catalog, PLATFORMS[args.target], wanted)
+        catalog.packages(args.target, wanted, args.catalog)
     if wanted:
         packages = [p for p in packages if any(os.path.basename(p).startswith(w + "-") for w in wanted)]
     release = os.path.abspath(args.release) if args.release else newest_release(args.target)

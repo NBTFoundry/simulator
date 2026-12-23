@@ -85,7 +85,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   for the display. The terminal is 15 (Vehicle `05.00` TerminalStatus `21F` = `0A 00 00`): with
   none My Vehicle's screens say "Function currently not available". The controller is a value of the car too (FBlock E5.03; iDrive and the manager both read it):
   `sim-most ctl turn 2`, `turn -1`, `push`, `tilt up|down|left|right`, `key menu|back|option`
-  (`key back down`, then `key back up`: held between). A client registering the controller
+  (`key back down`, then `key back up`: held between; `push down`, `push up` too). A client registering the controller
   gets the knob's position (its base for counting turns), as the manager's GUI in a car has
   heard it before it is shown.
   The instrument cluster (KombiInterface `E0.00`) gives iDrive the time of day (`515`
@@ -259,7 +259,7 @@ after 3 s, the main menu after about 20. Everything under `guest/entrynav2/`; th
   (`NBT_TOOLCHAIN`: the toolchain with the Linux target); `nbt-sim app --target entrynav2
   --release <file>`, or a file dropped on the window, shows it. The manager's log is written once
   `/var/opt/nbt-manager/manager/debug.log` exists.
-- **The phone's Wi-Fi** is `wlan0`, 172.16.222.1, behind the unit's own packet filter; the PC
+- **The phone's Wi-Fi** is `wlan0`, 172.16.222.49/28 as the unit's Wi-Fi service gives it, behind the unit's own packet filter; the PC
   reaches the manager's port 8080 there on SSH's port + 6000 (`nbtsim.phone.SimPhone`).
 - **Not there**: USB, Bluetooth, navigation, and the online and telephone services (iDrive runs
   without them).

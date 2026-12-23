@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MPL-2.0
+# What needs no firmware: the packages setup.sh asks for in clean systems, the window's build, the
+# host tests, and the window with real keys on a display of its own (tests/verify_packages.sh).
+# The units themselves are tested with tests/run_all.py on a PC that has their files.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:25.10", "fedora:43", "archlinux:latest"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Submodules the window needs
+        run: |
+          https="-c url.https://github.com/.insteadOf=git@github.com:"
+          git $https submodule update --init --depth 1 third_party/sdk
+          git -C third_party/sdk $https submodule update --init --depth 1 third_party/OpenGL-Registry
+      - run: tests/verify_packages.sh ${{ matrix.image }}

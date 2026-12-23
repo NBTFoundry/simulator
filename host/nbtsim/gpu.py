@@ -96,7 +96,7 @@ class GpuDaemon:
         last_err: Exception | None = None
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"nbt-sim-gpu exited early (rc={self.proc.returncode}); see {self.log_path}")
+                raise RuntimeError(f"the picture did not start ({self.proc.returncode}): {self.last_words()}")
             if os.path.exists(self.ctrl_sock):
                 try:
                     st = self.status(timeout=2.0)
@@ -106,6 +106,12 @@ class GpuDaemon:
                     last_err = exc
             time.sleep(0.05)
         raise TimeoutError(f"nbt-sim-gpu control socket did not become ready: {last_err}")
+
+    def last_words(self) -> str:
+        """The end of its log."""
+        with open(self.log_path, encoding="utf-8", errors="replace") as fh:
+            lines = [line.strip().removeprefix("nbt-sim-gpu: ") for line in fh if line.strip()]
+        return "; ".join(lines[-2:]) or f"see {self.log_path}"
 
     def status(self, timeout: float = 5.0) -> dict[str, Any]:
         return gpu_rpc(self.ctrl_sock, {"cmd": "status"}, timeout=timeout)

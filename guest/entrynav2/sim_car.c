@@ -9,7 +9,7 @@
  * it has, and the car (guest/common/car_model.h). Commands come on /run/nbt-sim/car, one a
  * connection, from `sim-most` (sim_most_ctl.c), with the words of the other units' sim-most:
  *
- *   status | turn <steps> | push | tilt <way> | key menu|back|option [down|up]
+ *   status | turn <steps> | push [down|up] | tilt <way> | key menu|back|option [down|up]
  *   set <fblock> <inst> <function> [<bytes>...] | send <fblock> <inst> <function> <op> [<bytes>...]
  *   clock <seconds> | quiet 0|1
  *

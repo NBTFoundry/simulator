@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import mmap
 import os
+import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -17,6 +22,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
+from nbtsim import cli  # noqa: E402
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon, gpu_rpc  # noqa: E402
 from nbtsim import multiboot, paths, setup_cmd  # noqa: E402
@@ -291,6 +297,49 @@ class TestGpuAndCli(unittest.TestCase):
             finally:
                 daemon.stop()
 
+    def test_gpu_programs_do_not_share_vertex_arrays(self) -> None:
+        """An application leaves short arrays behind; iDrive's draws come after it, and use none."""
+        if not os.path.exists(DEFAULT_GPU_BIN):
+            self.skipTest("build/host/nbt-sim-gpu not built")
+        with open(os.path.join(os.path.dirname(os.path.dirname(DEFAULT_GPU_BIN)), "gl-stream", "gl_commands.h"),
+                  encoding="utf-8") as fh:
+            ids = {name: int(value) for name, value in re.findall(r"NBTGL_ID_(\w+) = (\d+)", fh.read())}
+        # common/sim_gpu_proto.h: SimGpuHeader.mailbox; the SDK's command buffer
+        mailbox, commands = 0x1000 + 800, 0x1000000 + (6 << 20)
+        create, run = 1, 3
+        with tempfile.TemporaryDirectory() as td:
+            shm = os.path.join(td, "ivshmem.bin")
+            daemon = GpuDaemon(shm_path=shm, ctrl_sock=os.path.join(td, "gpu.sock"),
+                               log_path=os.path.join(td, "gpu.log"), headless=True)
+            try:
+                daemon.start()
+                with open(shm, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as mem:
+                    def send(op: int, *args: int) -> int:
+                        seq = struct.unpack_from("<I", mem, mailbox + 4)[0] + 1
+                        struct.pack_into("<5I", mem, mailbox + 8, op, *args, *[0] * (4 - len(args)))
+                        struct.pack_into("<I", mem, mailbox, seq)
+                        end = time.monotonic() + 10
+                        while struct.unpack_from("<I", mem, mailbox + 4)[0] != seq:
+                            self.assertLess(time.monotonic(), end, "no answer")
+                            time.sleep(0.001)
+                        return struct.unpack_from("<i", mem, mailbox + 28)[0]
+
+                    def batch(surface: int, *words: int) -> int:
+                        struct.pack_into(f"<{len(words)}I", mem, commands, *words)
+                        return send(run, surface, len(words) * 4)
+
+                    draw = (ids["glDrawArrays"] << 16, 4, 0, 30)  # triangles from 30 vertices
+                    enable = (ids["glEnableVertexAttribArray"] << 16, 0)
+                    short = (0xFFF0 << 16, 0, 2, 0x1406, 0, 8, 0, 24, *[0] * 6)  # a client array, 3 vertices
+                    self.assertEqual(send(create, 1291, 64, 64, 8), 0)
+                    self.assertEqual(batch(1291, *enable, *short), 0)
+                    self.assertNotEqual(batch(1291, *draw), 0)  # its own: more than it sent
+                    self.assertEqual(send(create, 256, 64, 64, 8), 0)
+                    self.assertEqual(batch(256, *draw), 0)
+                self.assertEqual(daemon.status()["gl_refused"], 1)
+            finally:
+                daemon.stop()
+
     def test_gpu_audio_ring(self) -> None:
         """The guest's sound ring (common/sim_audio_proto.h) as sim-ioamp fills it, counted headless."""
         if not os.path.exists(DEFAULT_GPU_BIN):
@@ -356,6 +405,68 @@ class TestApp(unittest.TestCase):
                                                         "nbtfoundry-simulator.svg")))
 
 
+class TestUse(unittest.TestCase):
+    """The commands for a unit that runs."""
+
+    def ctl(self, *words: str) -> tuple[list[str], float]:
+        """What the unit's shell is given, and the seconds waited here."""
+        from nbtsim import use
+        given: list[str] = []
+        waited: list[float] = []
+
+        def shell(sup: object, command: str, **more: object) -> tuple[int, str, str]:
+            given.append(command)
+            return 0, "ok\n" * (command.count("&&") + 1), ""
+
+        sup = mock.Mock(target=get_target("nbt"))
+        with mock.patch.object(use, "attach", lambda args: sup), mock.patch.object(use, "ssh_rc", shell), \
+                mock.patch.object(use.time, "sleep", waited.append):
+            self.assertEqual(use.cmd_ctl(mock.Mock(words=list(words))), 0)
+        return given, sum(waited)
+
+    def test_steps_for_the_controller(self) -> None:
+        ctl = f"{get_target('nbt').controller} ctl"
+        self.assertEqual(self.ctl("turn", "-2", "push"), ([f"{ctl} turn -2 && {ctl} push"], 0))
+        self.assertEqual(self.ctl("hold", "back", "1.5"), ([f"{ctl} key back down", f"{ctl} key back up"], 1.5))
+        self.assertEqual(self.ctl("hold", "push", "1"), ([f"{ctl} push down", f"{ctl} push up"], 1.0))
+        self.assertEqual(self.ctl("menu", "wait", "2", "tilt", "left"), ([f"{ctl} key menu", f"{ctl} tilt left"], 2.0))
+        self.assertEqual(self.ctl("conn", "list"), ([f"{ctl} conn list"], 0))
+
+    def test_what_is_no_step(self) -> None:
+        for words in (("turn",), ("turn", "left"), ("push", "jump"), ("hold", "back"), ("tilt",)):
+            with self.assertRaises(RuntimeError, msg=words):
+                self.ctl(*words)
+
+    def test_a_unit_that_does_not_run_is_said(self) -> None:
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stderr(io.StringIO()) as said:
+            for command in (["status"], ["down"], ["open"], ["ctl", "push"], ["ssh", "true"], ["screenshot", "x.png"],
+                            ["snapshot", "list"], ["install", "doom"], ["apps"], ["leave"], ["log", "manager"]):
+                with self.assertRaises(SystemExit) as end:
+                    cli.main([*command[:1], "--target", "nbt", "--cache-root", root, *command[1:]])
+                self.assertIn("is not running. Start it: nbt-sim up", str(end.exception), command)
+        self.assertEqual(said.getvalue(), "")
+
+
+class TestReadme(unittest.TestCase):
+    def test_its_commands_are_there(self) -> None:
+        """Every ./bin/nbt-sim line and script in README is one the program knows."""
+        parser, found = cli.build_parser(), 0
+        for name in ("README.md", "docs/agents.md"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                lines = re.findall(r"^(?:\./bin/)?(nbt-sim|python3|\./setup\.sh) (.*)$", fh.read(), re.M)
+            for program, rest in lines:
+                words = shlex.split(rest, comments=True)
+                if words and words[-1] == "&":
+                    words.pop()
+                with self.subTest(rest):
+                    found += 1
+                    if program == "python3":
+                        self.assertTrue(os.path.isfile(os.path.join(ROOT, words[0])))
+                    else:
+                        parser.parse_args((["setup"] if "setup" in program else []) + words)
+        self.assertGreater(found, 15)
+
+
 class TestReadyStart(unittest.TestCase):
     """The window's fast start: when its snapshot is of use, and when the screen is up."""
 
@@ -413,7 +524,7 @@ class TestReadyStart(unittest.TestCase):
         start.boot_picture = logo
         now = [0.0]
         pictures = iter([logo] * 30 + [black] * 30 + [menu, moving] * 60)
-        with mock.patch.object(start, "_picture", lambda: next(pictures)), mock.patch.object(start, "_cpu", lambda: 0.0), \
+        with mock.patch.object(start, "picture", lambda: next(pictures)), mock.patch.object(start, "_cpu", lambda: 0.0), \
                 mock.patch.object(self.ready, "time", mock.Mock(
                     monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))):
             self.assertTrue(start.wait(90.0, lambda: True))
@@ -421,6 +532,9 @@ class TestReadyStart(unittest.TestCase):
             now[0] = 0.0
             pictures = iter([logo] * 100)
             self.assertFalse(start.wait(20.0, lambda: True))
+            now[0], start.boot_picture = 0.0, []  # a unit that runs already: any picture that stays
+            pictures = iter([menu] * 100)
+            self.assertTrue(start.wait(20.0, lambda: True))
 
 
 class FakePhone:
@@ -604,7 +718,7 @@ class TestEntryNav2(unittest.TestCase):
         self.assertLess(cmd.index("virtio-blk-device,drive=data"), cmd.index("virtio-blk-device,drive=system"))
         self.assertNotIn("wifi", " ".join(cmd))
         cmd = qemu_cmd(get_target("entrynav2"), "/c", "/r", 2227, "/q", "/s", 8227)
-        self.assertIn("hostfwd=tcp:127.0.0.1:8227-172.16.222.1:8080", " ".join(cmd))
+        self.assertIn("net=172.16.222.48/28,host=172.16.222.50,dns=172.16.222.51,dhcpstart=172.16.222.52,restrict=on,hostfwd=tcp:127.0.0.1:8227-172.16.222.49:8080", " ".join(cmd))
 
 
 class TestKnownProblems(unittest.TestCase):

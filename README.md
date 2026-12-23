@@ -9,7 +9,7 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | System, processor | QNX, ARM (emulated) | QNX, x86 (KVM) | Linux, ARM (emulated) |
 | iDrive | the unit's own, from your firmware | not there: the manager shows alone | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
-| NBT Manager, applications, phone | yes | yes | in progress: installed, opened from iDrive, reached by a phone; no window, no applications yet |
+| NBT Manager, applications, phone | yes | yes | not released for it yet |
 | First start in a window | 45 s with iDrive | 12 s | 25 s |
 | The next ones | 2 s | 1 s | 2 s |
 
@@ -24,8 +24,8 @@ git clone https://github.com/NBTFoundry/simulator && cd simulator
 ./setup.sh --psdzdata ~/psdzdata                      # EntryNav2 only
 ```
 
-Then start "NBT EVO simulator", "NBT simulator" or "EntryNav2 simulator" from the application
-menu, or run `./bin/nbt-sim app`. All the folders together set up all three.
+Then `./bin/nbt-sim up`, or "NBT EVO simulator", "NBT simulator" or "EntryNav2 simulator" in the
+application menu. All the folders together set up all three.
 
 | Option | Folder | For |
 | --- | --- | --- |
@@ -47,15 +47,13 @@ EntryNav2 needs e2fsprogs 1.47.1 (Ubuntu 25.04, Debian 13, Fedora 41).
 ## In a window
 
 ```sh
-./bin/nbt-sim app                 # NBT EVO; --target nbt|entrynav2, --release FILE|none, --keep, --boot
+./bin/nbt-sim up                  # NBT EVO; --target nbt|entrynav2, --release FILE|none, --keep, --boot
 ./bin/nbt-sim get-manager         # the newest NBT Manager, or: get-manager 0.52.0
 ```
 
-It starts a clean unit, NBT EVO and NBT with the newest downloaded release installed. On NBT EVO open the manager
-in MENU > Media/Radio > App Manager.
-
-The first start boots the unit and saves it; the next ones are there in 2 s, clean each time. A new release or `./setup.sh` makes the next start a first one
-again. `--boot` always boots; `--keep` goes on with the disk as you left it.
+Or start it from the application menu. The first start boots the unit, installs the newest downloaded
+manager and saves it; the next ones are there in 2 s, clean each time. `--keep` goes on with the
+disk as you left it. A new release or `./setup.sh` makes the next start a first one again.
 
 | Keyboard, mouse | iDrive controller |
 | --- | --- |
@@ -65,11 +63,32 @@ again. `--boot` always boots; `--keep` goes on with the disk as you left it.
 | Backspace, Esc, right click | BACK |
 | Home, M / O | MENU / OPTION |
 
+Press, BACK, MENU and OPTION are held as long as the key is: hold BACK for 2 s to leave an application.
+
+- **NBT Manager** is in MENU > Media/Radio > App Manager. NBT has no iDrive: MENU opens and closes it.
 - **Drop a release** (`.nbtr`) on the window to install or update the manager. An older one is
   refused, as in a car.
-- **Drop an application** (`.nbt`) with the manager open, then confirm Install on the screen.
-- Closing the window stops the unit. Needs X11 or XWayland.
-- Started from the menu, it writes `~/.cache/nbt-sim/app-<target>.log`.
+- **Drop an application** (`.nbt`) with the manager open, then confirm Install on the screen (Up, Enter).
+- Closing the window stops the unit.
+
+## Test an application
+
+Without a window, for scripts and agents. Each command returns when it is done, with 0 when it worked:
+
+```sh
+./bin/nbt-sim up --headless -d        # returns when the unit is ready
+./bin/nbt-sim open                    # NBT Manager, from iDrive's menu
+./bin/nbt-sim install doom            # from the catalog, or a file: my-app-1.0.0.nbt
+./bin/nbt-sim open doom               # starts it
+./bin/nbt-sim ctl turn 2 push wait 1  # the controller
+./bin/nbt-sim screenshot doom.png
+./bin/nbt-sim log doom
+./bin/nbt-sim leave                   # BACK held until it is gone
+./bin/nbt-sim down
+```
+
+They work beside a window too. `--target`, or `NBT_SIM_TARGET`, chooses the unit; the three run side by side.
+More: [docs/agents.md](docs/agents.md).
 
 ## Before a manager release
 
@@ -107,25 +126,6 @@ python3 tools/app_sweep.py my-app-1.0.0-x86.nbt
 python3 tools/app_sweep.py --target evo my-app-1.0.0.nbt
 ```
 
-## From the command line
-
-`./bin/nbt-sim --help` lists the commands. Each takes `--target evo|nbt|entrynav2`;
-the units run side by side (SSH on 2222, 2223 and 2227).
-
-```sh
-./bin/nbt-sim up --headless &            # stays until `down`; without --headless in a window
-./bin/nbt-sim ssh "uname -a"
-./bin/nbt-sim ssh "sim-most ctl turn 1"  # the controller: turn, push, tilt, key back
-./bin/nbt-sim screenshot panel.png
-./bin/nbt-sim snapshot save here         # and: snapshot load here
-./bin/nbt-sim up --snapshot here &       # a later session goes on from it, without booting
-./bin/nbt-sim down
-```
-
-On EntryNav2 the controller's command is `/nbt-sim/bin/sim-most`.
-
-How each part works, its controls and its logs: [docs/how-it-works.md](docs/how-it-works.md).
-
 ## Limits
 
 - It is not a car: a release still needs one. Speed, glitches in the sound and how much
@@ -139,16 +139,23 @@ How each part works, its controls and its logs: [docs/how-it-works.md](docs/how-
 ## Tests
 
 ```sh
+python3 tests/run_all.py                   # all of them, before a release of the simulator; 25 min
 make test                                  # on the host, seconds
+python3 tests/verify_window.py             # the window alone, no firmware, 6 s
+python3 tests/verify_app.py                # a person at the window, every unit, 3 min
+python3 tests/verify_use.py                # every command, every unit, 4 min
 python3 tests/verify_nbt.py                # NBT, 75 s
 python3 tests/verify_entrynav2.py          # EntryNav2, 80 s
 python3 tests/verify_entrynav2_manager.py  # EntryNav2: a release in iDrive, 80 s
-python3 tests/verify_app.py                # the window and its fast start, on Xvfb
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots
 python3 tests/verify_screen.py             # NBT EVO: the picture, the manager's menu
 python3 tests/verify_idrive.py             # NBT EVO: iDrive and its sound, 5 min
 python3 tests/verify_manager.py            # NBT EVO: a release in iDrive, 2 min
+python3 tests/verify_setup.py              # this README from a fresh clone, 10 min
+tests/verify_packages.sh                   # what setup.sh asks for, in clean Debian, Ubuntu, Fedora and Arch
 ```
+
+The window tests need `xvfb` and `libxtst6`. GitHub runs those that need no firmware.
 
 `NBT_SIM_SAVE_SHOTS=<folder>` keeps the pictures. `NBT_SIM_EVO_RELEASE`, `NBT_SIM_X86_RELEASE`,
 `NBT_SIM_ENTRYNAV2_RELEASE` and `NBT_SIM_X86_APP` choose the files, else the newest in `~/.cache/nbt-sim`.

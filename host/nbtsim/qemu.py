@@ -2,10 +2,12 @@
 """QEMU process supervisor with QMP control, serial log watcher, and appreset handling."""
 from __future__ import annotations
 
+import fcntl
 import os
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -112,6 +114,22 @@ def qemu_audiodev(run_dir: str, headless: bool) -> str:
     return "sdl"
 
 
+class AlreadyRunning(RuntimeError):
+    """The unit (this profile of it) runs in another process."""
+
+
+def locked(path: str) -> bool:
+    """Whether a process holds the lock file."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 class SimSupervisor:
     """In-process QEMU supervisor used by tests and `nbt-sim up`."""
 
@@ -149,6 +167,7 @@ class SimSupervisor:
         self.overlay_path = os.path.join(self.run_dir, "overlay.qcow2")
         self.gpu: Optional[GpuDaemon] = None
         self.proc: Optional[subprocess.Popen[bytes]] = None
+        self.attached_pid = 0  # QEMU's, of a unit another process runs
         self._reader: Optional[threading.Thread] = None
         self._stop_evt = threading.Event()
         self._boot_evt = threading.Event()
@@ -161,6 +180,53 @@ class SimSupervisor:
         self._last_output = 0.0
         self._reset_silence = 12.0 if target.use_kvm else 60.0
         self._log_fp = None
+        self._lock_fp = None
+        self.stopping = False
+
+    @classmethod
+    def attached(cls, target: TargetSpec, profile: str, cache_root: Optional[str], state: dict) -> "SimSupervisor":
+        """A running unit of another process (its state.json): to drive, not to start or stop."""
+        sup = cls(target, profile=profile, cache_root=cache_root, ssh_port=int(state["ssh_port"]),
+                  headless_gpu=bool(state.get("headless", True)))
+        sup.attached_pid = int(state["pid"])
+        if state.get("gpu_sock"):
+            sup.gpu = GpuDaemon(shm_path=sup.shm_path, ctrl_sock=state["gpu_sock"], log_path=sup.gpu_log_path)
+        return sup
+
+    @property
+    def pid(self) -> int:
+        """QEMU's."""
+        return self.proc.pid if self.proc is not None else self.attached_pid
+
+    def is_running(self) -> bool:
+        """Whether some process has this unit (this profile) running."""
+        return locked(os.path.join(self.run_dir, "lock"))
+
+    def _take(self) -> None:
+        """The profile's folder and the unit's ports, before anything is changed."""
+        os.makedirs(self.run_dir, exist_ok=True)
+        lock = open(os.path.join(self.run_dir, "lock"), "w", encoding="utf-8")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            raise AlreadyRunning(f"it is already running (profile {self.profile})") from None
+        for port in filter(None, (self.ssh_port, self.phone_port)):
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    probe.bind((self.target.default_ssh_host, port))
+                except OSError as exc:
+                    lock.close()
+                    raise RuntimeError(f"port {port} of this PC is taken ({exc.strerror}): by a unit that still runs, "
+                                       "or choose another with --ssh-port") from None
+        self._lock_fp = lock
+
+    def _last_words(self) -> str:
+        """The end of the serial log, where QEMU says why it stopped."""
+        time.sleep(0.3)
+        lines = [line for line in self.read_serial_log().splitlines() if line.strip()]
+        return "\n".join(lines[-4:]) or f"see {self.serial_log_path}"
 
     def command(self) -> list[str]:
         """QEMU's, for this unit and run."""
@@ -184,7 +250,15 @@ class SimSupervisor:
         )
 
     def start(self) -> None:
-        os.makedirs(self.run_dir, exist_ok=True)
+        self._take()
+        self.stopping = False
+        try:
+            self._start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self) -> None:
         disks = {"base.qcow2": self.overlay_path}
         if self.target.os == "linux":
             disks = {"system.qcow2": self.overlay_path, "data.qcow2": os.path.join(self.run_dir, "data.qcow2")}
@@ -225,28 +299,24 @@ class SimSupervisor:
         self._stop_evt.clear()
         self._boot_evt.clear()
         self._log_fp = open(self.serial_log_path, "wb")
-        try:
-            self.proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=0,
-            )
-            self._last_output, self._reset_tries = time.monotonic(), 0
-            self._reset_pending = self.target.use_kvm and not self.snapshot
-            self._reader = threading.Thread(target=self._serial_loop, daemon=True)
-            self._reader.start()
-            self._wait_qmp(timeout=15.0)
-            if self.snapshot:
-                self.snapshots().load(self.snapshot)
-                with self.qmp() as q:
-                    q.execute("cont")
-                with self._lock:
-                    self._boot_count += 1
-        except Exception:
-            self.stop()
-            raise
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        self._last_output, self._reset_tries = time.monotonic(), 0
+        self._reset_pending = self.target.use_kvm and not self.snapshot
+        self._reader = threading.Thread(target=self._serial_loop, daemon=True)
+        self._reader.start()
+        self._wait_qmp(timeout=15.0)
+        if self.snapshot:
+            self.snapshots().load(self.snapshot)
+            with self.qmp() as q:
+                q.execute("cont")
+            with self._lock:
+                self._boot_count += 1
 
     def _wait_qmp(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -259,7 +329,7 @@ class SimSupervisor:
                 except (OSError, QmpError):
                     pass
             if self.proc and self.proc.poll() is not None:
-                raise RuntimeError(f"QEMU exited early with code {self.proc.returncode}")
+                raise RuntimeError(f"QEMU stopped at once ({self.proc.returncode}): {self._last_words()}")
             time.sleep(0.1)
         raise TimeoutError(f"QMP socket did not come up: {self.qmp_sock}")
 
@@ -321,7 +391,7 @@ class SimSupervisor:
             if self.boot_count() >= min_count:
                 return
             if self.proc and self.proc.poll() is not None:
-                raise RuntimeError(f"QEMU exited during boot (rc={self.proc.returncode})")
+                raise RuntimeError(f"QEMU stopped while the unit booted ({self.proc.returncode}): {self._last_words()}")
             time.sleep(0.2)
         raise TimeoutError(f"Guest did not reach boot ready sentinel (count < {min_count}) within {timeout}s")
 
@@ -343,6 +413,9 @@ class SimSupervisor:
         return QmpClient(self.qmp_sock, timeout=timeout)
 
     def stop(self) -> None:
+        if self._lock_fp is None:
+            return  # not started, or another process has this unit: its files stay
+        self.stopping = True  # what ends now was ended here
         self._stop_evt.set()
         if self.proc is not None and self.proc.poll() is None:
             try:
@@ -372,3 +445,6 @@ class SimSupervisor:
         if self.gpu is not None:
             self.gpu.stop()
             self.gpu = None
+        if self._lock_fp is not None:
+            self._lock_fp.close()
+            self._lock_fp = None

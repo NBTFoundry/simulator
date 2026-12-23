@@ -2,12 +2,16 @@
 """Shared by the live gate scripts: checks, SSH commands, a manager release."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
+import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
@@ -103,3 +107,61 @@ def evo_release() -> str:
     if not path:
         raise SystemExit("No Evo release: set NBT_SIM_EVO_RELEASE or put one in ~/.cache/nbt-sim/releases")
     return path
+
+
+def wav_tone(path: str) -> tuple[int, int, int]:
+    """QEMU's WAV of the sound card so far (44-byte header, then s16 stereo): frames,
+    frames louder than 64, peak."""
+    data = open(path, "rb").read()[44:] if os.path.exists(path) else b""
+    samples = memoryview(data[: len(data) // 4 * 4]).cast("h")
+    loud = peak = 0
+    for i in range(0, len(samples), 2):
+        level = max(abs(samples[i]), abs(samples[i + 1]))
+        loud += level > 64
+        peak = max(peak, level)
+    return len(samples) // 2, loud, peak
+
+
+@contextlib.contextmanager
+def NbtLock(unit: str) -> Iterator[None]:
+    """NBT's unit is the only x86 QNX machine of this PC while a test runs."""
+    if unit != "nbt":
+        yield
+        return
+    path = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def side_by_side(script: str, verify: Callable[[str], None], units: list[str], there: list[str], lock) -> int:
+    """`verify` for one unit here, for several each in a process of its own, their lines marked."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))  # with what it started
+    units = units or there
+    if len(units) == 1:
+        begun = time.monotonic()
+        with lock(units[0]):
+            verify(units[0])
+        print(f"\n{units[0]} PASSED in {time.monotonic() - begun:.0f} s", flush=True)
+        return 0
+    runs = {unit: subprocess.Popen([sys.executable, "-u", script, unit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True) for unit in units}
+
+    def pass_on(unit: str) -> None:
+        for line in runs[unit].stdout or ():
+            print(f"{unit:9} | {line}", end="", flush=True)
+
+    readers = [threading.Thread(target=pass_on, args=(unit,)) for unit in units]
+    try:
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join()
+    finally:
+        for run in runs.values():
+            if run.poll() is None:
+                run.terminate()
+    failed = [unit for unit, run in runs.items() if run.wait()]
+    print(f"\n{'FAILED: ' + ', '.join(failed) if failed else 'ALL PASSED'}", flush=True)
+    return 1 if failed else 0

@@ -204,7 +204,9 @@ def run_init(
     if target.os == "linux":
         data = psdzdata or paths.setting("psdzdata")
         swe = os.path.join(data, "swe") if data and os.path.isdir(os.path.join(data, "swe")) else data
-        return entrynav2.init(target, cache, swe, rebuild_qcow2, quiet=quiet)
+        entrynav2.init(target, cache, swe, rebuild_qcow2, quiet=quiet)
+        paths.stamp_image(cache)
+        return cache
     os.makedirs(cache, exist_ok=True)
     qnx_tools = qnx_tools or paths.setting("qnx") or ""
     firmware = paths.setting("firmware")
@@ -247,4 +249,5 @@ def run_init(
             minimal_opt=minimal_opt,
         )
 
+    paths.stamp_image(cache)
     return cache

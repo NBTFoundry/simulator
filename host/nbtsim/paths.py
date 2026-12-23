@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import Optional
@@ -47,6 +48,39 @@ def save_settings(changes: dict[str, str]) -> None:
 def has_image(target_id: str, root: Optional[str] = None) -> bool:
     disk = "system.qcow2" if target_id == "entrynav2" else "base.qcow2"
     return os.path.exists(os.path.join(root or image_root(target_id), target_id, disk))
+
+
+def default_unit() -> str:
+    """The unit commands mean when none is named: the first one set up here."""
+    return next((unit for unit in ("evo", "nbt", "entrynav2") if has_image(unit)), "evo")
+
+
+def _guest_sources() -> str:
+    """What the units' own programs are built from, as one number."""
+    digest = hashlib.sha256()
+    for top in ("Makefile", "common", "guest"):
+        top = os.path.join(ROOT, top)
+        files = [top] if os.path.isfile(top) else sorted(
+            os.path.join(folder, name) for folder, _, names in os.walk(top) for name in names)
+        for path in files:
+            with open(path, "rb") as fh:
+                digest.update(os.path.relpath(path, ROOT).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+    return digest.hexdigest()
+
+
+def stamp_image(folder: str) -> None:
+    """Kept beside the image: the sources its programs are from."""
+    with open(os.path.join(folder, "made_from"), "w", encoding="utf-8") as fh:
+        fh.write(_guest_sources() + "\n")
+
+
+def image_is_current(folder: str) -> bool:
+    """False: made by an older simulator (or another one), whose programs may not know ours."""
+    try:
+        with open(os.path.join(folder, "made_from"), encoding="utf-8") as fh:
+            return fh.read().strip() == _guest_sources()
+    except OSError:
+        return False
 
 
 def image_root(target_id: str) -> str:

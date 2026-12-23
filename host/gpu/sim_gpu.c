@@ -14,6 +14,7 @@
  */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#include <stdbool.h>
 #include <SDL.h>
 #include <SDL_syswm.h>
 #include <dlfcn.h>
@@ -33,6 +34,7 @@
 #include <zlib.h>
 
 #include "gl_runner.h"
+#include "gl_client.h"
 #include "gl_snapshot.h"
 #include "sim_gpu_proto.h"
 #include "sim_audio_proto.h"
@@ -90,11 +92,48 @@ static const char *g_title = NULL;
 static char g_events[SIM_EVENTS][1024];
 static int g_events_n = 0;
 
-static void push_event(const char *ev)
+static void queue_event(const char *ev, int room)
 {
-    if (g_events_n < SIM_EVENTS) {
+    if (g_events_n < room) {
         snprintf(g_events[g_events_n++], sizeof g_events[0], "%s", ev);
     }
+}
+
+/* The last places are for the releases of held keys: the unit would take a lost one for held. */
+static void push_event(const char *ev)
+{
+    queue_event(ev, SIM_EVENTS - 8);
+}
+
+/* The knob's press, BACK, MENU and OPTION are held as long as the key or the button is. */
+#define LEFT_BUTTON SDL_NUM_SCANCODES
+#define RIGHT_BUTTON (SDL_NUM_SCANCODES + 1)
+static const char *g_held_key[SDL_NUM_SCANCODES + 2]; /* by scancode, then the buttons */
+static bool g_redraw = false;
+
+static void key_down(int slot, const char *name)
+{
+    char ev[32];
+    if (g_held_key[slot] || g_events_n >= SIM_EVENTS - 8) return;
+    g_held_key[slot] = name;
+    snprintf(ev, sizeof ev, "%s down", name);
+    push_event(ev);
+}
+
+static void key_up(int slot)
+{
+    char ev[32];
+    if (!g_held_key[slot]) return;
+    snprintf(ev, sizeof ev, "%s up", g_held_key[slot]);
+    g_held_key[slot] = NULL;
+    queue_event(ev, SIM_EVENTS);
+}
+
+static void turned(int steps)
+{
+    char ev[32];
+    snprintf(ev, sizeof ev, "turn %d", steps);
+    push_event(ev);
 }
 
 static void window_event(const SDL_Event *ev)
@@ -103,21 +142,31 @@ static void window_event(const SDL_Event *ev)
         g_running = 0;
     } else if (ev->type == SDL_KEYDOWN) {
         const SDL_Keycode k = ev->key.keysym.sym;
-        const int shift = (ev->key.keysym.mod & KMOD_SHIFT) != 0;
-        if (k == SDLK_DOWN) push_event(shift ? "tilt down" : "turn 1");
-        else if (k == SDLK_UP) push_event(shift ? "tilt up" : "turn -1");
+        const int slot = ev->key.keysym.scancode;
+        const bool shift = (ev->key.keysym.mod & KMOD_SHIFT) != 0;
+        /* A key kept down goes on turning; anything else counts once. */
+        if (!shift && (k == SDLK_DOWN || k == SDLK_UP)) turned(k == SDLK_DOWN ? 1 : -1);
+        else if (ev->key.repeat) return;
+        else if (k == SDLK_DOWN) push_event("tilt down");
+        else if (k == SDLK_UP) push_event("tilt up");
         else if (k == SDLK_RIGHT) push_event("tilt right");
         else if (k == SDLK_LEFT) push_event("tilt left");
-        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) push_event("push");
-        else if (k == SDLK_BACKSPACE || k == SDLK_ESCAPE) push_event("key back");
-        else if (k == SDLK_HOME || k == SDLK_m) push_event("key menu");
-        else if (k == SDLK_o) push_event("key option");
+        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) key_down(slot, "push");
+        else if (k == SDLK_BACKSPACE || k == SDLK_ESCAPE) key_down(slot, "key back");
+        else if (k == SDLK_HOME || k == SDLK_m) key_down(slot, "key menu");
+        else if (k == SDLK_o) key_down(slot, "key option");
+    } else if (ev->type == SDL_KEYUP) { /* also sent for a held key when the window loses the keyboard */
+        key_up(ev->key.keysym.scancode);
     } else if (ev->type == SDL_MOUSEWHEEL) {
-        if (ev->wheel.y < 0) push_event("turn 1");
-        else if (ev->wheel.y > 0) push_event("turn -1");
+        if (ev->wheel.y) turned(-ev->wheel.y);
     } else if (ev->type == SDL_MOUSEBUTTONDOWN) {
-        if (ev->button.button == SDL_BUTTON_LEFT) push_event("push");
-        else if (ev->button.button == SDL_BUTTON_RIGHT) push_event("key back");
+        if (ev->button.button == SDL_BUTTON_LEFT) key_down(LEFT_BUTTON, "push");
+        else if (ev->button.button == SDL_BUTTON_RIGHT) key_down(RIGHT_BUTTON, "key back");
+    } else if (ev->type == SDL_MOUSEBUTTONUP) {
+        if (ev->button.button == SDL_BUTTON_LEFT) key_up(LEFT_BUTTON);
+        else if (ev->button.button == SDL_BUTTON_RIGHT) key_up(RIGHT_BUTTON);
+    } else if (ev->type == SDL_WINDOWEVENT) {
+        if (ev->window.event == SDL_WINDOWEVENT_EXPOSED) g_redraw = true;
     } else if (ev->type == SDL_DROPFILE) {
         char line[1024];
         snprintf(line, sizeof line, "drop %s", ev->drop.file);
@@ -148,6 +197,8 @@ static GLint g_u_uv_rect = -1;
 static char g_gl_renderer[256];
 
 static struct HostGlSurface g_gl_surfs[SIM_GPU_MAX_SURFACES];
+static struct GlClient *g_gl_clients[SIM_GPU_MAX_SURFACES]; /* of the surface in the same place */
+static unsigned g_gl_refused = 0; /* batches a guest sent that did not run to their end */
 static struct HostCpuTex g_cpu_texs[SIM_GPU_MAX_SURFACES];
 static uint32_t g_host_frame_seq = 0;
 static int g_held = 0; /* the guest's requests wait (gl_hold) */
@@ -408,68 +459,44 @@ static int init_egl(void)
     }
 
     if (!g_headless) {
-        /* Prefer X11/XWayland for deterministic SDL2 -> EGLNativeWindowType handoff. */
+        /* X11 or XWayland: EGL takes the window as it is. */
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
-        if (SDL_Init(SDL_INIT_VIDEO) == 0) {
-            char title[256];
-            if (g_title) {
-                snprintf(title, sizeof(title), "%s", g_title);
-            } else {
-                snprintf(title, sizeof(title), "NBTFoundry Simulator (%dx%d)", g_panel_w, g_panel_h);
-            }
-            g_sdl_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                         g_panel_w, g_panel_h, SDL_WINDOW_SHOWN);
-            if (g_sdl_win) {
-                SDL_SysWMinfo wm;
-                SDL_VERSION(&wm.version);
-                if (SDL_GetWindowWMInfo(g_sdl_win, &wm) && wm.subsystem == SDL_SYSWM_X11) {
-                    Display *xdpy = wm.info.x11.display;
-                    Window xwin = wm.info.x11.window;
-                    g_dpy = get_plat
-                        ? get_plat(EGL_PLATFORM_X11_EXT, xdpy, NULL)
-                        : eglGetDisplay((EGLNativeDisplayType)xdpy);
-                    if (g_dpy != EGL_NO_DISPLAY && eglInitialize(g_dpy, NULL, NULL) &&
-                        eglBindAPI(EGL_OPENGL_ES_API)) {
-                        const EGLint attr[] = {
-                            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-                            EGL_NONE
-                        };
-                        EGLint n = 0;
-                        if (eglChooseConfig(g_dpy, attr, &g_cfg, 1, &n) && n >= 1) {
-                            g_comp_surf = eglCreateWindowSurface(
-                                g_dpy, g_cfg, (EGLNativeWindowType)(uintptr_t)xwin, NULL);
-                        }
-                    }
-                    if (g_comp_surf == EGL_NO_SURFACE) {
-                        fprintf(stderr, "nbt-sim-gpu: windowed EGL failed, falling back to headless\n");
-                        if (g_dpy != EGL_NO_DISPLAY) {
-                            eglTerminate(g_dpy);
-                            g_dpy = EGL_NO_DISPLAY;
-                        }
-                        SDL_DestroyWindow(g_sdl_win);
-                        g_sdl_win = NULL;
-                        SDL_Quit();
-                        g_headless = 1;
-                    }
-                } else {
-                    fprintf(stderr, "nbt-sim-gpu: non-X11 SDL subsystem, falling back to headless\n");
-                    SDL_DestroyWindow(g_sdl_win);
-                    g_sdl_win = NULL;
-                    SDL_Quit();
-                    g_headless = 1;
-                }
-            } else {
-                fprintf(stderr, "nbt-sim-gpu: SDL_CreateWindow failed (%s), falling back to headless\n",
-                        SDL_GetError());
-                SDL_Quit();
-                g_headless = 1;
-            }
+        if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+            fprintf(stderr, "nbt-sim-gpu: no window: %s\n", SDL_GetError());
+            return -1;
+        }
+        char title[256];
+        if (g_title) {
+            snprintf(title, sizeof(title), "%s", g_title);
         } else {
-            fprintf(stderr, "nbt-sim-gpu: SDL_Init failed (%s), falling back to headless\n",
-                    SDL_GetError());
-            g_headless = 1;
+            snprintf(title, sizeof(title), "NBTFoundry Simulator (%dx%d)", g_panel_w, g_panel_h);
+        }
+        g_sdl_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                     g_panel_w, g_panel_h, SDL_WINDOW_SHOWN);
+        SDL_SysWMinfo wm;
+        SDL_VERSION(&wm.version);
+        if (!g_sdl_win || !SDL_GetWindowWMInfo(g_sdl_win, &wm) || wm.subsystem != SDL_SYSWM_X11) {
+            fprintf(stderr, "nbt-sim-gpu: no window: %s\n", SDL_GetError());
+            return -1;
+        }
+        g_dpy = get_plat ? get_plat(EGL_PLATFORM_X11_EXT, wm.info.x11.display, NULL)
+                         : eglGetDisplay((EGLNativeDisplayType)wm.info.x11.display);
+        if (g_dpy != EGL_NO_DISPLAY && eglInitialize(g_dpy, NULL, NULL) && eglBindAPI(EGL_OPENGL_ES_API)) {
+            const EGLint attr[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+                EGL_NONE
+            };
+            EGLint n = 0;
+            if (eglChooseConfig(g_dpy, attr, &g_cfg, 1, &n) && n >= 1) {
+                g_comp_surf = eglCreateWindowSurface(
+                    g_dpy, g_cfg, (EGLNativeWindowType)(uintptr_t)wm.info.x11.window, NULL);
+            }
+        }
+        if (g_comp_surf == EGL_NO_SURFACE) {
+            fprintf(stderr, "nbt-sim-gpu: no window: OpenGL ES cannot draw in it (EGL 0x%x)\n", eglGetError());
+            return -1;
         }
     }
 
@@ -510,6 +537,9 @@ static int init_egl(void)
     if (create_comp_ctx() != 0) {
         return -1;
     }
+
+    /* A frame never waits for the desktop: a covered or minimised window would stop the unit. */
+    if (!g_headless) eglSwapInterval(g_dpy, 0);
 
     const char *ren = (const char *)glGetString(GL_RENDERER);
     snprintf(g_gl_renderer, sizeof(g_gl_renderer), "%s", ren ? ren : "unknown");
@@ -604,6 +634,12 @@ static void show_window(const struct HostGlSurface *s)
     glBindFramebuffer(GL_FRAMEBUFFER, s->guest_fbo ? s->guest_fbo : s->fbo);
 }
 
+static void drop_gl_client(const struct HostGlSurface *s)
+{
+    glclient_free(g_gl_clients[s - g_gl_surfs]);
+    g_gl_clients[s - g_gl_surfs] = NULL;
+}
+
 static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
 {
     if (w == 0 || h == 0 || w > 4096u || h > 4096u) {
@@ -619,6 +655,7 @@ static int op_gl_create_ctx(uint32_t sid, uint32_t w, uint32_t h, uint32_t fmt)
         if (old->stencil_rbo) glDeleteRenderbuffers(1, &old->stencil_rbo);
         make_comp_current();
         eglDestroyContext(g_dpy, old->ctx);
+        drop_gl_client(old);
         memset(old, 0, sizeof(*old));
     }
 
@@ -736,6 +773,7 @@ static int op_gl_destroy_ctx(uint32_t sid)
     if (s->depth_rbo) glDeleteRenderbuffers(1, &s->depth_rbo);
     if (s->stencil_rbo) glDeleteRenderbuffers(1, &s->stencil_rbo);
     eglDestroyContext(g_dpy, s->ctx);
+    drop_gl_client(s);
     memset(s, 0, sizeof(*s));
     return 0;
 }
@@ -748,6 +786,10 @@ static int op_gl_run(uint32_t sid, uint32_t cmd_bytes, int is_swap, uint32_t *ou
     }
     if (cmd_bytes > NBTGL_CMD_SIZE) {
         return -EFBIG;
+    }
+    struct GlClient **client = &g_gl_clients[s - g_gl_surfs];
+    if (!*client && !(*client = glclient_new())) {
+        return -ENOMEM;
     }
     if (eglMakeCurrent(g_dpy, g_headless ? EGL_NO_SURFACE : g_comp_surf,
                        g_headless ? EGL_NO_SURFACE : g_comp_surf, s->ctx) != EGL_TRUE) {
@@ -764,7 +806,13 @@ static int op_gl_run(uint32_t sid, uint32_t cmd_bytes, int is_swap, uint32_t *ou
 
     int rc = 0;
     if (cmd_bytes > 0) {
+        glclient_swap(*client);
         rc = nbtgl_run((volatile uint8_t *)(g_bar2 + SIM_GPU_GL_ARENA_OFF), cmd_bytes);
+        glclient_swap(*client);
+        if (rc != 0 && ++g_gl_refused <= 20u) {
+            fprintf(stderr, "nbt-sim-gpu: surface %u: a batch of %u bytes was refused, what followed "
+                    "in it is not drawn\n", sid, cmd_bytes);
+        }
     }
     if (is_swap) {
         show_window(s);
@@ -939,8 +987,6 @@ static void composite_frame(void)
 
 /* --- the guest's GL state for a snapshot of the unit (gl_snapshot.h); the unit is stopped --- */
 
-void nbtgl_track_glDisableVertexAttribArray(GLuint index); /* gl_runner.c */
-
 static const char kSnapMagic[8] = "NBTGLS2";
 
 /* The compositor's copies of the CPU surfaces: made again from the shared memory. */
@@ -1003,6 +1049,9 @@ static int gl_load(const char *path)
     for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
         if (g_gl_surfs[i].used) eglDestroyContext(g_dpy, g_gl_surfs[i].ctx);
     }
+    for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
+        drop_gl_client(&g_gl_surfs[i]); /* client arrays come with each draw */
+    }
     memset(g_gl_surfs, 0, sizeof(g_gl_surfs));
     memset(g_cpu_texs, 0, sizeof(g_cpu_texs));
     eglDestroyContext(g_dpy, g_comp_ctx);
@@ -1027,10 +1076,6 @@ static int gl_load(const char *path)
     }
     make_comp_current();
     gzclose(f);
-    /* Client arrays come with each draw; what is remembered of them is of the time before. */
-    for (GLuint i = 0; i < NBTGL_ATTRIBS; ++i) {
-        nbtgl_track_glDisableVertexAttribArray(i);
-    }
     g_host_frame_seq = g_hdr->host_frame_seq;
     composite_frame();
     return rc ? -1 : 0;
@@ -1338,9 +1383,9 @@ static void handle_ctrl_client(int cfd)
         snprintf(resp, sizeof(resp),
                  "{\"ok\":true,\"host_ready\":true,\"panel_w\":%d,\"panel_h\":%d,"
                  "\"frame_seq\":%u,\"headless\":%s,\"order\":%s,"
-                 "\"gl_contexts\":%d,\"renderer\":\"%s\"}\n",
+                 "\"gl_contexts\":%d,\"gl_refused\":%u,\"renderer\":\"%s\"}\n",
                  g_panel_w, g_panel_h, g_host_frame_seq,
-                 g_headless ? "true" : "false", order_buf, gl_cnt, g_gl_renderer);
+                 g_headless ? "true" : "false", order_buf, gl_cnt, g_gl_refused, g_gl_renderer);
     } else if (strcmp(cmd, "audio") == 0) {
         volatile SimAudioRing *a = g_audio;
         int ok = a && a->magic == SIM_AUDIO_MAGIC;
@@ -1624,6 +1669,10 @@ int main(int argc, char **argv)
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 window_event(&ev);
+            }
+            if (g_redraw && !g_held) {
+                g_redraw = false;
+                composite_frame();
             }
         }
         fd_set rfds;
