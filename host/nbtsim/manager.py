@@ -105,7 +105,7 @@ def fetch_release(version: str, target: str = "evo") -> str:
         sums = response.read().decode("utf-8", "replace")
     wanted = next((line.split()[0] for line in sums.splitlines() if line.split()[-1:] == [name]), "")
     if not wanted:
-        raise RuntimeError(f"v{version} has no {name}")
+        raise RuntimeError(f"NBT Manager {version} is not published for this unit")
     os.makedirs(RELEASES, exist_ok=True)
     if not os.path.exists(PUBLIC_KEY):
         with urllib.request.urlopen(f"https://raw.githubusercontent.com/{REPOSITORY}/v{version}/release/manager-public.pem",
