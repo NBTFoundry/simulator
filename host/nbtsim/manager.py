@@ -83,8 +83,24 @@ def manager_public_key(release: str = "") -> str:
     beside = os.path.join(os.path.dirname(os.path.abspath(release)), "manager-public.pem")
     path = os.environ.get("NBT_SIM_MANAGER_KEY") or next(filter(os.path.exists, (*([beside] if release else []), own)), PUBLIC_KEY)
     if not os.path.exists(path):
-        raise RuntimeError("no public key of NBT Manager's releases: ./bin/nbt-sim get-manager")
+        if path != PUBLIC_KEY:
+            raise RuntimeError(f"NBT_SIM_MANAGER_KEY: no file {path}")
+        fetch_public_key("main")  # a release given as a file before any was downloaded
     return path
+
+
+def fetch_public_key(ref: str) -> None:
+    """The key of the published releases, into the cache."""
+    try:
+        with urllib.request.urlopen(f"https://raw.githubusercontent.com/{REPOSITORY}/{ref}/release/manager-public.pem",
+                                    timeout=60) as response:
+            key = response.read()
+    except OSError as err:
+        raise RuntimeError(f"no public key of NBT Manager's releases, and none could be downloaded: {err}") from err
+    os.makedirs(RELEASES, exist_ok=True)
+    with open(PUBLIC_KEY + ".part", "wb") as out:
+        out.write(key)
+    os.replace(PUBLIC_KEY + ".part", PUBLIC_KEY)
 
 
 def newest_version() -> str:
@@ -109,11 +125,7 @@ def fetch_release(version: str, target: str = "evo") -> str:
         raise RuntimeError(f"NBT Manager {version} is not published for this unit")
     os.makedirs(RELEASES, exist_ok=True)
     if not os.path.exists(PUBLIC_KEY):
-        with urllib.request.urlopen(f"https://raw.githubusercontent.com/{REPOSITORY}/v{version}/release/manager-public.pem",
-                                    timeout=60) as response:
-            key = response.read()
-        with open(PUBLIC_KEY, "wb") as out:
-            out.write(key)
+        fetch_public_key(f"v{version}")
     if os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).hexdigest() == wanted:
         return path
     with urllib.request.urlopen(f"{DOWNLOADS}/v{version}/{name}", timeout=300) as response:
