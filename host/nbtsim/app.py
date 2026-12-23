@@ -19,7 +19,9 @@ An application package (.nbt) dropped on the window comes from a phone paired ea
 (the manager on the screen; NBT EVO: opened from iDrive's menu): confirm Install on the
 screen (Up, then Enter), as in a car.
 Closing the window stops the simulator. Each start is a clean unit (--keep: the
-previous run's disk).
+previous run's disk). The first one boots it and saves a snapshot of it with its screen
+up; the next ones go on from there, until the release, the image or the simulator is
+another one (ready.py). --boot boots it all the same.
 
 The unit's sound plays on the host's default output (NBT EVO with iDrive: sim-ioamp).
 The guest keeps the host's clock (no instruction counting, unlike the gates), so sound
@@ -28,6 +30,7 @@ plays at its pitch and speed; NBT_SIM_ICOUNT=0 counts instructions as the gates 
 from __future__ import annotations
 
 import argparse
+import calendar
 import fcntl
 import os
 import shutil
@@ -43,6 +46,7 @@ from . import paths
 from .manager import LAUNCHER, install_manager, newest_release, release_info, ssh_rc
 from .phone import SimPhone, install_package
 from .qemu import SimSupervisor
+from .ready import NAME as READY, ReadyStart
 from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
 from .targets import get_target
 
@@ -99,6 +103,9 @@ class App:
         self.linux = self.target.os == "linux"  # systemd starts its iDrive
         self.release: Optional[str] = None if args.release == "none" else (
             os.path.abspath(args.release) if args.release else newest_release(self.target.id))
+        self.ready = None if args.keep else ReadyStart(self.sup, self.release)
+        self.boot = args.boot
+        self.pending: list[str] = []  # the window's, for the loop's first turn
         self.idrive = False
         self.phone: Optional[SimPhone] = None
         self.uploading = False
@@ -121,17 +128,25 @@ class App:
         self.title(f"installing NBT Manager {release_info(release)[1].get('version', '?')}")
         return install_manager(self.sup, release)
 
-    def start_screen(self, version: Optional[str]) -> None:
-        manager = f"NBT Manager {version}" if version else "no NBT Manager"
+    @property
+    def manager(self) -> str:
+        return f"NBT Manager {self.version}" if self.version else "no NBT Manager"
+
+    @property
+    def shown(self) -> str:
+        """The window's title once the unit is up."""
+        if self.linux or self.idrive:
+            return f"iDrive, {self.manager}" + (" (MENU > Media/Radio > App Manager)" if self.version else "")
+        return self.manager if self.version else "no iDrive in this image and no release: SSH only"
+
+    def start_screen(self) -> None:
         if self.linux:
             self.sh("systemctl start HmiMain3D")
-            self.title(f"iDrive, {manager}" + (" (MENU > Media/Radio > App Manager)" if version else ""))
         elif self.idrive:
-            self.title(f"starting iDrive ({manager})")
+            self.title(f"starting iDrive ({self.manager})")
             self.sh("rm -f /tmp/hmi.log; ( ( exec </dev/null >/tmp/hmi.log 2>&1; sim-hmi; echo rc=$? ) & ); echo STARTED")
-            self.title(f"iDrive, {manager} (MENU > Media/Radio > App Manager)")
-        elif version:
-            self.title(f"starting {manager}")
+        elif self.version:
+            self.title(f"starting {self.manager}")
             self.sh(f"rm -f /dev/shmem/nbt-manager-hmi; ({LAUNCHER} --open >/tmp/mgr.log 2>&1 &); echo STARTED")
             deadline = time.monotonic() + 60.0
             while time.monotonic() < deadline and self.sh("test -e /dev/shmem/nbt-manager-gui-live")[0] != 0:
@@ -139,9 +154,7 @@ class App:
             # What the plugin writes when iDrive opens the manager's entry.
             self.sh("umask 077; cat > /dev/shmem/nbt-manager-hmi && chmod 600 /dev/shmem/nbt-manager-hmi",
                     stdin_data=b"1 show\n")
-            self.title(manager)
-        else:
-            self.title("no iDrive in this image and no release: SSH only")
+        self.title(self.shown)
 
     def stop_screen(self) -> None:
         if self.linux:
@@ -187,28 +200,82 @@ class App:
         try:
             self.version = self.install(path)
         except RuntimeError as exc:
-            self.start_screen(self.version)
+            self.start_screen()
             self.title(f"{exc} (still {self.version or 'no manager'})")
             return None
-        self.start_screen(self.version)
+        self.start_screen()
         return self.version
+
+    def window_open(self) -> bool:
+        gpu = self.sup.gpu
+        return gpu is not None and gpu.proc is not None and gpu.proc.poll() is None
+
+    def find_out(self) -> None:
+        """What the running unit is: its iDrive, once SSH answers."""
+        t = self.target
+        if not wait_for_ssh(t.default_ssh_host, self.sup.ssh_port, t.default_ssh_user, t.default_ssh_password,
+                            timeout=120.0):
+            raise RuntimeError("the guest's SSH did not come up")
+        self.idrive = self.sh("test -x /opt/hmi/bin/HmiMain3D && test -f /etc/someip/someip.conf")[0] == 0
+
+    def set_clock(self) -> bool:
+        now = calendar.timegm(time.localtime())  # the unit has no time zone: the PC's time of day
+        return "ok" in self.sh(f"{self.target.controller} ctl clock {now}", timeout=30.0)[1].split()
+
+    def resume(self) -> bool:
+        """The unit as the first start left it; False: there is none such, or it does not load."""
+        if self.boot or self.ready is None or not self.ready.there():
+            return False
+        self.sup.fresh_overlay, self.sup.snapshot = False, READY
+        try:
+            self.sup.start()
+            if not self.set_clock():  # it stands at the snapshot's time
+                raise RuntimeError("the unit does not take the time")
+            self.find_out()
+        except Exception as exc:
+            print(f"no fast start: {exc}", flush=True)
+            self.sup.stop()
+            self.ready.forget()
+            self.sup.fresh_overlay, self.sup.snapshot = True, ""
+            return False
+        self.version = release_info(self.release)[1].get("version") if self.release else None
+        self.title(self.shown)
+        return True
+
+    def start(self) -> None:
+        """The unit booted, the release installed, and all of it kept for the next start."""
+        self.sup.start()
+        self.title("booting")
+        self.sup.wait_for_boot(min_count=1, timeout=180.0)
+        if self.ready is not None:
+            self.ready.booted()
+        self.find_out()
+        if self.release and self.linux:
+            self.stop_screen()  # it has started with the unit
+        self.version = self.install(self.release) if self.release else None
+        self.start_screen()
+        if self.ready is None or not (self.version or self.idrive or self.linux) or not self.set_clock():
+            return
+        shown = self.shown
+        self.title(f"{self.manager}: getting ready, keys in a moment")
+        try:
+            if self.ready.wait(90.0, self.window_open):
+                self.ready.save()
+                print("saved for the next start", flush=True)
+        except Exception as exc:  # the next start boots again
+            print(f"not saved for the next start: {exc}", flush=True)
+        if self.window_open():
+            # Keys pressed before iDrive was there are gone; a file dropped is not.
+            self.pending = [e for e in self.sup.gpu.events() if e.startswith("drop ")]  # type: ignore[union-attr]
+            self.title(shown)
 
     def run(self) -> int:
         # Stopped from outside (a logout, kill): the emulator stops with it, as on closing.
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))
-        self.sup.start()
+        t = self.target
         try:
-            self.title("booting")
-            self.sup.wait_for_boot(min_count=1, timeout=180.0)
-            t = self.target
-            if not wait_for_ssh(t.default_ssh_host, self.sup.ssh_port, t.default_ssh_user, t.default_ssh_password,
-                                timeout=120.0):
-                raise RuntimeError("the guest's SSH did not come up")
-            self.idrive = self.sh("test -x /opt/hmi/bin/HmiMain3D && test -f /etc/someip/someip.conf")[0] == 0
-            if self.release and self.linux:
-                self.stop_screen()  # it has started with the unit
-            self.version = self.install(self.release) if self.release else None
-            self.start_screen(self.version)
+            if not self.resume():
+                self.start()
             controller = self.sh(f"test -x {t.controller}")[0] == 0
             self.shell = GuestShell(self.sup) if controller else None
             if not controller:
@@ -218,7 +285,7 @@ class App:
                   f"serial log {self.sup.serial_log_path}", flush=True)
             while True:
                 gpu = self.sup.gpu
-                if gpu is None or gpu.proc is None or gpu.proc.poll() is not None:
+                if gpu is None or not self.window_open():
                     return 0  # the window was closed
                 if self.sup.proc is None or self.sup.proc.poll() is not None:
                     notify(f"{self.name}: the emulator stopped (log {self.sup.serial_log_path})")
@@ -227,6 +294,7 @@ class App:
                     events = gpu.events()
                 except OSError:
                     events = []  # the window is closing: seen on the next turn
+                events, self.pending = self.pending + events, []
                 for event in events:
                     if event.startswith("drop "):
                         try:
@@ -333,6 +401,7 @@ def add_parsers(sub: argparse._SubParsersAction, common: argparse.ArgumentParser
     pa.add_argument("--release", help="NBT Manager release to install (default: the newest in "
                     "~/.cache/nbt-sim/releases; none: no manager)")
     pa.add_argument("--keep", action="store_true", help="Keep the previous run's disk (default: a clean unit)")
+    pa.add_argument("--boot", action="store_true", help="Boot the unit, also when a start before has left it ready")
     pa.add_argument("--log", help="Write the output to this file (the menu entries do)")
     pa.set_defaults(func=cmd_app)
     pd = sub.add_parser("install-desktop", parents=[common],

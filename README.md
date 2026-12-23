@@ -10,8 +10,8 @@ manager, its applications and the unit's own iDrive, all unmodified.
 | iDrive | the unit's own, from your firmware | not there: the manager shows alone | the unit's own, from BMW's flash data |
 | Controller, sound | yes | yes | yes |
 | NBT Manager, applications, phone | yes | yes | in progress: installed, opened from iDrive, reached by a phone; no window, no applications yet |
-| Ready in | about 2 min with iDrive | seconds | 20 s |
-| From a snapshot | 2 s | 1 s | 1 s |
+| First start in a window | 45 s with iDrive | 12 s | 25 s |
+| The next ones | 2 s | 1 s | 2 s |
 
 It holds no BMW or QNX files: it makes its images from your own firmware and toolchain.
 
@@ -47,12 +47,15 @@ EntryNav2 needs e2fsprogs 1.47.1 (Ubuntu 25.04, Debian 13, Fedora 41).
 ## In a window
 
 ```sh
-./bin/nbt-sim app                 # NBT EVO; --target nbt|entrynav2, --release FILE|none, --keep
+./bin/nbt-sim app                 # NBT EVO; --target nbt|entrynav2, --release FILE|none, --keep, --boot
 ./bin/nbt-sim get-manager         # the newest NBT Manager, or: get-manager 0.52.0
 ```
 
 It starts a clean unit, NBT EVO and NBT with the newest downloaded release installed. On NBT EVO open the manager
 in MENU > Media/Radio > App Manager.
+
+The first start boots the unit and saves it; the next ones are there in 2 s, clean each time. A new release or `./setup.sh` makes the next start a first one
+again. `--boot` always boots; `--keep` goes on with the disk as you left it.
 
 | Keyboard, mouse | iDrive controller |
 | --- | --- |
@@ -140,6 +143,7 @@ make test                                  # on the host, seconds
 python3 tests/verify_nbt.py                # NBT, 75 s
 python3 tests/verify_entrynav2.py          # EntryNav2, 80 s
 python3 tests/verify_entrynav2_manager.py  # EntryNav2: a release in iDrive, 80 s
+python3 tests/verify_app.py                # the window and its fast start, on Xvfb
 python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snapshots
 python3 tests/verify_screen.py             # NBT EVO: the picture, the manager's menu
 python3 tests/verify_idrive.py             # NBT EVO: iDrive and its sound, 5 min

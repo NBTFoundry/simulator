@@ -45,6 +45,7 @@
  *   sim-most ctl set <fblock> <inst> <function> [<data bytes>...]
  *                                        a value of the car (hex), reported to its controls;
  *                                        a time set by hand (E0.00 515) stops the clock
+ *   sim-most ctl clock <seconds>         the guest's clock: local time, counted from 1970
  *   sim-most ctl comm <state>            communication state (1 = up)
  *   sim-most ctl turn <steps>            the controller's knob: steps right, or left (-2)
  *   sim-most ctl push                    its press
@@ -969,7 +970,7 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         sem_post(&r->done);
         return;
     }
-    n = controller_command(s, r->cmd, p);
+    if ((n = clock_command(r->cmd, p)) == 0) n = controller_command(s, r->cmd, p);
     if (n) {
         out_add(r, n > 0 ? "ok\n" : "sim-most: wrong argument: %s\n", p);
         sem_post(&r->done);

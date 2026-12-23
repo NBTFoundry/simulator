@@ -154,13 +154,34 @@ class SimSupervisor:
         self._boot_evt = threading.Event()
         self._boot_count = 0
         self._lock = threading.Lock()
-        # A guest that goes silent after a reset is reset again (the x86
-        # kernel sometimes stops in its clock set-up, before the boot script).
+        # A guest that goes silent after a reset, or the x86 one after its start, is reset
+        # again (its kernel sometimes stops in its clock set-up, before the boot script).
         self._reset_pending = False
         self._reset_tries = 0
         self._last_output = 0.0
         self._reset_silence = 12.0 if target.use_kvm else 60.0
         self._log_fp = None
+
+    def command(self) -> list[str]:
+        """QEMU's, for this unit and run."""
+        if self.target.os == "linux":
+            return entrynav2.qemu_cmd(self.target, self.cache_dir, self.run_dir, self.ssh_port, self.qmp_sock,
+                                      self.shm_path, self.phone_port)
+        # `nbt-sim init` copies the U-Boot it built into the cache; older caches use the build's.
+        uboot_bin = os.path.join(self.cache_dir, "u-boot.bin")
+        if not os.path.exists(uboot_bin):
+            uboot_bin = os.path.join(REPO_ROOT, "build", self.target.id, "u-boot.bin")
+        return build_qemu_cmd(
+            target=self.target,
+            cache_dir=self.cache_dir,
+            run_dir=self.run_dir,
+            uboot_bin=uboot_bin,
+            ssh_port=self.ssh_port,
+            overlay_qcow2=self.overlay_path,
+            autostart_ssh=self.autostart_ssh,
+            audiodev=qemu_audiodev(self.run_dir, self.headless_gpu or not self.enable_gpu),
+            phone_port=self.phone_port,
+        )
 
     def start(self) -> None:
         os.makedirs(self.run_dir, exist_ok=True)
@@ -195,27 +216,10 @@ class SimSupervisor:
             )
             self.gpu.start()
 
-        # `nbt-sim init` copies the U-Boot it built into the cache; older caches use the build's.
-        uboot_bin = os.path.join(self.cache_dir, "u-boot.bin")
-        if not os.path.exists(uboot_bin):
-            uboot_bin = os.path.join(REPO_ROOT, "build", self.target.id, "u-boot.bin")
-
         if os.path.exists(self.qmp_sock):
             os.unlink(self.qmp_sock)
 
-        cmd = entrynav2.qemu_cmd(
-            self.target, self.cache_dir, self.run_dir, self.ssh_port, self.qmp_sock, self.shm_path, self.phone_port,
-        ) if self.target.os == "linux" else build_qemu_cmd(
-            target=self.target,
-            cache_dir=self.cache_dir,
-            run_dir=self.run_dir,
-            uboot_bin=uboot_bin,
-            ssh_port=self.ssh_port,
-            overlay_qcow2=self.overlay_path,
-            autostart_ssh=self.autostart_ssh,
-            audiodev=qemu_audiodev(self.run_dir, self.headless_gpu or not self.enable_gpu),
-            phone_port=self.phone_port,
-        )
+        cmd = self.command()
         if self.snapshot:
             cmd.append("-S")  # stopped until the snapshot is in its memory
         self._stop_evt.clear()
@@ -229,6 +233,8 @@ class SimSupervisor:
                 stderr=subprocess.STDOUT,
                 bufsize=0,
             )
+            self._last_output, self._reset_tries = time.monotonic(), 0
+            self._reset_pending = self.target.use_kvm and not self.snapshot
             self._reader = threading.Thread(target=self._serial_loop, daemon=True)
             self._reader.start()
             self._wait_qmp(timeout=15.0)
@@ -269,7 +275,7 @@ class SimSupervisor:
                 if (self._reset_pending and self._reset_tries < 3
                         and time.monotonic() - self._last_output > self._reset_silence):
                     self._reset_tries += 1
-                    self._note(f"no boot {self._reset_silence:.0f} s after the reset: reset again ({self._reset_tries}/3)")
+                    self._note(f"no boot {self._reset_silence:.0f} s after the start or reset: reset again ({self._reset_tries}/3)")
                     self._trigger_qmp_reset()
                 continue
             chunk = os.read(fd, 4096)

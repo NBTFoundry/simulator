@@ -356,6 +356,73 @@ class TestApp(unittest.TestCase):
                                                         "nbtfoundry-simulator.svg")))
 
 
+class TestReadyStart(unittest.TestCase):
+    """The window's fast start: when its snapshot is of use, and when the screen is up."""
+
+    def setUp(self) -> None:
+        from nbtsim import ready
+        self.ready = ready
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.image, self.release = os.path.join(self.dir, "sim.img"), os.path.join(self.dir, "runs", "a.nbtr")
+        os.makedirs(os.path.join(self.dir, "runs", "app"))
+        for path in (self.image, self.release, os.path.join(self.dir, "window")):
+            self.write(path, "1")
+        window = mock.patch.object(ready, "DEFAULT_GPU_BIN", os.path.join(self.dir, "window"))
+        window.start()
+        self.addCleanup(window.stop)
+        self.sup = mock.Mock(run_dir=os.path.join(self.dir, "runs", "app"), cache_dir=self.dir)
+        self.sup.target.qemu_bin = "true"
+        self.sup.command.return_value = ["qemu", "-m", "1"]
+
+    def write(self, path: str, text: str) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_of_use(self) -> None:
+        start = self.ready.ReadyStart(self.sup, self.release)
+        self.assertFalse(start.there())
+        start.save()
+        self.sup.snapshots().save.assert_called_once_with(self.ready.NAME)
+        self.assertTrue(start.there())
+        self.assertFalse(self.ready.ReadyStart(self.sup, None).there())
+        self.sup.command.return_value = ["qemu", "-m", "2"]
+        self.assertFalse(start.there())
+        self.sup.command.return_value = ["qemu", "-m", "1"]
+        self.write(self.release, "2")
+        self.assertFalse(start.there())
+        self.write(self.release, "1")
+        self.assertTrue(start.there())
+        os.utime(self.image, ns=(1, 1))
+        self.assertFalse(start.there())
+
+    def test_not_kept_when_saving_fails(self) -> None:
+        start = self.ready.ReadyStart(self.sup, self.release)
+        start.save()
+        self.sup.snapshots().save.side_effect = RuntimeError("no room")
+        with self.assertRaises(RuntimeError):
+            start.save()
+        self.assertFalse(start.there())
+
+    def test_screen_up(self) -> None:
+        start = self.ready.ReadyStart(self.sup, None)
+        logo, black = [b"%d" % (n % 30) for n in range(1000)], [b"0"] * 1000
+        menu = [b"m%d" % (n % 50) for n in range(1000)]
+        moving = [b"x"] * 10 + menu[10:]
+        start.boot_picture = logo
+        now = [0.0]
+        pictures = iter([logo] * 30 + [black] * 30 + [menu, moving] * 60)
+        with mock.patch.object(start, "_picture", lambda: next(pictures)), mock.patch.object(start, "_cpu", lambda: 0.0), \
+                mock.patch.object(self.ready, "time", mock.Mock(
+                    monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))):
+            self.assertTrue(start.wait(90.0, lambda: True))
+            self.assertAlmostEqual(now[0], 30.0 + self.ready.QUIET, delta=1.0)
+            now[0] = 0.0
+            pictures = iter([logo] * 100)
+            self.assertFalse(start.wait(20.0, lambda: True))
+
+
 class FakePhone:
     def __init__(self, body: bytes, status: int = 200) -> None:
         self.body, self.status = body, status

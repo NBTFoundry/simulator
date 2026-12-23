@@ -11,7 +11,7 @@
  *
  *   status | turn <steps> | push | tilt <way> | key menu|back|option [down|up]
  *   set <fblock> <inst> <function> [<bytes>...] | send <fblock> <inst> <function> <op> [<bytes>...]
- *   quiet 0|1
+ *   clock <seconds> | quiet 0|1
  *
  * All of it runs on vmostd's one thread, in its GLib main loop. Messages to the unit are
  * queued and delivered from there: a Send is still inside vmostd's own delivery.
@@ -173,7 +173,7 @@ static int command(char *line, char *out, size_t size) {
     if (*arg) *arg++ = 0;
     arg += strspn(arg, " \t");
     arg[strcspn(arg, "\n")] = 0;
-    if ((n = controller_command(NULL, line, arg)) != 0) return n;
+    if ((n = clock_command(line, arg)) != 0 || (n = controller_command(NULL, line, arg)) != 0) return n;
     if (!strcmp(line, "status")) {
         int at = snprintf(out, size, "bus %s, %u to the unit, %u from it (%u without an answer)\n", S.up ? "up" : "down",
                           S.to_unit, S.from_unit, S.unanswered);

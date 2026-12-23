@@ -133,6 +133,16 @@ static int car_time(uint8_t data[11]) {
     return 11;
 }
 
+/* `clock <seconds>`: the guest's clock, in the same local time counted from 1970 (after a
+ * snapshot it stands at the time of that). iDrive hears of it within a second. */
+static int clock_command(const char *cmd, const char *arg) {
+    struct timespec now;
+    if (strcmp(cmd, "clock")) return 0;
+    memset(&now, 0, sizeof now);
+    now.tv_sec = (time_t)strtoul(arg, NULL, 10);
+    return now.tv_sec > 1600000000 && !clock_settime(CLOCK_REALTIME, &now) ? 1 : -1;
+}
+
 /*
  * The controller as NBT EVO's iDrive and NBT Manager read it: CentralControlSystem35up,
  * FBlock E5 instance 03 on the car's node, reports RotaryEncoderState (C46, 8 bytes: counter,

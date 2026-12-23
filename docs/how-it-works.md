@@ -12,6 +12,10 @@ simulator: [README](../README.md).
   (`host/gpu/gl_snapshot.c`: textures, buffers, programs and framebuffers, made again under the
   names the unit knows; the driver needs OpenGL ES 3.1). `nbt-sim up --snapshot <name>` begins a
   session with one. It is the profile's: `--fresh` and a new image drop it.
+- **The window's fast start** (`host/nbtsim/ready.py`): the first start saves a snapshot once the
+  screen is up and still, the next ones load it and set the unit's clock (`sim-most ctl clock`). A
+  note beside it names the release, the image, QEMU's version and command, and the compositor;
+  with any other, or when it does not load, the unit boots.
 - **Unmodified**: the QNX kernel, drivers and tools of your toolchain, the unit's servicebroker
   and libraries, NBT Manager and the applications, and on NBT EVO iDrive itself.
 - **Boot** (`guest/common/boot.sh.in`): network, USB disk, the stand-ins below, then SSH as the
