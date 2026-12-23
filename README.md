@@ -77,7 +77,7 @@ in MENU > Media/Radio > App Manager.
 ./bin/nbt-sim release-check --targets entrynav2   # its gate alone; needs NBT_TOOLCHAIN
 ```
 
-On both units side by side, about 15 minutes:
+On NBT EVO and NBT side by side, about 15 minutes:
 
 1. **Manager**: installed, opened from iDrive's menu, controlled, closed.
 2. **Self test**: the manager's own, started from the phone and answered with the controller.
