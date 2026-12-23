@@ -84,7 +84,10 @@ def image_is_current(folder: str) -> bool:
 
 
 def image_root(target_id: str) -> str:
-    """The folder of the unit's image: for NBT EVO the one with iDrive when there is one."""
+    """The folder of the unit's image: for NBT EVO the one with iDrive when there is one.
+    NBT_SIM_CACHE=<folder>: the one there, for a test of images not yet in use."""
+    if os.environ.get("NBT_SIM_CACHE"):
+        return os.environ["NBT_SIM_CACHE"]
     if target_id == "evo" and os.path.exists(os.path.join(FULL_CACHE_ROOT, "evo", "base.qcow2")):
         return FULL_CACHE_ROOT
     return CACHE_ROOT
