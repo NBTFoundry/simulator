@@ -52,6 +52,8 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   call is in the system log (`[sim-ilm]`). `ilm-smoke` checks it (20 checks, in `tests/verify_screen.py`).
 - **EGL**: configurations with 24-bit depth and 8-bit stencil (iDrive asks for 24); the host
   framebuffers use packed depth-stencil when the host has it.
+  `nbt-sim-gpu` copies a window when its frame is finished (`eglSwapBuffers`) and draws the panel
+  from that copy: what the guest is drawing never shows, in the window or in a screenshot.
 - **Trace** (`libhmitrace.c`, preloaded by `sim-hmi`; `NBT_SIM_HMI_TRACE=0` to leave it out):
   `/tmp/hmi-trace.log` holds iDrive's own trace (on a unit it goes to the trace agent,
   `/dev/BMWOTFagent`), the files it asked for and did not get, its window and EGL set-up, a crash
@@ -157,6 +159,8 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
     sets `NBT_SIM_GL_ERRORS=0` and `glGetError` answers "no error" in the guest (`=1`: ask the
     host). `sim-screen` keeps each client's command arena mapped instead of mapping 16 MB a call.
     iDrive draws about 45 frames a second while a list moves (was 0.4).
+  - The EntryNav2's `HmiMain3D.service` gets the same setting (`units/HmiMain3D.service.d`): its
+    menus move at 60 frames a second (were at 2 or 3).
 - **Coding** (`guest/evo/sim_coding.c` → `sim-coding`, `guest/evo/coding.conf`): iDrive reads
   the car's coding from the shared memory object `/sysetpage` at its start; without it there
   is no main menu. `sim-coding make` writes the page at boot. The repository holds only the

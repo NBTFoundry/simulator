@@ -10,6 +10,7 @@ NBT_SIM_SAVE_SHOTS=<folder> keeps the pictures.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,20 @@ def main_menu(screen: Screen) -> bool:
     return screen.white(CLOCK) > 60 and all(screen.white(tile) > 700 for tile in TILES)
 
 
+def settled(screen: Screen, name: str, quiet: float) -> list[bytes]:
+    """The picture once iDrive has not drawn another for `quiet` seconds."""
+    last, since = screen.take(name).rows, time.monotonic()
+    deadline = since + 60.0
+    while time.monotonic() - since < quiet:
+        if time.monotonic() > deadline:
+            check(False, f"iDrive's picture comes to rest ({name})")
+        time.sleep(0.5)
+        now = screen.take(name).rows
+        if changed(last, now):
+            last, since = now, time.monotonic()
+    return last
+
+
 def ssh_up(sup: SimSupervisor) -> None:
     wait_for_ssh(TARGET.default_ssh_host, sup.ssh_port, TARGET.default_ssh_user, TARGET.default_ssh_password, timeout=30.0)
 
@@ -99,20 +114,27 @@ def gates(sup: SimSupervisor, screen: Screen) -> None:
           f"MENU shows all tiles, the chosen one lit in orange ({tile[0]:.0%}) over its reflection ({tile[1]:.0%} black)")
     ctl(sup, "push")
     check(wait_until(lambda: main_menu(screen), 15.0, 1.0), "a press goes back to the main menu")
-    time.sleep(2.0)
-    first = screen.take("first").cursor()
+    wait_until(lambda: screen.take("first").cursor()[0] > 0, 10.0, 1.0)
+    first = screen.cursor()
     ctl(sup, "turn 1")
-    time.sleep(1.0)
-    second = screen.take("turned").cursor()
+    wait_until(lambda: screen.take("turned").cursor()[0] > first[0] + 200, 10.0, 1.0)
+    second = screen.cursor()
     check(0 < first[0] < second[0] - 200, f"a turn moves the cursor to the next tile: {first} -> {second}")
-    ctl(sup, "turn 1", "push")
+    ctl(sup, "turn 1")
+    time.sleep(2.0)
+    before = sup.gpu.status()["frame_seq"]
+    ctl(sup, "turn 1")  # to the first tile beyond the edge: the menu slides
+    time.sleep(1.0)
+    drawn = sup.gpu.status()["frame_seq"] - before
+    check(drawn >= 8, f"the menu slides smoothly: {drawn} frames")
+    ctl(sup, "turn -1", "push")
     check(wait_until(lambda: screen.take("vehicle").white(LIST) > 1500 and not main_menu(screen), 15.0, 1.0),
           "a press opens My Vehicle, a list with its texts")
     check(wait_until(lambda: screen.take("vehicle").cursor()[1] > 0, 10.0, 1.0), "its cursor is on a row")
     at = screen.cursor()
     ctl(sup, "turn 1")
-    time.sleep(1.0)
-    now = screen.take("vehicle_turned").cursor()
+    wait_until(lambda: screen.take("vehicle_turned").cursor()[1] > at[1] + 20, 10.0, 1.0)
+    now = screen.cursor()
     check(now[1] > at[1] + 20, f"a turn goes down the list: {at} -> {now}")
     ctl(sup, "key menu")
     check(wait_until(lambda: main_menu(screen), 15.0, 1.0), "MENU goes back to the main menu")
@@ -127,16 +149,14 @@ def gates(sup: SimSupervisor, screen: Screen) -> None:
         check(40000 < loud < 50000, f"{out}, {loud} of them heard on the PC")
 
     print("\n=== Gate 5: a snapshot ===", flush=True)
-    time.sleep(2.0)
-    menu = screen.take("before").rows
+    menu = settled(screen, "before", 7.0)  # its last frame, the tile at the edge gone, comes seconds after the others
 
     def vehicle(name: str) -> list[bytes]:
         """My Vehicle, two rows down: texts iDrive has not drawn on the main menu."""
         ctl(sup, "turn 2", "push")
-        time.sleep(3.0)
+        settled(screen, name, 2.0)
         ctl(sup, "turn 2")
-        time.sleep(1.5)
-        return screen.take(name).rows
+        return settled(screen, name, 2.0)
 
     ms = sup.snapshots().save("gate")
     ssh_ok(sup, "touch /tmp/after")
@@ -159,7 +179,11 @@ def gates(sup: SimSupervisor, screen: Screen) -> None:
     ctl(sup, "key menu")
     time.sleep(2.0)
 
-    print("\n=== Gate 6: a restart ===", flush=True)
+    print("\n=== Gate 6: a program of its own window, then a restart ===", flush=True)
+    rc, out, err = ssh_rc(sup, "XDG_RUNTIME_DIR=/run/system/0 /nbt-sim/bin/gl-smoke 12", timeout=60.0)
+    frames = re.search(r"(\d+) frames in", out)
+    check(rc == 0 and frames is not None and int(frames.group(1)) > 400,
+          f"gl-smoke, which does not read what the compositor sends it, draws on: {(out + err).splitlines()[-1:]}")
     boots = sup.boot_count()
     try:
         ssh_rc(sup, "reboot -f", timeout=5.0)
