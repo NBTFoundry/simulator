@@ -70,7 +70,7 @@ def build_sim_disk(target: TargetSpec, cache: str) -> None:
         return info
 
     with tarfile.open(tar_path, "w") as tar:
-        for name in ("init", "services.conf", "units", "bin"):
+        for name in ("init", "services.conf", "compositor.conf", "units", "bin", "early"):
             tar.add(os.path.join(GUEST, name), name, filter=plain)
         built = os.path.join(paths.ROOT, "build", target.id, "root")
         for name in sorted(os.listdir(built)) if os.path.isdir(built) else []:
@@ -113,6 +113,7 @@ def init(target: TargetSpec, cache: str, swe: Optional[str], rebuild: bool, quie
 def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_sock: str, shm_path: str) -> list[str]:
     ram, shm = target.ram_mb, target.ivshmem_size_mb
     window = f"simshm={shm}M@{RAM_BASE + ram * 1048576:#x}"
+    panel = "NBT_SIM_PANEL={}x{}".format(*target.panel)  # the kernel hands it to init
     cmd = [
         target.qemu_bin, "-M", target.qemu_machine, "-cpu", target.qemu_cpu, "-smp", str(target.smp),
         "-accel", "tcg,thread=multi", "-m", str(ram + shm),
@@ -120,7 +121,7 @@ def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_so
         "-object", f"memory-backend-file,id=shm,mem-path={shm_path},size={shm}M,share=on",
         "-numa", f"node,cpus=0-{target.smp - 1},memdev=ram", "-numa", "node,memdev=shm",
         "-kernel", os.path.join(cache, "zImage"),
-        "-append", f"root=/dev/vda ro rootfstype=ext4 console=ttyAMA0 loglevel=4 panic=5 init=/nbt-sim/init {window}",
+        "-append", f"root=/dev/vda ro rootfstype=ext4 console=ttyAMA0 loglevel=4 panic=5 init=/nbt-sim/init {window} {panel}",
         "-display", "none", "-serial", "stdio", "-qmp", f"unix:{qmp_sock},server=on,wait=off",
         "-device", "virtio-rng-device",
     ]

@@ -21,6 +21,17 @@ extern int sim_screen_gl_run(void *vwin, const char *shm_name, uint32_t cmd_byte
                              uint32_t is_swap, uint32_t swap_interval,
                              uint32_t *out_res_bytes, int32_t *out_status);
 
+/* Linux (guest/entrynav2/egl_wayland.c): its windows are the Wayland compositor's too. */
+#ifdef __linux__
+extern void sim_win_display(void *native_display);
+extern void sim_win_swapped(void *win, int swap_interval);
+extern void sim_win_gone(void *win);
+#else
+#define sim_win_display(d) ((void)(d))
+#define sim_win_swapped(w, i) ((void)(w))
+#define sim_win_gone(w) ((void)(w))
+#endif
+
 /* From libGLESv2.so.1 */
 extern int sim_gles_bind_context(void *win_ctx, sim_gl_run_fn run_fn);
 extern int sim_gles_flush_swap(int swap_interval);
@@ -105,7 +116,7 @@ EGLAPI EGLint EGLAPIENTRY eglGetError(void)
 
 EGLAPI EGLDisplay EGLAPIENTRY eglGetDisplay(EGLNativeDisplayType display_id)
 {
-    (void)display_id;
+    sim_win_display((void *)(uintptr_t)display_id);
     g_err = EGL_SUCCESS;
     return (EGLDisplay)&g_dpy;
 }
@@ -287,6 +298,9 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay dpy, EGLSurface surfa
     if (s == g_cur_surf) {
         g_cur_surf = NULL;
     }
+    if (s) {
+        sim_win_gone(s->screen_win);
+    }
     free(s);
     g_err = EGL_SUCCESS;
     return EGL_TRUE;
@@ -383,6 +397,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
         g_err = EGL_CONTEXT_LOST;
         return EGL_FALSE;
     }
+    sim_win_swapped(s->screen_win, g_dpy.swap_interval);
     g_err = EGL_SUCCESS;
     return EGL_TRUE;
 }

@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# The display server of the simulator, then the unit's Wayland compositor on it.
+mkdir -p /run/nbt-sim /tmp/nbt-sim
+/nbt-sim/bin/sim-screen 2>> /tmp/nbt-sim/screen.log
+export SD_SERVICE=Winston XDG_RUNTIME_DIR=/run/system/0 LD_LIBRARY_PATH=/usr/lib:/usr/local/lib
+export NOTIFY_SOCKET=@/org/freedesktop/systemd1/notify WL_COMPOSITOR_CONFIG=/nbt-sim/compositor.conf
+# winston looks for its plugins in one folder: the unit's, and the simulator's output.
+mkdir -p /run/nbt-sim/winston
+ln -s /usr/lib/libwlxs-*.so /nbt-sim/lib/libwlxs-*.so /run/nbt-sim/winston/
+NBT_SIM_DEBUG=1 /usr/bin/winston > /tmp/nbt-sim/winston.log 2>&1 &
+echo $! > /tmp/winston.pid

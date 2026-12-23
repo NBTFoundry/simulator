@@ -46,7 +46,9 @@ HOST_BIN := $(HOST_BUILD_DIR)/nbt-sim-gpu
 ifeq ($(TARGET),entrynav2)
   # Linux: its kernel and what goes onto the /nbt-sim disk (build/entrynav2/root).
   COMMON_BINS :=
-  TARGET_BINS := $(BUILD_DIR)/zImage
+  ROOT        := $(BUILD_DIR)/root
+  TARGET_BINS := $(BUILD_DIR)/zImage $(ROOT)/bin/sim-screen $(ROOT)/lib/libEGL.so.1 $(ROOT)/lib/libGLESv2.so.2 \
+                 $(ROOT)/lib/libpvr_wlegl.so $(ROOT)/lib/libwlxs-sim-output.so $(ROOT)/bin/gl-smoke
 else ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
@@ -73,7 +75,8 @@ $(BUILD_DIR) $(GL_GEN_DIR) $(GL_INC_DIR) $(HOST_BUILD_DIR):
 	mkdir -p $@
 
 $(GL_INC_DIR)/.stamp: | $(GL_INC_DIR)
-	mkdir -p $(GL_INC_DIR)/GLES2 $(GL_INC_DIR)/KHR
+	mkdir -p $(GL_INC_DIR)/GLES2 $(GL_INC_DIR)/KHR $(GL_INC_DIR)/EGL
+	cp /usr/include/EGL/egl.h /usr/include/EGL/eglplatform.h $(GL_INC_DIR)/EGL/
 	cp /usr/include/GLES2/gl2.h /usr/include/GLES2/gl2platform.h $(GL_INC_DIR)/GLES2/
 	cp /usr/include/KHR/khrplatform.h $(GL_INC_DIR)/KHR/
 	touch $@
@@ -96,7 +99,7 @@ $(BUILD_DIR)/ivshmem-probe: guest/common/ivshmem_probe.c | $(BUILD_DIR)
 $(BUILD_DIR)/starter-sim: guest/common/starter_sim.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -O2 -Wall -Wextra -o "$@" "$<"'
 
-$(BUILD_DIR)/sim-screen: guest/common/sim_screen_srv.c common/sim_gpu_proto.h | $(BUILD_DIR)
+$(BUILD_DIR)/sim-screen: guest/common/sim_screen_srv.c guest/common/sim_screen_core.c common/sim_gpu_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
 $(BUILD_DIR)/sim-lmc: guest/common/sim_lmc.c common/sim_gpu_proto.h | $(BUILD_DIR)
@@ -182,6 +185,49 @@ ifeq ($(TARGET),entrynav2)
 DOWNLOADS ?= build/dl
 $(BUILD_DIR)/zImage: $(wildcard guest/entrynav2/kernel/*) | $(BUILD_DIR)
 	guest/entrynav2/kernel/build.sh "$(abspath $(DOWNLOADS))" "$(abspath build/entrynav2-kernel)" "$(abspath $@)" > build/kernel.log 2>&1 || { tail -30 build/kernel.log; exit 1; }
+
+# The unit's programs' neighbours: any armhf compiler, against the unit's glibc 2.15.
+GUEST_CROSS ?= $(firstword $(foreach p,arm-linux-gnueabihf- arm-linux-gnu-,$(if $(shell command -v $(p)gcc),$(p))) arm-linux-gnueabihf-)
+SYSROOT     := build/entrynav2-sysroot
+SYSROOT_LIB := $(SYSROOT)/usr/lib/arm-linux-gnueabihf
+# A distribution's cross compiler looks at its own C library first: these come before it.
+GUEST_CC     = $(GUEST_CROSS)gcc --sysroot=$(abspath $(SYSROOT)) -nostdinc -isystem $(shell $(GUEST_CROSS)gcc -print-file-name=include) \
+               -isystem $(SYSROOT)/usr/include/arm-linux-gnueabihf -isystem $(SYSROOT)/usr/include \
+               -B$(SYSROOT_LIB) -L$(SYSROOT_LIB) -L$(SYSROOT)/lib/arm-linux-gnueabihf -march=armv7-a -mfpu=neon -mfloat-abi=hard \
+               -std=gnu11 -O2 -Wall -Wextra -Wno-unused-result -static-libgcc -Icommon -Iguest/entrynav2
+GUEST_LIB    = $(GUEST_CC) -shared -fPIC
+SCREEN_H    := guest/entrynav2/screen_proto.h guest/entrynav2/screen_client.h common/sim_gpu_proto.h
+
+$(SYSROOT)/.stamp: guest/entrynav2/sysroot.sh
+	guest/entrynav2/sysroot.sh "$(abspath $(DOWNLOADS))" "$(abspath $(SYSROOT))"
+	touch $@
+
+$(ROOT)/bin $(ROOT)/lib:
+	mkdir -p $@
+
+$(ROOT)/bin/sim-screen: guest/entrynav2/sim_screen.c guest/common/sim_screen_core.c $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -o $@ $< -lrt
+
+$(ROOT)/lib/libGLESv2.so.2: guest/common/libglesv2.c guest/common/gles_shader_binary.c guest/common/gles_stats.c $(SDK_DIR)/guest/gl_stream.c $(GL_GEN_DIR)/gl_commands.h $(GL_GEN_DIR)/gl_encode.c $(GL_GEN_DIR)/gles2_exports.c $(GL_INC_DIR)/.stamp $(SYSROOT)/.stamp | $(ROOT)/lib
+	$(GUEST_LIB) -Wl,-soname,libGLESv2.so.2 -I$(GL_INC_DIR) -I$(SDK_DIR)/include -I$(SDK_DIR)/guest -I$(GL_GEN_DIR) -o $@ $< $(SDK_DIR)/guest/gl_stream.c -lrt
+
+# libwayland-client is the unit's: its names stay open here.
+$(ROOT)/lib/libEGL.so.1: guest/common/libegl.c guest/entrynav2/egl_wayland.c guest/entrynav2/wl_egl_window.h $(SCREEN_H) $(ROOT)/lib/libGLESv2.so.2 $(SYSROOT)/.stamp
+	$(GUEST_LIB) -Wl,-soname,libEGL.so.1 -Wl,--allow-shlib-undefined -I$(GL_INC_DIR) -o $@ guest/common/libegl.c guest/entrynav2/egl_wayland.c -L$(ROOT)/lib -l:libGLESv2.so.2 -lrt
+
+$(ROOT)/lib/libpvr_wlegl.so: guest/entrynav2/wl_egl_window.c guest/entrynav2/wl_egl_window.h $(SYSROOT)/.stamp | $(ROOT)/lib
+	$(GUEST_LIB) -Wl,-soname,libpvr_wlegl.so -o $@ $<
+
+# The unit's own libraries, by name: there are no copies of them here to link with.
+$(SYSROOT)/unit/.stamp: guest/entrynav2/unit-libs.sh $(SYSROOT)/.stamp
+	guest/entrynav2/unit-libs.sh "$(GUEST_CROSS)" $(@D)
+	touch $@
+
+$(ROOT)/bin/gl-smoke: guest/entrynav2/gl_smoke.c $(ROOT)/lib/libEGL.so.1 $(ROOT)/lib/libpvr_wlegl.so $(SYSROOT)/unit/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -fPIC -I$(GL_INC_DIR) -Wl,--allow-shlib-undefined -o $@ $< -L$(ROOT)/lib -l:libEGL.so.1 -l:libGLESv2.so.2 -L$(SYSROOT)/unit -lwayland-client -lpvr_wlegl -lilmCommon -lilmClient -lilmControl -lrt
+
+$(ROOT)/lib/libwlxs-sim-output.so: guest/entrynav2/winston_output.c guest/entrynav2/winston.h $(SCREEN_H) $(SYSROOT)/.stamp | $(ROOT)/lib
+	$(GUEST_LIB) -fvisibility=hidden -o $@ $< -lrt
 endif
 
 ifeq ($(TARGET),evo)

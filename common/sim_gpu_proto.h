@@ -90,6 +90,7 @@ typedef struct SimGpuSurface {
     uint32_t frame_seq;
     uint32_t fbo_id;
     uint32_t owner_pid;
+    uint32_t fade;       /* 0: opaque .. 255: gone */
 } SimGpuSurface;
 
 typedef struct SimGpuMailbox {

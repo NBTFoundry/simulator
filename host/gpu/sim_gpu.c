@@ -141,6 +141,7 @@ static GLint g_u_tex = -1;
 static GLint g_u_swizzle = -1;
 static GLint g_u_flip_y = -1;
 static GLint g_u_has_alpha = -1;
+static GLint g_u_opacity = -1;
 static GLint g_u_uv_rect = -1;
 static char g_gl_renderer[256];
 
@@ -306,13 +307,14 @@ static int init_compositor_resources(void)
         "uniform float u_swizzle;\n"
         "uniform float u_flip_y;\n"
         "uniform float u_has_alpha;\n"
+        "uniform float u_opacity;\n"
         "uniform vec4 u_uv_rect;\n"
         "void main() {\n"
         "  vec2 uv = vec2(v_uv.x, u_flip_y > 0.5 ? (1.0 - v_uv.y) : v_uv.y);\n"
         "  uv = u_uv_rect.xy + uv * u_uv_rect.zw;\n"
         "  vec4 c = texture2D(u_tex, uv);\n"
         "  vec3 rgb = u_swizzle > 0.5 ? c.bgr : c.rgb;\n"
-        "  float a = u_has_alpha > 0.5 ? c.a : 1.0;\n"
+        "  float a = (u_has_alpha > 0.5 ? c.a : 1.0) * u_opacity;\n"
         "  gl_FragColor = vec4(rgb, a);\n"
         "}\n";
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vsrc);
@@ -338,6 +340,7 @@ static int init_compositor_resources(void)
     g_u_swizzle = glGetUniformLocation(g_comp_prog, "u_swizzle");
     g_u_flip_y = glGetUniformLocation(g_comp_prog, "u_flip_y");
     g_u_has_alpha = glGetUniformLocation(g_comp_prog, "u_has_alpha");
+    g_u_opacity = glGetUniformLocation(g_comp_prog, "u_opacity");
     g_u_uv_rect = glGetUniformLocation(g_comp_prog, "u_uv_rect");
 
     if (g_headless) {
@@ -856,11 +859,12 @@ static void composite_frame(void)
             glUniform1f(g_u_swizzle, swizzle);
             glUniform1f(g_u_flip_y, flip_y);
             glUniform1f(g_u_has_alpha, has_alpha);
+            glUniform1f(g_u_opacity, 1.0f - (float)s->fade / 255.0f);
             glUniform4f(g_u_uv_rect,
                         sx / (float)s->buf_w, sy / (float)s->buf_h,
                         sw / (float)s->buf_w, sh / (float)s->buf_h);
 
-            if (has_alpha > 0.5f) {
+            if (has_alpha > 0.5f || s->fade) {
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             } else {

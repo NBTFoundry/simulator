@@ -56,11 +56,16 @@ done < /nbt-sim/services.conf
 mount --bind "$units" /etc/systemd/system
 mount --bind /nbt-sim/shadow /etc/shadow
 
-# Programs of the simulator's that run before systemd, as the unit's display server does.
+# The simulator's EGL and GLES 2 in the place of the PowerVR driver's.
+mount --bind /nbt-sim/lib/libEGL.so.1 /usr/lib/libEGL.so.1.9.6.0
+mount --bind /nbt-sim/lib/libGLESv2.so.2 /usr/lib/libGLESv2.so.1.9.6.0
+mount --bind /nbt-sim/lib/libpvr_wlegl.so /usr/lib/libpvr_wlegl.so.1.9.6.0
+
+# What the unit's own first program starts before systemd: the display.
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/session_bus_socket
 for early in /nbt-sim/early/*; do
     [ -x "$early" ] && "$early"
 done
 
 log "starting systemd"
-export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/session_bus_socket
 exec /lib/systemd/systemd

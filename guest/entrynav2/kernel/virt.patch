@@ -72,3 +72,14 @@ and simshm=<size>@<address>, memory kept out of the kernel's hands but mapped th
 +	.restart	= virt_restart,
  	.dt_compat	= virt_dt_match,
  MACHINE_END
+--- a/drivers/clocksource/arm_arch_timer.c
++++ b/drivers/clocksource/arm_arch_timer.c
+@@ -261,7 +261,7 @@
+ 	clk->features = CLOCK_EVT_FEAT_ONESHOT;
+ 
+ 	if (type == ARCH_CP15_TIMER) {
+-		clk->features |= CLOCK_EVT_FEAT_C3STOP;
++		/* No C3STOP: QEMU's never stops, and with it the kernel keeps to 10 ms ticks. */
+ 		clk->name = "arch_sys_timer";
+ 		clk->rating = 450;
+ 		clk->cpumask = cpumask_of(smp_processor_id());
