@@ -36,6 +36,9 @@ for card in $(cd /sys/class/net && ls -d eth*); do
     esac
 done
 [ "$car" = eth0 ] || ip link set "$car" name eth0
+# The unit's second processor is on its internal network by this one; without it the network
+# has no link, and SOME/IP does not start.
+ip link set dummy0 name icec0
 ip addr add 10.0.2.15/24 dev sim0
 ip link set sim0 up
 
