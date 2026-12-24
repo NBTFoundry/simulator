@@ -971,6 +971,31 @@ class TestReleaseCheck(unittest.TestCase):
             self.assertEqual(touch_for(page.format(percent), log), [], (percent, log))
         self.assertEqual(touch_for("", taken), [])
 
+    def test_it_runs_from_a_copy_of_the_checks(self) -> None:
+        from nbtsim import paths
+        from nbtsim.release_check import frozen
+        with tempfile.TemporaryDirectory() as out:
+            copy = frozen(out)
+            known = os.path.join("host", "nbtsim", "known-problems.json")
+            self.assertFalse(os.path.samefile(os.path.join(copy, known), os.path.join(paths.ROOT, known)))
+            self.assertTrue(os.path.samefile(os.path.join(copy, "README.md"), os.path.join(paths.ROOT, "README.md")))
+            there = subprocess.run([sys.executable, "-c", "from nbtsim import paths; print(paths.ROOT)"], text=True,
+                                   env=dict(os.environ, PYTHONPATH=os.path.join(copy, "host")), stdout=subprocess.PIPE)
+            self.assertEqual(there.stdout.strip(), copy)
+
+    def test_what_is_left_aside_can_be_ended_with_back(self) -> None:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import app_sweep
+        row = {"running": True, "stopped": "BACK", "broke_off": False}
+        self.assertTrue(app_sweep.leaves(row))
+        for other in ({"stopped": ""}, {"running": False}, {"broke_off": True}):  # "": as Android Auto
+            self.assertFalse(app_sweep.leaves({**row, **other}))
+
+        def breaks() -> str:
+            raise ValueError("no such thing")
+
+        self.assertIn("finger: FAILED, the check broke off: ValueError", app_sweep.one_line("finger", breaks))
+
     def test_which_application_takes_the_touch_screen(self) -> None:
         import struct
         from nbtsim.finger import takes_touch

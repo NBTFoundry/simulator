@@ -18,6 +18,8 @@ def fill(sup: SimSupervisor, have: list[str], count: int) -> str:
     listing = ssh_rc(sup, f"cd {ROOT}/apps && ls -l " + " ".join(f"{app}/bin/app" for app in have), timeout=120.0)[1]
     sizes = {words[-1].split("/")[0]: int(words[4]) for words in map(str.split, listing.splitlines())
              if len(words) > 8 and words[4].isdigit()}
+    if not have:
+        raise RuntimeError("no application installed to copy")
     small = min(have, key=lambda app: sizes.get(app, 1 << 40))
     script = (f"cd {ROOT} || exit 1\n"
               f"i={len(have)}\n"

@@ -52,7 +52,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
@@ -60,7 +60,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
-from nbtsim.qemu import SimSupervisor  # noqa: E402
+from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
 from nbtsim import aside, catalog, drive, fill, finger, known, selftest  # noqa: E402
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
@@ -96,6 +96,19 @@ def source_back(sup: SimSupervisor) -> Optional[bool]:
     if sup.target.qemu_sound or sup.target.os == "linux":
         return None
     return wait_for(lambda: sorted(connections(sup)) == sorted(["0x1c1", MUSIC]), 15.0)
+
+
+def start_alone(sup: SimSupervisor) -> None:
+    """The unit started, once no other sweep has it (each unit has one profile and port for them)."""
+    said = False
+    while True:
+        try:
+            return sup.start()
+        except AlreadyRunning:
+            if not said:
+                print("app_sweep: another sweep has this unit; waiting until it is done", flush=True)
+            said = True
+            time.sleep(10.0)
 
 
 def start_idrive(sup: SimSupervisor) -> int:
@@ -313,9 +326,26 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
     return problems, summary
 
 
+def leaves(row: dict) -> bool:
+    """An application that ran and ended with BACK: not one that holds iDrive itself, as Android Auto does,
+    and runs on without a screen."""
+    return bool(row["running"] and row["stopped"] and not row.get("broke_off"))
+
+
+def one_line(name: str, check: Callable[[], str]) -> str:
+    """A check after the applications: what it says, also when it breaks off; the report is written all the same."""
+    try:
+        said = check()
+    except Exception as exc:
+        said = f"{name}: FAILED, the check broke off: {type(exc).__name__}: {exc}"[:300]
+    if said:
+        print(f"  {said}", flush=True)
+    return said
+
+
 def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
     """The first application that ran, left for iDrive with MENU and brought back (aside.py); one line."""
-    target, app = sup.target.id, next((r["app"] for r in rows if r["running"] and not r.get("broke_off")), "")
+    target, app = sup.target.id, next((r["app"] for r in rows if leaves(r)), "")
     if target == "evo" or not app or not drive.has_idrive(sup):
         return ""
     print(f"\n== {app} left with MENU and brought back", flush=True)
@@ -327,7 +357,7 @@ def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
 
 def finger_behind(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager: str, entry: int) -> str:
     """NBT EVO: the first application that ran and does not take the touch screen, touched (finger.py); one line."""
-    app = next((r["app"] for r in rows if r["running"] and not r.get("broke_off") and not r["touch"]), "")
+    app = next((r["app"] for r in rows if leaves(r) and not r["touch"]), "")
     if sup.target.id != "evo" or not app:
         return ""
     print(f"\n== {app} touched, which does not take the touch screen", flush=True)
@@ -442,7 +472,7 @@ def main() -> int:
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
     filled = left = touched = ""
-    sup.start()
+    start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
                             target.default_ssh_password, timeout=300.0):
@@ -508,11 +538,10 @@ def main() -> int:
                 print(f"  {row}", flush=True)
                 rows.append(row)
             if rows:
-                left = left_aside(sup, rows, manager)
-                touched = finger_behind(sup, phone, rows, manager, entry)
-                print(f"  {left or touched or 'nothing left aside or touched'}", flush=True)
+                left = one_line("left aside", lambda: left_aside(sup, rows, manager))
+                touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
             if args.fill:
-                filled = fill_unit(sup, phone, args.fill, entry, out)
+                filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:
             phone.close()
         log = ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]

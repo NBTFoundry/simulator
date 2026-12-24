@@ -17,12 +17,17 @@ tools/manager_gate.py builds it), a published version (--version), or files
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed; an application's known problem (known-problems.json) is named there and
-does not fail it. NBT EVO needs the full image (~/.cache/nbt-sim-full, README)."""
+does not fail it. NBT EVO needs the full image (~/.cache/nbt-sim-full, README).
+
+It runs from a copy of the checks (<out>/simulator), so the checkout may move meanwhile; a second
+one waits for the first."""
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -59,13 +64,26 @@ def releases(args: argparse.Namespace, targets: list[str]) -> dict[str, str]:
     return found
 
 
+def frozen(out: str) -> str:
+    """The checks as they are now, in <out>/simulator: the checkout may move while they run, and each step,
+    file and module is read only when its turn comes. What is not a check is linked."""
+    copy = os.path.join(out, "simulator")
+    os.makedirs(copy)
+    for name in os.listdir(ROOT):
+        if name in ("host", "tests", "tools"):
+            shutil.copytree(os.path.join(ROOT, name), os.path.join(copy, name), ignore=shutil.ignore_patterns("__pycache__"))
+        elif name != ".git":
+            os.symlink(os.path.join(ROOT, name), os.path.join(copy, name))
+    return copy
+
+
 def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
     """One step, its output in <out>/<name>.log: (name, passed, minutes, log)."""
     log = os.path.join(out, f"{name}.log")
     print(f"release-check: {name} (log {log})", flush=True)
     start = time.monotonic()
     with open(log, "w", encoding="utf-8") as fh:
-        rc = subprocess.run(command, env=env, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
+        rc = subprocess.run(command, env=env, cwd=os.path.join(out, "simulator"), stdout=fh, stderr=subprocess.STDOUT).returncode
     minutes = (time.monotonic() - start) / 60.0
     print(f"release-check: {name} {'passed' if rc == 0 else 'FAILED'} ({minutes:.1f} min)", flush=True)
     return name, rc == 0, minutes, log
@@ -90,6 +108,15 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
     out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out, exist_ok=True)
+    if os.path.exists(os.path.join(out, "simulator")):
+        raise SystemExit(f"release-check: {out} has a check already: another --out")
+    turn = open(os.path.join(paths.CACHE_ROOT, "release-check.lock"), "w")  # held until the end
+    try:
+        fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("release-check: another one runs (the same units and ports); waiting until it is done", flush=True)
+        fcntl.flock(turn, fcntl.LOCK_EX)
+    frozen(out)
     found = releases(args, targets)
     versions = {release_info(path)[1].get("version", "?") for path in found.values()}
     if not (args.version or args.evo_release or args.nbt_release or args.entrynav2_release) and len(versions) > 1:
