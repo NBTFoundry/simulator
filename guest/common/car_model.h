@@ -31,7 +31,8 @@ struct most_msg {
     uint8_t *data;
 };
 
-struct car_value { uint8_t fblock, inst; uint16_t fn; int len; uint8_t data[32]; };
+#define CAR_DATA 128
+struct car_value { uint8_t fblock, inst; uint16_t fn; int len; uint8_t data[CAR_DATA]; };
 
 static struct { struct car_value values[CAR_VALUES]; int nvalues; } Car;
 
@@ -317,12 +318,17 @@ static void car_defaults(void) {
         /* UserMonitorControl: the display is there. Without it iDrive keeps its picture as it
          * is and a key only asks for the display. */
         car_store(0xd1, 0x02, 0x432, kMonitorOn, sizeof kMonitorOn, NULL);
-        /* Vehicle (05.00) CarSpeed (221): u16, 1/64 km/h (car data driving.speedActual):
-         * standing still. Climate (71.00) TemperatureExterior (256): u8, half degrees from
+        /* Vehicle (05.00) CarSpeed2 (621): u16, 1/64 km/h (car data driving.speedActual):
+         * standing still; without it the manager opens for no phone ("not stopped"). CarSpeed
+         * (221) the same; iDrive doesn't ask for it. GearBox (228): the car data driving.gear,
+         * 1 neutral, 2 reverse, 3 park, from 4 forward. Climate (71.00) TemperatureExterior (256): u8, half degrees from
          * -40 (sensors.temperatureExterior; FF none): 20 °C. */
         static const uint8_t kStill[] = { 0x00, 0x00 };
+        static const uint8_t kPark[] = { 0x03 };
         static const uint8_t kOutside[] = { 0x78 };
         car_store(0x05, 0x00, 0x221, kStill, sizeof kStill, NULL);
+        car_store(0x05, 0x00, 0x621, kStill, sizeof kStill, NULL);
+        car_store(0x05, 0x00, 0x228, kPark, sizeof kPark, NULL);
         car_store(0x71, 0x00, 0x256, kOutside, sizeof kOutside, NULL);
         /* The controller at rest: its knob (C46) and its keys (C47); the older one's
          * (C10, C20). */

@@ -4,19 +4,21 @@ for scripts and agents. Each ends when it is done, with 0 when it worked."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from typing import Optional
 
 from . import catalog, drive
 from .gpu import gpu_rpc
-from .manager import release_info, ssh_rc
-from .phone import SimPhone, install_package, wait_for
+from .manager import installed_version, release_info, ssh_rc
+from .phone import SimPhone, install_package, touches, wait_for
 from .qemu import SimSupervisor
 from .qmp import QmpClient
 from .targets import TARGETS, get_target
@@ -26,6 +28,8 @@ CTL = """What the driver does with the iDrive controller, one after the other:
   turn N              N steps, right or (negative) left
   push                press the knob
   tilt up|down|left|right
+  tap X Y             a finger on the touch screen (NBT EVO), in its pixels (1440 x 540)
+  swipe X Y X Y       the finger goes from the first place to the second
   back, menu, option  press the key
   hold KEY SECONDS    hold it (BACK for 2 s leaves an application); KEY: also push
   wait SECONDS
@@ -105,6 +109,10 @@ def cmd_ctl(args: argparse.Namespace) -> int:
                 steps.append(f"{controller} push")
             elif word == "tilt" and words[0] in ("up", "down", "left", "right"):
                 steps.append(f"{controller} tilt {words.pop(0)}")
+            elif word in ("tap", "swipe"):
+                if sup.target.id != "evo":
+                    raise RuntimeError(f"{sup.target.display_name} has no touch screen here")
+                steps += [f"{controller} {step}" for step in touches([int(words.pop(0)) for _ in range(2 if word == "tap" else 4)])]
             elif word in ("back", "menu", "option"):
                 steps.append(f"{controller} key {word}")
             elif word == "hold" and words[0] in ("push", "back", "menu", "option"):
@@ -253,6 +261,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         state["qmp_status"] = qmp.query_status()
     if state.get("gpu_sock"):
         state["gpu"] = gpu_rpc(state["gpu_sock"], {"cmd": "status"})
+    if state["ready"] and re.fullmatch(r"[0-9.]*", state["manager"]):  # updated or removed since it started
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            state["manager"] = installed_version(attach(args)) or ("" if not drive.has_manager(attach(args)) else state["manager"])
     print(json.dumps(state, indent=2))
     return 0
 

@@ -69,7 +69,7 @@ class TargetSpec:
     # "AC97,addr=0x6"; empty: the guest plays into the shared-memory ring instead.
     qemu_sound: str = ""
     # The address on which the phone reaches the manager (the unit's Wi-Fi, a second
-    # card in pci_addrs["wifi"]); its port 8080 is forwarded to SimSupervisor.phone_port.
+    # card in pci_addrs["wifi"]); its port 8080 is forwarded to SimSupervisor.phone_port, 8081 to that + 1000.
     phone_ip: str = ""
     phone_prefix: int = 24
 
@@ -81,3 +81,9 @@ class TargetSpec:
     @property
     def plugins_dir(self) -> str:
         return f"{self.hmi_root}/Plugins"
+
+    def phone_forwards(self, port: int) -> str:
+        """QEMU's words for the manager's two ports on the unit's Wi-Fi: 8080 while it is open, and
+        8081, from which a phone opens it, 1000 above the first."""
+        host = self.default_ssh_host
+        return f"hostfwd=tcp:{host}:{port}-{self.phone_ip}:8080,hostfwd=tcp:{host}:{port + 1000}-{self.phone_ip}:8081"

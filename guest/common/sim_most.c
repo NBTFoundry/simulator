@@ -54,6 +54,7 @@
  *   sim-most ctl conn build|remove <id>  an audio connection (hex): what a driver picking a
  *                                        source does (c7 Bluetooth, 1 FM, be USB)
  *   sim-most ctl conn list               the connections built now
+ *   sim-most ctl touch down|move|up <x> <y>   a finger on NBT EVO's touch screen, in its pixels
  *   sim-most ctl quiet <0|1>             log every message, or not
  *
  *   audioconn -l | -b <id> | -r <id> | -b <src> <sink> [0|1] | -r <src> <sink>
@@ -78,6 +79,14 @@
 #include <sys/mman.h>
 #include <sys/neutrino.h>
 #include <sys/pathmgr.h>
+#ifndef __X86__
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#define SIM_TOUCH_FROM "160.48.199.115" /* the touch screen's controller */
+#define SIM_TOUCH_TO "160.48.199.119"   /* the unit, on the same network */
+#endif
 
 #include "sim_conn_proto.h"
 #ifdef __X86__
@@ -629,7 +638,62 @@ static void conn_init(void) {
 }
 #endif
 
-/* A command to an FBlock the car holds values of (car_answer), and the audio connections. */
+/*
+ * ---- the phones' Wi-Fi of an NBT EVO (Wi-Fi Direct, A0.03) ----
+ *
+ * WLANState3 (C10): the group is off (0) or on (1). SelectWLANState3 (C11) turns it on or
+ * off. WLANConfiguration (C12): its name and key among ten fields. Only the messages: the card
+ * (wfd0, 172.16.222.1) is there from the start and stays.
+ */
+#ifndef __X86__
+#define SIM_WIFI_NAME "DIRECT-NBT-SIM"
+#define SIM_WIFI_KEY  "nbt-simulator"
+
+static int most_text(uint8_t *to, const char *text) {
+    int n = (int)strlen(text) + 1;
+    to[0] = 1;                             /* one byte a character, up to a zero */
+    memcpy(to + 1, text, (size_t)n);
+    return n + 1;
+}
+
+static void wifi_init(void) {
+    static const uint8_t kOff[] = { 0 };
+    uint8_t config[CAR_DATA];
+    int n = 0;
+    n += most_text(config + n, "52:54:00:12:34:57");    /* the card's address */
+    n += most_text(config + n, "NBT EVO");
+    n += most_text(config + n, "172.16.222.1");
+    n += most_text(config + n, "");                     /* two device types */
+    n += most_text(config + n, "");
+    config[n++] = 0;                                    /* no Wi-Fi Display */
+    n += most_text(config + n, SIM_WIFI_NAME);
+    config[n++] = 1;                                    /* the name is visible */
+    config[n++] = 2;                                    /* WPA2 */
+    n += most_text(config + n, SIM_WIFI_KEY);
+    car_store(0xa0, 0x03, 0xc10, kOff, sizeof kOff, NULL);
+    car_store(0xa0, 0x03, 0xc12, config, n, NULL);
+}
+
+static void wifi_select(dsi_server *s, const struct most_msg *m) {
+    struct most_msg a;
+    struct car_value *v = NULL;
+    uint8_t reply[3];
+    int good = m->len >= 3 && m->data[2] <= 1;
+    if (m->len < 2) return;
+    memcpy(reply, m->data, 2);                          /* the sender's handle */
+    reply[2] = good ? m->data[2] : 0x07;                /* the state; parameter out of range */
+    memset(&a, 0, sizeof a);
+    a.src = CAR_NODE; a.dst = S.device_id; a.fblock = m->fblock; a.inst = m->inst; a.fn = m->fn;
+    a.op = good ? 0xd : 0x9; a.len = sizeof reply; a.data = reply;
+    route(s, NULL, &a);
+    if (!good) return;
+    logf_("Wi-Fi Direct: group %s", reply[2] ? "on" : "off");
+    if (car_store(0xa0, 0x03, 0xc10, reply + 2, 1, &v) >= 0) car_report(s, v);
+}
+#endif
+
+/* A command to an FBlock the car holds values of (car_answer), the audio connections and the
+ * phones' Wi-Fi. */
 static int car_command(dsi_server *s, const struct client *from, const struct most_msg *m) {
     char text[160];
     int what = car_understands(m);
@@ -656,6 +720,10 @@ static int car_command(dsi_server *s, const struct client *from, const struct mo
         a.data = i ? m->data : (uint8_t[3]){ m->data[0], m->data[at ? 1 : 0], 0x07 };
         if (!i && !at) a.data[0] = 0x07;   /* parameter out of range */
         route(s, NULL, &a);
+        return 1;
+    }
+    if (m->fblock == 0xa0 && m->inst == 0x03 && m->fn == 0xc11 && m->op == 6) {
+        wifi_select(s, m);
         return 1;
     }
 #endif
@@ -953,9 +1021,46 @@ static void conn_command(dsi_server *s, struct ctl_req *r, char *arg) {
 #endif
 }
 
+#ifndef __X86__
+/* The touch screen of NBT EVO: its controller's datagrams to iDrive (UDP, port 30567), as the
+ * manager's docs/head-unit-interfaces.md has them: 12 records of 4 bytes in one datagram, from
+ * the fifth a counter, the number of fingers, then each finger's x, y, size, state and id. */
+static int touch_command(const char *cmd, const char *arg) {
+    static int fd = -1;
+    static uint8_t seq, count;
+    uint8_t m[16 + 12 * 8] = { 0xb0, 0x04, 0x80, 0x02, 0, 0, 0, 12 * 8 + 8 }, v[12 * 4] = { 0 };
+    struct sockaddr_in at;
+    char what[8];
+    unsigned x, y, i, state;
+    if (strcmp(cmd, "touch")) return 0;
+    if (sscanf(arg, "%7s %u %u", what, &x, &y) != 3 || x > 0xffff || y > 0xffff) return -1;
+    state = !strcmp(what, "down") ? 1 : !strcmp(what, "move") ? 2 : !strcmp(what, "up") ? 3 : 0;
+    if (!state) return -1;
+    memset(&at, 0, sizeof at);
+    at.sin_family = AF_INET;
+    if (fd < 0) {
+        fd = socket(AF_INET, SOCK_DGRAM, 0);
+        at.sin_port = htons(30501);
+        at.sin_addr.s_addr = inet_addr(SIM_TOUCH_FROM); /* boot.sh gives the unit its address too */
+        if (fd < 0 || bind(fd, (struct sockaddr *)&at, sizeof at)) { if (fd >= 0) close(fd); fd = -1; return -1; }
+    }
+    v[16] = ++count; v[17] = 1;
+    v[18] = (uint8_t)(x >> 8); v[19] = (uint8_t)x; v[20] = (uint8_t)(y >> 8); v[21] = (uint8_t)y;
+    v[22] = 0x10; v[23] = (uint8_t)(state << 4);
+    for (i = 0; i < 12; i++) {
+        uint8_t *r = m + 16 + i * 8;
+        r[1] = i == 0 ? 0xc5 : i == 11 ? 0xc3 : 0xc1; r[2] = 0x40; r[3] = seq++;
+        memcpy(r + 4, v + i * 4, 4);
+    }
+    at.sin_port = htons(30567);
+    at.sin_addr.s_addr = inet_addr(SIM_TOUCH_TO);
+    return sendto(fd, m, sizeof m, 0, (struct sockaddr *)&at, sizeof at) == (ssize_t)sizeof m ? 1 : -1;
+}
+#endif
+
 static void most_internal_event(dsi_server *s, int a, int b) {
     struct ctl_req *r = (struct ctl_req *)(intptr_t)a;
-    unsigned long v[6 + 64];
+    unsigned long v[6 + CAR_DATA];
     char *p, *end;
     int n = 0;
     if (!r) {
@@ -972,6 +1077,9 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         return;
     }
     if ((n = clock_command(r->cmd, p)) == 0) n = controller_command(s, r->cmd, p);
+#ifndef __X86__
+    if (!n) n = touch_command(r->cmd, p);
+#endif
     if (n) {
         out_add(r, n > 0 ? "ok\n" : "sim-most: wrong argument: %s\n", p);
         sem_post(&r->done);
@@ -986,7 +1094,7 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         ctl_status(s, r);
     } else if (!strcmp(r->cmd, "send") && n >= 6) {
         struct most_msg m;
-        uint8_t data[64];
+        uint8_t data[CAR_DATA];
         int i;
         memset(&m, 0, sizeof m);
         m.src = (uint16_t)v[0]; m.dst = (uint16_t)v[1]; m.fblock = (uint8_t)v[2]; m.inst = (uint8_t)v[3];
@@ -996,7 +1104,7 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         out_add(r, "%d client(s)\n", route(s, NULL, &m));
     } else if (!strcmp(r->cmd, "set") && n >= 3) {
         struct car_value *value = NULL;
-        uint8_t data[32];
+        uint8_t data[CAR_DATA];
         int i, added;
         for (i = 3; i < n && i - 3 < (int)sizeof data; i++) data[i - 3] = (uint8_t)v[i];
         added = car_store((uint8_t)v[0], (uint8_t)v[1], (uint16_t)(v[2] & 0xfff), data, i - 3, &value);
@@ -1170,6 +1278,7 @@ int main(int argc, char **argv) {
     car_defaults();
 #ifndef __X86__
     conn_init();
+    wifi_init();
 #endif
 
     D.Init();

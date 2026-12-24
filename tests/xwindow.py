@@ -10,7 +10,7 @@ import time
 from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p
 
 KEYS = {"Shift": 0xFFE1, "Up": 0xFF52, "Down": 0xFF54, "Left": 0xFF51, "Right": 0xFF53, "Enter": 0xFF0D, "Space": 0x20,
-        "Backspace": 0xFF08, "Esc": 0xFF1B, "Home": 0xFF50, "m": 0x6D, "o": 0x6F}
+        "Backspace": 0xFF08, "Esc": 0xFF1B, "Home": 0xFF50, "Ctrl": 0xFFE3, "m": 0x6D, "o": 0x6F}
 
 
 class _Image(Structure):
@@ -25,11 +25,13 @@ class _ClientMessage(Structure):
 
 
 class Desktop:
-    """An empty desktop without a window manager."""
+    """An empty desktop without a window manager. `title`: a word of the title of the window at which
+    the person sits."""
 
-    def __init__(self) -> None:
+    def __init__(self, title: str = "simulator", size: str = "1600x700") -> None:
+        self.wanted = title
         read_end, write_end = os.pipe()
-        self.server = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", "1600x700x24", "-nolisten",
+        self.server = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", f"{size}x24", "-nolisten",
                                         "tcp"], pass_fds=[write_end], stderr=subprocess.DEVNULL)
         os.close(write_end)
         self.name = ":" + os.read(read_end, 16).decode().strip()
@@ -41,6 +43,7 @@ class Desktop:
         x.XGetImage.restype = POINTER(_Image)
         x.XGetImage.argtypes = [c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_ulong, c_int]
         x.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+        x.XkbKeycodeToKeysym.restype, x.XkbKeycodeToKeysym.argtypes = c_ulong, [c_void_p, c_uint, c_int, c_int]
         x.XQueryTree.argtypes = [c_void_p, c_ulong, POINTER(c_ulong), POINTER(c_ulong), POINTER(POINTER(c_ulong)), POINTER(c_uint)]
         x.XFetchName.argtypes = [c_void_p, c_ulong, POINTER(c_char_p)]
         x.XSetInputFocus.argtypes = [c_void_p, c_ulong, c_int, c_ulong]
@@ -51,6 +54,7 @@ class Desktop:
         x.XFree.argtypes = [c_void_p]
         x.XDisplayWidth.argtypes = x.XDisplayHeight.argtypes = [c_void_p, c_int]
         x.XMoveWindow.argtypes = [c_void_p, c_ulong, c_int, c_int]
+        x.XResizeWindow.argtypes = [c_void_p, c_ulong, c_uint, c_uint]
         for name in ("XTestFakeKeyEvent", "XTestFakeButtonEvent"):
             getattr(self.xtst, name).argtypes = [c_void_p, c_uint, c_int, c_ulong]
         self.xtst.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
@@ -75,19 +79,19 @@ class Desktop:
         return found
 
     def window(self) -> int:
-        """The simulator's, with the keyboard on it, as a click on it gives."""
-        found = [window for window, title in self.windows() if "simulator" in title]
-        assert len(found) == 1, f"the simulator's window is there once: {self.windows()}"
+        """The program's, with the keyboard on it, as a click on it gives."""
+        found = [window for window, title in self.windows() if self.wanted in title]
+        assert len(found) == 1, f"the window ({self.wanted}) is there once: {self.windows()}"
         self.x.XMoveWindow(self.display, found[0], 0, 0)  # without a window manager it may be half outside
         self.x.XSetInputFocus(self.display, found[0], 1, 0)
         self.x.XSync(self.display, 0)
         return found[0]
 
     def title(self) -> str:
-        return next((title for _, title in self.windows() if "simulator" in title), "")
+        return next((title for _, title in self.windows() if self.wanted in title), "")
 
     def key(self, name: str, down: bool) -> None:
-        code = self.x.XKeysymToKeycode(self.display, KEYS[name]) & 0xFF
+        code = self.x.XKeysymToKeycode(self.display, KEYS.get(name) or ord(name)) & 0xFF
         self.xtst.XTestFakeKeyEvent(self.display, code, down, 0)
         self.x.XSync(self.display, 0)
 
@@ -100,10 +104,23 @@ class Desktop:
         for name in reversed(names):
             self.key(name, False)
 
-    def button(self, number: int, held: float = 0.05) -> None:
-        """1 left, 3 right, 4 and 5 the wheel, in the middle of the window."""
+    def write(self, text: str) -> None:
+        """What a US keyboard has."""
+        for char in text:
+            code = self.x.XKeysymToKeycode(self.display, ord(char)) & 0xFF
+            plain = self.x.XkbKeycodeToKeysym(self.display, code, 0, 0) == ord(char)
+            self.type(char if plain else f"Shift+{char}", 0.01)
+
+    def resize(self, width: int, height: int) -> None:
+        self.x.XResizeWindow(self.display, self.window(), width, height)
+        self.x.XSync(self.display, 0)
+
+    def button(self, number: int, held: float = 0.05, at: tuple[int, int] = (-1, -1)) -> None:
+        """1 left, 3 right, 4 and 5 the wheel, in the middle of the window or `at` a point of it."""
         _, x, y, width, height = self._geometry()
-        self.xtst.XTestFakeMotionEvent(self.display, -1, x + width // 2, y + height // 2, 0)
+        across, down = at if at != (-1, -1) else (width // 2, height // 2)
+        self.xtst.XTestFakeMotionEvent(self.display, -1, x + across, y + down, 0)
+        self.x.XSync(self.display, 0)
         self.xtst.XTestFakeButtonEvent(self.display, number, True, 0)
         self.x.XSync(self.display, 0)
         time.sleep(held)

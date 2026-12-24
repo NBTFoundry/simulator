@@ -10,6 +10,7 @@ A window shows the unit's screen; the keyboard and the mouse are the iDrive cont
   Backspace, Esc, right click BACK, held as long as the key is
   Home, M                     MENU
   O                           OPTION
+  Ctrl + left click or drag   a finger on the touch screen (NBT EVO)
 
 A release (.nbtr) dropped on the window is installed and iDrive started again with it.
 An application package (.nbt) dropped on the window comes from a phone paired earlier
@@ -46,7 +47,7 @@ from typing import Optional
 
 from . import drive, paths
 from .manager import install_manager, installed_version, newest_release, release_info, ssh_rc
-from .phone import SimPhone, install_package
+from .phone import SimPhone, install_package, wait_for
 from .qemu import AlreadyRunning, SimSupervisor
 from .ready import NAME as READY, ReadyStart
 from .ssh_util import _make_askpass_env, _ssh_base_args, wait_for_ssh
@@ -124,6 +125,7 @@ class App:
         self.ready = ReadyStart(self.sup, self.release)
         self.boot = args.boot or args.fresh
         self.pending: list[str] = []  # the window's, for the loop's first turn
+        self.boots = 0  # as the loop knows them
         self.idrive = False
         self.phone: Optional[SimPhone] = None
         self.uploading = False
@@ -217,6 +219,7 @@ class App:
         except RuntimeError as exc:
             self.title(f"{exc} (still {self.version or 'no manager'})")
             return None
+        self.boots = self.sup.boot_count()  # the EntryNav2's restart was ours
         self.title(self.shown)
         self.note(True)
         return self.version
@@ -252,7 +255,7 @@ class App:
 
     def there(self) -> Optional[str]:
         """The version of the manager on the unit's disk."""
-        return installed_version(self.sup) if drive.has_manager(self.sup) else None
+        return (installed_version(self.sup) or "(an update not opened yet)") if drive.has_manager(self.sup) else None
 
     def set_clock(self) -> bool:
         now = calendar.timegm(time.localtime())  # the unit has no time zone: the PC's time of day
@@ -304,23 +307,57 @@ class App:
         self.start_screen()
         if not (self.version or self.idrive or self.linux):
             return
+        self.settle(save=not self.keep)
+
+    def settle(self, save: bool = False) -> None:
+        """Until the picture is up."""
         clock = self.set_clock()
         self.title(f"{self.manager}: getting ready, keys in a moment")
         try:
             up = self.ready.wait(90.0, self.window_open)
-            if up and clock and not self.keep:
+            if up and clock and save:
                 self.ready.save()
                 print("saved for the next start", flush=True)
         except Exception as exc:  # the next start boots again
             print(f"not saved for the next start: {exc}", flush=True)
         if self.window_open():
             # Keys pressed before iDrive was there are gone; a file dropped is not.
-            self.pending = [e for e in self.sup.gpu.events() if e.startswith("drop ")]  # type: ignore[union-attr]
+            self.pending += [e for e in self.sup.gpu.events() if e.startswith("drop ")]  # type: ignore[union-attr]
             self.title(self.shown)
+
+    def came_back(self) -> None:
+        """The unit restarted by itself (its own menu, the installer): its screen as at the start."""
+        self.boots, self.up = self.sup.boot_count(), False
+        threading.Thread(target=self.watch_window, daemon=True).start()
+        self.note(False)
+        self.title("starting again")
+        if self.shell is not None:
+            self.shell.close()
+            self.shell = None
+        try:
+            self.find_out()
+            if self.linux:
+                if not wait_for(lambda: not drive.idrive_died(self.sup), 90.0):
+                    raise RuntimeError("its iDrive did not start")
+                if self.sh(f"test -d {drive.PLUGIN}")[0] == 0:  # it brings the manager's disk
+                    wait_for(lambda: drive.has_manager(self.sup), 30.0)
+            self.version = self.there()
+            self.ready.booted()
+            self.start_screen()
+            if self.version or self.idrive or self.linux:
+                self.settle()
+            self.shell = GuestShell(self.sup)
+        except Exception as exc:
+            if self.closed is None and self.sup.boot_count() == self.boots:  # else it restarts once more
+                notify(f"{self.name}: it restarted, and its screen did not come back: {exc}")
+        self.up = True
+        self.note(True)
 
     def key(self, event: str) -> str:
         """What the unit's shell does for the window's event."""
         press = f"{self.target.controller} ctl {event}"
+        if event.startswith("touch ") and self.target.id != "evo":
+            return "true"  # no touch screen
         if self.linux or self.idrive or not self.version or event not in ("push down", "key menu down"):
             return press
         # Without an iDrive to go back to, the screen is black once the manager is closed.
@@ -337,6 +374,9 @@ class App:
                     return 0
                 notify(f"{self.name}: the emulator stopped (log {self.sup.serial_log_path})")
                 return 1
+            if not self.bare and self.sup.boot_count() != self.boots:
+                self.came_back()
+                continue
             gpu = self.sup.gpu
             if gpu is None:  # --no-gpu
                 time.sleep(0.5)
@@ -384,7 +424,7 @@ class App:
                     self.title(f"{self.manager}: no controller in this image (no keys)")
             elif self.sup.autostart_ssh:
                 self.find_out()
-            self.up = True
+            self.up, self.boots = True, self.sup.boot_count()
             self.note(True)
             print(f"SSH: {t.default_ssh_host}:{self.sup.ssh_port} ({t.default_ssh_user}); "
                   f"serial log {self.sup.serial_log_path}", flush=True)

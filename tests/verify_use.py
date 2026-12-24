@@ -11,18 +11,25 @@ NBT_SIM_CACHE=<folder>: images from there. The releases: NBT_SIM_EVO_RELEASE, NB
 NBT_SIM_ENTRYNAV2_RELEASE, else the newest downloaded. NBT_SIM_HOLD=1: a unit whose test failed goes on running."""
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
-from simtest import LAUNCHER, NbtLock, ROOT, check, read_bmp, side_by_side
+from simtest import LAUNCHER, NbtLock, ROOT, check, read_bmp, side_by_side, wait_until
 from verify_app import app_id, cache_option, release_of, sample
 
-from nbtsim import paths
+from nbtsim import drive, paths
+from nbtsim.phone import SimPhone
+from nbtsim.qemu import SimSupervisor
 from nbtsim.targets import get_target
+from nbtsim.use import load_state
 
 PROFILE, PORT = "verify-use", 95  # beside the test of the window
 
@@ -58,7 +65,7 @@ class Cli:
                 what=" ".join(["up --headless -d", *args]))
 
 
-def controller(sim: Cli) -> None:
+def controller(sim: Cli, folder: str) -> None:
     def status() -> str:
         return sim.run("ctl", "status")[1]
 
@@ -70,6 +77,14 @@ def controller(sim: Cli) -> None:
         rc, said, took = sim.run("ctl", "hold", key, "1")
         check(rc == 0 and not said and took >= 1.0, f"ctl hold {key} 1 {said}")
     check(sim.run("ctl", "menu", "wait", "1", "turn", "1", "turn", "-1")[0] == 0, "ctl takes several steps at once")
+    if sim.unit != "evo":
+        sim.no("ctl", "tap", "700", "270", says="has no touch screen here")
+    elif paths.unit_has_idrive("evo"):
+        sim.ok("ctl", "menu", "wait", "2")
+        before = picture(sim, folder, "untouched")
+        sim.ok("ctl", "tap", "1100", "300", "wait", "3", what="a tap on My Vehicle")
+        check(picture(sim, folder, "touched") != before, "iDrive follows the finger")
+        sim.ok("ctl", "menu", "wait", "2")
     sim.no("ctl", "turn", says="not a step for the controller")
     sim.no("ctl", "push", "jump", says="not a step for the controller")
 
@@ -117,7 +132,7 @@ def use(sim: Cli, folder: str) -> None:
     with open(png, "rb") as fh:
         check(fh.read(4) == b"\x89PNG", "a PNG too")
     check(sim.ok("log", "system"), "the system has a log")
-    controller(sim)
+    controller(sim, folder)
     if paths.unit_has_idrive(unit):
         lines = len(sim.ok("log", "idrive", what="log idrive").splitlines())
         check(lines > 100 and len(sim.run("log", "idrive")[1].splitlines()) >= lines, f"{lines} lines, and there again the next time")
@@ -153,6 +168,63 @@ def use(sim: Cli, folder: str) -> None:
     sim.ok("ssh", f"test ! -e {after} -a ! -e {LAUNCHER}", what="a plain start is a clean unit")
 
 
+def restarts(sim: Cli) -> None:
+    """The unit restarts itself, as NBT Manager's Tools and the installer ask for: all of it comes back."""
+    begun = time.monotonic()
+
+    def ask() -> None:
+        with contextlib.suppress(subprocess.TimeoutExpired):  # the restart takes the connection with it
+            sim.run("ssh", "systemctl reboot" if sim.unit == "entrynav2" else "OnOffDSICommander appreset", timeout=30.0)
+
+    threading.Thread(target=ask).start()
+    states: list[bool] = []
+
+    def back() -> bool:
+        rc, said, _ = sim.run("status")
+        states.append(rc == 0 and json.loads(said)["ready"])
+        return states[-1] and False in states
+
+    check(wait_until(back, 180.0, 0.5), f"restarted from inside, the unit is ready again ({time.monotonic() - begun:.0f} s)")
+    sim.ok("open", says="NBT Manager is open", what="open, after a restart from inside")
+
+
+def from_phone(sim: Cli) -> None:
+    """A phone opens the closed manager through its door, while the car stands still."""
+    sup = SimSupervisor.attached(get_target(sim.unit), PROFILE, paths.image_root(sim.unit),
+                                 load_state(sim.unit, PROFILE, paths.image_root(sim.unit)))
+    sim.run("ctl", "menu")
+    check(wait_until(lambda: not drive.gui_live(sup), 30.0, 0.5), "MENU: the manager is closed")
+    if sim.unit == "evo":
+        check(wait_until(lambda: "group for phones up" in sim.run("log", "manager")[1], 60.0, 2.0),
+              "the unit's own Wi-Fi for phones is up")
+    phone = SimPhone(sup, door=True)
+    said = []
+
+    def answers(*wanted: str) -> bool:
+        try:
+            said.append(phone.wake())
+        except (OSError, RuntimeError, http.client.HTTPException) as exc:
+            said.append(str(exc))
+        return said[-1] in wanted
+
+    try:
+        phone.trust()
+        if sim.unit != "entrynav2":
+            sim.ok("ctl", "set", "05", "00", "621", "19", "00", what="the car drives")
+            check(wait_until(lambda: answers("moving"), 40.0, 1.0), f"no phone opens the manager then: {said[-1]}")
+            sim.ok("ctl", "set", "05", "00", "621", "00", "00", what="the car stands still")
+            time.sleep(2.0)
+        version = json.loads(sim.run("status")[1])["manager"]
+        if sim.unit == "nbt" and re.fullmatch(r"0\.([0-4]?\d|5[0-4])\.\d+", version):
+            # Its iDrive does not tell which screen it shows, and these managers want to know.
+            check(wait_until(lambda: answers("busy"), 10.0, 1.0), f"NBT Manager {version} on NBT: {said[-1]}, a known problem")
+            return
+        check(wait_until(lambda: answers("open"), 60.0, 1.0), f"a phone opens the manager: {said[-1]}")
+        check(wait_until(lambda: drive.gui_live(sup), 20.0, 0.5), "and it is there")
+    finally:
+        phone.close()
+
+
 def manager(sim: Cli, folder: str) -> None:
     unit = sim.unit
     sim.ok("install", release_of(unit), says=": installed")
@@ -185,6 +257,8 @@ def manager(sim: Cli, folder: str) -> None:
     else:
         print("NOT CHECKED: an application; there is none for this unit here", flush=True)
 
+    from_phone(sim)
+    restarts(sim)
     sim.no("install", release_of(unit), says="rejected")  # not a newer one, as in a car
     sim.ok("open", says="NBT Manager is open", what="open, after a release was refused")
     if app:

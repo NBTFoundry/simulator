@@ -83,7 +83,7 @@ def build_qemu_cmd(
             f"e1000,netdev=wifi,addr={target.pci_addrs['wifi']}",
             "-netdev",
             f"user,id=wifi,net={net}.0/24,host={net}.2,dhcpstart={net}.10,restrict=on,"
-            f"hostfwd=tcp:{target.default_ssh_host}:{phone_port}-{target.phone_ip}:8080",
+            f"{target.phone_forwards(phone_port)}",
         ]
     if target.qemu_sound:
         cmd += ["-audiodev", f"{audiodev},id=snd0", "-device", f"{target.qemu_sound},audiodev=snd0"]
@@ -211,7 +211,7 @@ class SimSupervisor:
         except OSError:
             lock.close()
             raise AlreadyRunning(f"it is already running (profile {self.profile})") from None
-        for port in filter(None, (self.ssh_port, self.phone_port)):
+        for port in filter(None, (self.ssh_port, self.phone_port, self.phone_port and self.phone_port + 1000)):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:

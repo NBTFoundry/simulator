@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# NBT's Wi-Fi access point (uap0) as its driver's tool describes it: only what NBT Manager
+# reads, with the labels it reads them by (its docs/original-nbt.md). Changes nothing.
+case "$1" in
+sys_cfg_ssid) echo "SSID = NBT-SIM" ;;
+sys_cfg_wpa_passphrase) echo "WPA passphrase = nbt-simulator" ;;
+sys_cfg_channel) echo "Mode    = Manual"; echo "Channel = 3" ;;
+sys_cfg_bss_status) echo "BSS status = started" ;;
+sys_cfg_protocol) echo "PROTOCOL = WPA2" ;;
+sys_cfg_cipher) echo "PairwiseCipher = AES CCMP"; echo "GroupCipher = AES CCMP" ;;
+*) echo "uaputl: $1: not simulated" >&2; exit 2 ;;
+esac

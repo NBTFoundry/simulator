@@ -63,6 +63,7 @@ disk as you left it. A new release or `./setup.sh` makes the next start a first 
 | Left / Right, Shift+Up / Shift+Down | tilt |
 | Backspace, Esc, right click | BACK |
 | Home, M / O | MENU / OPTION |
+| Ctrl + left click or drag | a finger on the touch screen (NBT EVO) |
 
 Press, BACK, MENU and OPTION are held as long as the key is: hold BACK for 2 s to leave an application.
 
@@ -131,7 +132,8 @@ python3 tools/app_sweep.py --target evo my-app-1.0.0.nbt
 
 - It is not a car: a release still needs one. Speed, glitches in the sound and how much
   processor time is left differ from a real unit.
-- No engine computer or other units, touch screen, camera, Bluetooth, radio or media player.
+- No engine computer or other units, camera, Bluetooth, radio or media player; a touch screen on
+  NBT EVO only.
   iDrive's screens for them are empty.
 - iDrive's colours and glows are approximate.
 - My Vehicle has no range, driving information or vehicle status.
@@ -145,6 +147,8 @@ make test                                  # on the host, seconds
 python3 tests/verify_window.py             # the window alone, no firmware, 6 s
 python3 tests/verify_app.py                # a person at the window, every unit, 3 min
 python3 tests/verify_use.py                # every command, every unit, 4 min
+python3 tests/verify_installer.py          # the installer's window, every unit, 3 min; NBT_SIM_INSTALLER
+python3 tools/soak.py --hours 4            # a manager opened, used and closed for hours: what goes wrong once in a hundred times
 python3 tests/verify_nbt.py                # NBT, 75 s
 python3 tests/verify_nbt_idrive.py         # NBT: iDrive, and a release in it, 3 min
 python3 tests/verify_entrynav2.py          # EntryNav2, 80 s

@@ -19,6 +19,7 @@
 [type=link] /bin/sim-hmi=/proc/boot/sim-hmi
 [type=link] /bin/sim-coding=/proc/boot/sim-coding
 [type=link] /bin/sim-syset=/proc/boot/sim-syset
+[type=link] /opt/conn/bin/uaputl=/proc/boot/uaputl
 [perms=+r,+x data=copy]
 devc-ser8250
 pci-bios
@@ -46,6 +47,8 @@ audio-smoke=@WORK@/audio-smoke
 # GLES 2 and EGL on the simulator's GL path, its window library, and three runtime
 # libraries of the toolchain.
 sim-hmi=@WORK@/scripts/sim-hmi
+# The name and key of its Wi-Fi, which NBT Manager shows a phone.
+uaputl=@WORK@/scripts/uaputl
 # The car's coding for it, and the settings service it asks for that.
 coding.conf=@GUEST@/coding.conf
 sim-coding=@WORK@/sim-coding

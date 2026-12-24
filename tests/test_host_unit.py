@@ -89,7 +89,7 @@ class TestTargets(unittest.TestCase):
                 cmd = " ".join(build_qemu_cmd(target, tmp, os.path.join(tmp, "run"), "/u-boot.bin", 2222,
                                               "/o.qcow2", phone_port=8223))
             self.assertIn(f"e1000,netdev=wifi,addr={target.pci_addrs['wifi']}", cmd)
-            self.assertIn("restrict=on,hostfwd=tcp:127.0.0.1:8223-172.16.222.1:8080", cmd)
+            self.assertIn("restrict=on,hostfwd=tcp:127.0.0.1:8223-172.16.222.1:8080,hostfwd=tcp:127.0.0.1:9223-172.16.222.1:8081", cmd)
         # NBT EVO's pci-virt: INTx (slot + pin - 1) % 4; the phone's card shares no line
         slots = get_target("evo").pci_addrs
         lines = {(int(slots["usb_ehci"], 16) + 3) % 4, int(slots["e1000"], 16) % 4}
@@ -410,7 +410,7 @@ class TestApp(unittest.TestCase):
 class TestUse(unittest.TestCase):
     """The commands for a unit that runs."""
 
-    def ctl(self, *words: str) -> tuple[list[str], float]:
+    def ctl(self, *words: str, unit: str = "nbt") -> tuple[list[str], float]:
         """What the unit's shell is given, and the seconds waited here."""
         from nbtsim import use
         given: list[str] = []
@@ -420,7 +420,7 @@ class TestUse(unittest.TestCase):
             given.append(command)
             return 0, "ok\n" * (command.count("&&") + 1), ""
 
-        sup = mock.Mock(target=get_target("nbt"))
+        sup = mock.Mock(target=get_target(unit))
         with mock.patch.object(use, "attach", lambda args: sup), mock.patch.object(use, "ssh_rc", shell), \
                 mock.patch.object(use.time, "sleep", waited.append):
             self.assertEqual(use.cmd_ctl(mock.Mock(words=list(words))), 0)
@@ -433,6 +433,16 @@ class TestUse(unittest.TestCase):
         self.assertEqual(self.ctl("hold", "push", "1"), ([f"{ctl} push down", f"{ctl} push up"], 1.0))
         self.assertEqual(self.ctl("menu", "wait", "2", "tilt", "left"), ([f"{ctl} key menu", f"{ctl} tilt left"], 2.0))
         self.assertEqual(self.ctl("conn", "list"), ([f"{ctl} conn list"], 0))
+
+    def test_a_finger_on_the_touch_screen(self) -> None:
+        ctl = f"{get_target('evo').controller} ctl"
+        self.assertEqual(self.ctl("tap", "700", "270", unit="evo"), ([f"{ctl} touch down 700 270 && {ctl} touch up 700 270"], 0))
+        steps = self.ctl("swipe", "100", "270", "900", "270", unit="evo")[0][0].split(" && ")
+        self.assertEqual([steps[0], steps[1], steps[-2], steps[-1]],
+                         [f"{ctl} touch {at} 270" for at in ("down 100", "move 200", "move 900", "up 900")])
+        for unit, words in (("nbt", ("tap", "1", "2")), ("evo", ("tap", "1")), ("evo", ("swipe", "1", "2", "3"))):
+            with self.assertRaises(RuntimeError, msg=words):
+                self.ctl(*words, unit=unit)
 
     def test_what_is_no_step(self) -> None:
         for words in (("turn",), ("turn", "left"), ("push", "jump"), ("hold", "back"), ("tilt",)):
@@ -555,7 +565,8 @@ class TestPhonePorts(unittest.TestCase):
         with socket.create_server(("127.0.0.1", 0)) as server:
             phone = SimPhone.__new__(SimPhone)
             phone.sup = SimpleNamespace(  # type: ignore[assignment]
-                target=SimpleNamespace(default_ssh_host="127.0.0.1"), phone_port=server.getsockname()[1])
+                target=SimpleNamespace(default_ssh_host="127.0.0.1"))
+            phone.port = server.getsockname()[1]
             phone._port = PORTS - 2  # over the end of the range and on from its start
             seen = []
             for _ in range(4):

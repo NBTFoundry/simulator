@@ -137,6 +137,27 @@ static void turned(int steps)
     push_event(ev);
 }
 
+/* Ctrl and the left button: a finger on the unit's touch screen (NBT EVO), at the panel's pixels. */
+static bool g_finger = false;
+
+static void finger(const char *what, Uint32 window, int x, int y)
+{
+    static Uint32 last = 0;
+    char ev[48];
+    int w = 0, h = 0;
+    SDL_Window *win = SDL_GetWindowFromID(window);
+    const bool move = !strcmp(what, "move"), up = !strcmp(what, "up");
+    if (win) SDL_GetWindowSize(win, &w, &h);
+    if (w <= 0 || h <= 0 || (move && SDL_GetTicks() - last < 30)) return;
+    last = SDL_GetTicks();
+    x = x < 0 ? 0 : x >= w ? w - 1 : x;
+    y = y < 0 ? 0 : y >= h ? h - 1 : y;
+    snprintf(ev, sizeof ev, "touch %s %d %d", what, x * g_panel_w / w, y * g_panel_h / h);
+    if (up) queue_event(ev, SIM_EVENTS);
+    else push_event(ev);
+    g_finger = !up;
+}
+
 static void window_event(const SDL_Event *ev)
 {
     if (ev->type == SDL_QUIT) {
@@ -161,11 +182,17 @@ static void window_event(const SDL_Event *ev)
     } else if (ev->type == SDL_MOUSEWHEEL) {
         if (ev->wheel.y) turned(-ev->wheel.y);
     } else if (ev->type == SDL_MOUSEBUTTONDOWN) {
-        if (ev->button.button == SDL_BUTTON_LEFT) key_down(LEFT_BUTTON, "push");
+        if (ev->button.button == SDL_BUTTON_LEFT && (SDL_GetModState() & KMOD_CTRL))
+            finger("down", ev->button.windowID, ev->button.x, ev->button.y);
+        else if (ev->button.button == SDL_BUTTON_LEFT) key_down(LEFT_BUTTON, "push");
         else if (ev->button.button == SDL_BUTTON_RIGHT) key_down(RIGHT_BUTTON, "key back");
     } else if (ev->type == SDL_MOUSEBUTTONUP) {
-        if (ev->button.button == SDL_BUTTON_LEFT) key_up(LEFT_BUTTON);
+        if (ev->button.button == SDL_BUTTON_LEFT && g_finger)
+            finger("up", ev->button.windowID, ev->button.x, ev->button.y);
+        else if (ev->button.button == SDL_BUTTON_LEFT) key_up(LEFT_BUTTON);
         else if (ev->button.button == SDL_BUTTON_RIGHT) key_up(RIGHT_BUTTON);
+    } else if (ev->type == SDL_MOUSEMOTION) {
+        if (g_finger) finger("move", ev->motion.windowID, ev->motion.x, ev->motion.y);
     } else if (ev->type == SDL_WINDOWEVENT) {
         if (ev->window.event == SDL_WINDOWEVENT_EXPOSED) g_redraw = true;
     } else if (ev->type == SDL_DROPFILE) {

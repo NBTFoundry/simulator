@@ -173,7 +173,7 @@ def qemu_cmd(target: TargetSpec, cache: str, run_dir: str, ssh_port: int, qmp_so
         net = ipaddress.ip_interface(f"{target.phone_ip}/{target.phone_prefix}").network
         cmd += [
             "-netdev", f"user,id=wifi,net={net},host={net[2]},dns={net[3]},dhcpstart={net[4]},restrict=on,"
-                       f"hostfwd=tcp:{target.default_ssh_host}:{phone_port}-{target.phone_ip}:8080",
+                       f"{target.phone_forwards(phone_port)}",
             "-device", f"virtio-net-device,netdev=wifi,mac={WIFI_CARD}",
         ]
     return cmd + target.extra_qemu_args

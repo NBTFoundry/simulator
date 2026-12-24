@@ -23,6 +23,9 @@ RELEASES = os.path.join(paths.CACHE_ROOT, "releases")
 SUFFIX = {"evo": "", "nbt": "-x86", "entrynav2": "-entrynav2"}
 
 
+ACTIVATION = "/var/opt/nbt-manager/state/manager/activation"
+
+
 def ssh_rc(
     sup: SimSupervisor, cmd: str, stdin_data: Optional[bytes] = None, timeout: float = 30.0
 ) -> tuple[int, str, str]:
@@ -189,25 +192,20 @@ def update_manager(sup: SimSupervisor, release: str, timeout: float = 300.0) -> 
         ssh_rc(sup, f"rm -rf {staging}")
 
 
+def installed_version(sup: SimSupervisor) -> str:
+    """The version the unit runs, as its manager recorded it; an update counts once it was opened.
+    "": none, or one that was never finished."""
+    record = ssh_rc(sup, f"cat {ACTIVATION} 2>/dev/null")[1]
+    fields = dict(line.split("=", 1) for line in record.splitlines() if "=" in line)
+    number = int(fields.get("sequence", "0"))
+    if fields.get("phase") != "stable" or not number:
+        return ""
+    return f"{number // 1000000}.{number // 1000 % 1000}.{number % 1000}"
+
+
 def install_manager(sup: SimSupervisor, release: str) -> str:
     """The release put on the unit as the installer does it, an update when a manager is there
     already; its version. iDrive loads it at its next start."""
-    version = _install(sup, release)
-    with open(os.path.join(sup.run_dir, "manager"), "w", encoding="utf-8") as fh:
-        fh.write(version)
-    return version
-
-
-def installed_version(sup: SimSupervisor) -> str:
-    """The version install_manager last put on this disk."""
-    try:
-        with open(os.path.join(sup.run_dir, "manager"), encoding="utf-8") as fh:
-            return fh.read().strip()
-    except OSError:
-        return "(kept disk)"
-
-
-def _install(sup: SimSupervisor, release: str) -> str:
     version = release_info(release)[1].get("version", "?")
     linux = sup.target.os == "linux"
     if linux:

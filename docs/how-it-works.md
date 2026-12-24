@@ -28,7 +28,7 @@ simulator: [README](../README.md).
   shows them in a window or offscreen. `sim-screen` is the display server;
   `gl-smoke` a test picture.
 - **Phone**: a second network card is the unit's Wi-Fi (172.16.222.1), its port 8080 forwarded
-  to the host (the SSH port + 6000). `host/nbtsim/phone.py` is a phone paired earlier, speaking
+  to the host (the SSH port + 6000; 8081, from which a phone opens the manager, + 7000). `host/nbtsim/phone.py` is a phone paired earlier, speaking
   the manager's signed protocol; Install and Open are pressed with the controller, as in a car.
 
 ## NBT EVO
@@ -92,11 +92,19 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   ShowTimeDate, from the guest's clock, again each minute; iDrive coded "no automatic time"
   shows the cluster's) and the trip computer's averages (`509`: 7.4 l/100 km, 48.5 km/h on the
   My Vehicle tile and in the On-board computer). A time set by hand (`ctl set e0 00 515 ...`) stays.
-  The car stands still (Vehicle `05.00` CarSpeed `221` = `00 00`, 1/64 km/h) at 20 °C outside
-  (Climate `71.00` TemperatureExterior `256` = `78`, half degrees from -40): iDrive's car data
-  `driving.speedActual` and `sensors.temperatureExterior`, which applications and the self test read.
+  The car stands still (Vehicle `05.00` CarSpeed2 `621` = `00 00`, 1/64 km/h) in park (GearBox
+  `228` = `03`; 1 neutral, 2 reverse, from 4 forward) at 20 °C outside (Climate `71.00`
+  TemperatureExterior `256` = `78`, half degrees from -40): iDrive's car data
+  `driving.speedActual`, `driving.gear` and `sensors.temperatureExterior`, which NBT Manager,
+  applications and the self test read. `ctl set 05 00 621 19 00` drives at 100 km/h: the manager
+  then opens for no phone.
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
+  The unit's own Wi-Fi for phones (WifiDirect `A0.03`) is up as `DIRECT-NBT-SIM`: the manager
+  makes its pairing code from it.
+- **Touch screen**: `ctl tap`, `ctl swipe` and Ctrl + click in the window become the touch
+  controller's own UDP datagrams (from 160.48.199.115, an address the unit has as well, to port
+  30567): iDrive, the manager and applications read them as in a car.
 - **Sound** (`guest/evo/sim_ioamp.c`, `sim-ioamp`): the audio router's stand-in serves
   `/dev/io-amp/<input>` to the unit's own A2I client library, unmodified: the unit's
   `dev-libasound` (started at boot as in the car, `-x input_stereo_3`), so every libasound
@@ -221,7 +229,8 @@ developers read in the firmware. More: [guest/nbt/README.md](../guest/nbt/README
   8080 forwarded to the host (`SimSupervisor.phone_port`: the SSH port + 6000, 8223 by
   default). `host/nbtsim/phone.py` is a phone paired earlier (its trust record written in the
   guest) speaking the manager's signed phone protocol: it uploads packages, reads the apps and
-  their logs; Install and Open are pressed with the controller, as in a car.
+  their logs; Install and Open are pressed with the controller, as in a car. `uaputl` is a
+  stand-in that names the access point (`NBT-SIM`), for the manager's pairing code.
 - **Applications**: they draw through the same KD/EGL stand-ins as the manager (SDK 0.23.0
   and later: by the CPU, no GL) and play through `io-audio`.
 - **Packet filter**: io-pkt's `pf` (`lsm-pf-v6.so`, `pfctl`), an open ruleset, as the unit

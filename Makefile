@@ -117,7 +117,7 @@ $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
 
 $(BUILD_DIR)/sim-most: guest/common/sim_most.c guest/common/car_model.h common/sim_conn_proto.h | $(BUILD_DIR)
-	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<"'
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<" -lsocket'
 
 $(BUILD_DIR)/sim-coding: guest/common/sim_coding.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra $(if $(filter nbt,$(TARGET)),-DSIM_NBT -Wl$(comma)-E) -o "$@" "$<"'

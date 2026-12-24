@@ -21,6 +21,7 @@ nbt-sim down
 | start one, leave it | `nbt-sim open doom`, `nbt-sim leave` |
 | see what is there | `nbt-sim apps` |
 | use the controller | `nbt-sim ctl turn -1 push wait 2 tilt left back menu option hold back 2` |
+| touch the screen (NBT EVO) | `nbt-sim ctl tap 700 270`, `nbt-sim ctl swipe 300 270 1100 270`: pixels of 1440 x 540 |
 | see the screen | `nbt-sim screenshot out.png` |
 | read a log | `nbt-sim log doom`, or `manager`, `idrive`, `system`; `-n 50`: its end |
 | run a command in the unit | `nbt-sim ssh "ls /var/opt"` |

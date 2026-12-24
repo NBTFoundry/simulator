@@ -59,6 +59,12 @@ def main() -> int:
                 got = pressed(lambda: desktop.button(number), len(wanted))
                 check(got == wanted, f"mouse button {number}: {got}")
 
+            desktop.window()
+            desktop.key("Ctrl", True)
+            got = pressed(lambda: desktop.button(1, at=(360, 135)), 2)
+            desktop.key("Ctrl", False)
+            check(got == ["touch down 360 135", "touch up 360 135"], f"Ctrl and a click are a finger: {got}")
+
             gpu.events()
             desktop.window()
             for key in ("Down", "Backspace", "Left", "Enter"):  # longer than the server's delay before it repeats

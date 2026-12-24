@@ -13,7 +13,7 @@ import re
 import time
 from typing import Callable, Optional
 
-from .phone import SimPhone, ctl
+from .phone import SimPhone, ctl, touches
 
 FORMS = ("manager-selftest-native", "manager-selftest-guest", "manager-selftest")
 INTERACTIVE = "manager-selftest"
@@ -28,9 +28,6 @@ SIMULATOR: dict[str, tuple[str, str, str]] = {
     "native.codes": ("s", "", "no engine computer in the simulator"),
     "native.units": ("s", "", "no other units on the simulated MOST ring"),
     "native.headunit": ("s", "", "no diagnostics route to the head unit in the simulator"),
-    # No touch screen fitted.
-    "module.touch": ("s", "", "no touch screen in the simulator"),
-    "module.swipe": ("s", "", "no touch screen in the simulator"),
     # Emulated, the unit is too slow to feed the sound output without a break; a gap is
     # still counted and shown, the tone must still be heard (loud frames).
     "manager.audio": ("f", r"^\w+, level \d+, \d+ gaps?, \d+ grown$", "emulation too slow for a gap-free output"),
@@ -155,6 +152,10 @@ def run(phone: SimPhone, log: Callable[[str], None] = print, timeout: float = 90
             ctl(sup, "turn 1")  # the module's controller check: a turn, then a push
             ctl(sup, "push")
             controlled = True
+        elif running == INTERACTIVE and sup.target.id == "evo":
+            # Then its touch check: a tap, and a drag to the right.
+            for touch in (*touches([720, 270]), *touches([300, 270, 1100, 270])):
+                ctl(sup, touch)
         elif running is None:
             # Continue (before the first application) and Yes to both questions (the
             # focus starts on it); between the steps a press is ignored.

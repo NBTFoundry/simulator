@@ -19,6 +19,7 @@ from .qemu import SimSupervisor
 
 ROOT = "/var/opt/nbt-manager"
 DEBUG_LOG = f"{ROOT}/manager/debug.log"  # the manager writes it when it is there
+PLUGIN = "/opt/hmi/data/ro/Plugins/NbtManager"  # the EntryNav2's
 LIVE = "/dev/shmem/nbt-manager-gui-live"  # there while the manager's screen is
 SIGNAL = "/dev/shmem/nbt-manager-hmi"  # what the plugin tells it (NBT: we do)
 SHORTCUTS, SHORTCUT = f"{ROOT}/manager/shortcuts", "/dev/shmem/nbt-manager.shortcut"
@@ -322,14 +323,18 @@ def _first_tile(sup: SimSupervisor) -> None:
 def _open_entrynav2(sup: SimSupervisor, before_press: Callable[[], None]) -> None:
     """Media/Radio, the main menu's first tile; App Manager is its third row, or a later one when
     the unit has more sources. iDrive does not say where its cursor is: each row is tried, until
-    the plugin says that it was chosen."""
-    def presses() -> int:
-        return ssh_rc(sup, f"cat {DEBUG_LOG}")[1].count("entry selected")
+    the plugin says that it was chosen. One that iDrive loaded without a debug log (the installer's
+    does not switch it on) says nothing: its screen comes, or does not."""
+    def log() -> str:
+        return ssh_rc(sup, f"cat {DEBUG_LOG} 2>/dev/null")[1]
 
-    before = presses()
+    def presses() -> int:
+        return log().count("entry selected")
+
+    before, patience = presses(), 5.0 if "plugin" in log() else 20.0
 
     def chosen() -> bool:
-        return presses() > before
+        return presses() > before or gui_live(sup)
 
     for _ in range(2):
         _first_tile(sup)
@@ -343,7 +348,7 @@ def _open_entrynav2(sup: SimSupervisor, before_press: Callable[[], None]) -> Non
             time.sleep(1.0)
             before_press()
             ctl(sup, "push")
-            if wait_for(chosen, 5.0):
+            if wait_for(chosen, patience):
                 if wait_for(lambda: gui_live(sup), 40.0):
                     time.sleep(2.0)
                     return
@@ -374,6 +379,10 @@ def open_manager(sup: SimSupervisor, entry: int = 0, before_press: Callable[[], 
 def installed(sup: SimSupervisor) -> list[str]:
     """The ids of the installed applications."""
     return sorted(name for name in ssh_rc(sup, f"ls {ROOT}/apps 2>/dev/null")[1].split() if not name.startswith("."))
+
+
+class Behind(RuntimeError):
+    """The application runs, and is not on the screen."""
 
 
 def open_app(sup: SimSupervisor, app: str) -> None:
@@ -407,6 +416,9 @@ def open_app(sup: SimSupervisor, app: str) -> None:
 
     if runs:
         ask()
+        if not wait_for(lambda: gui_live(sup), 8.0):
+            raise Behind(f"{app} runs behind iDrive, and its App shortcut does not put it on the screen: open the manager "
+                         "and choose it there")
         return
     open_manager(sup, before_press=ask)
     if not wait_for(lambda: running(sup, app), 25.0):

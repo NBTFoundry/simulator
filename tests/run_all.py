@@ -60,6 +60,8 @@ def main() -> int:
     script("verify_window.py")
     script("verify_app.py")  # these two have every unit running already
     script("verify_use.py")
+    if os.environ.get("NBT_SIM_INSTALLER"):
+        script("verify_installer.py")
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(one_unit, there))
     if "--no-setup" not in sys.argv:

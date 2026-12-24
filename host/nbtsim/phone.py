@@ -33,14 +33,16 @@ def _openssl(*args: str, data: Optional[bytes] = None) -> bytes:
 
 class SimPhone:
     """One phone with its own P-256 key: `key`, a file kept for the next time, else a temporary
-    one that close() removes."""
+    one that close() removes. `door`: it speaks to the closed manager's port (8081), which only
+    opens it (wake)."""
 
-    def __init__(self, sup: SimSupervisor, name: str = "Simulator phone", key: str = "") -> None:
+    def __init__(self, sup: SimSupervisor, name: str = "Simulator phone", key: str = "", door: bool = False) -> None:
         if not sup.phone_port:
             raise RuntimeError(f"target {sup.target.id} has no phone Wi-Fi")
         self.sup = sup
         self.name = name
-        self.host = f"{sup.target.phone_ip}:8080"  # the Host header the manager expects
+        self.port = sup.phone_port + (1000 if door else 0)
+        self.host = f"{sup.target.phone_ip}:{8081 if door else 8080}"  # the Host header the manager expects
         self._dir = tempfile.TemporaryDirectory(prefix="nbt-sim-phone-")
         self.key = key or os.path.join(self._dir.name, "phone.pem")
         if not os.path.exists(self.key):
@@ -73,7 +75,7 @@ class SimPhone:
         its last connection closed; the host's own choice came back within that time now and then."""
         for _ in range(100):
             self._port = (self._port + 1) % PORTS
-            conn = http.client.HTTPConnection(self.sup.target.default_ssh_host, self.sup.phone_port, timeout=timeout,
+            conn = http.client.HTTPConnection(self.sup.target.default_ssh_host, self.port, timeout=timeout,
                                               source_address=("", FIRST_PORT + self._port))
             try:
                 conn.connect()
@@ -105,8 +107,16 @@ class SimPhone:
 
     def request(self, method: str, path: str, body: bytes = b"", timeout: float = 30.0) -> tuple[int, bytes]:
         """A signed request: (HTTP status, body). Refused once with a nonce the manager no
-        longer knows (it started again since): sent again with a new one."""
-        status, data = self._request(method, path, body, timeout)
+        longer knows (it started again since): sent again with a new one. A question that was cut
+        off is asked once more."""
+        try:
+            status, data = self._request(method, path, body, timeout)
+        except (http.client.RemoteDisconnected, ConnectionResetError):  # its session closed meanwhile
+            if method != "GET":
+                raise
+            time.sleep(1.0)
+            self._nonce = None
+            status, data = self._request(method, path, body, timeout)
         if status == 403:
             self.refused += 1
             self._nonce = None
@@ -145,6 +155,11 @@ class SimPhone:
                 apps[fields[0]] = (fields[1], fields[3] == "1")
         return apps
 
+    def wake(self) -> str:
+        """Asks the door to open the manager: "opening", "open", or why not ("moving", "busy", ...)."""
+        status, data = self.request("POST", "/v1/wake")
+        return data.decode("utf-8", "replace").strip().removeprefix("WAKE\t") or f"HTTP {status}"
+
     def app_log(self, app: str) -> str:
         _, data = self.request("POST", "/v1/logs/app", f"{app}\n".encode())
         return data.decode("utf-8", "replace")
@@ -155,6 +170,13 @@ def ctl(sup: SimSupervisor, command: str) -> None:
     rc, out, err = ssh_rc(sup, f"{sup.target.controller} ctl {command}")
     if rc:
         raise RuntimeError(f"sim-most ctl {command}: {(out + err).strip()}")
+
+
+def touches(at: list[int]) -> list[str]:
+    """For `ctl`: a finger put down and lifted, at the same place or eight steps further."""
+    x, y, to_x, to_y = at if len(at) == 4 else at * 2
+    way = [f"move {x + (to_x - x) * n // 8} {y + (to_y - y) * n // 8}" for n in range(1, 9)] if len(at) == 4 else []
+    return [f"touch {step}" for step in (f"down {x} {y}", *way, f"up {to_x} {to_y}")]
 
 
 def wait_for(probe: Callable[[], bool], timeout: float, step: float = 0.5) -> bool:
