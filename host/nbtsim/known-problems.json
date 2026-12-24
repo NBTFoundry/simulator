@@ -89,5 +89,19 @@
     "targets": ["evo", "nbt"],
     "problem": "a unit that stands still for some seconds",
     "why": "the launcher counts its own three seconds without a heartbeat, also while nothing of the unit ran"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.55.0",
+    "targets": ["evo"],
+    "problem": "a finger on an application without touch",
+    "why": "the touch screen goes back to iDrive, which nobody sees, while such an application is shown"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.55.0",
+    "targets": ["evo", "nbt"],
+    "problem": "a unit that stands still for some seconds",
+    "why": "the launcher counts its own three seconds without a heartbeat, also while nothing of the unit ran"
   }
 ]

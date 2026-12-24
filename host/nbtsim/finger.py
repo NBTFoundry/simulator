@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """NBT EVO's touch screen over an application that does not take it: the finger must do nothing.
-iDrive behind the application would follow it unseen, and take the screen (NBT Manager up to 0.54.3)."""
+iDrive behind the application would follow it unseen, and take the screen (NBT Manager up to 0.55.0)."""
 from __future__ import annotations
 
 import struct
