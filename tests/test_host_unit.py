@@ -984,6 +984,17 @@ class TestReleaseCheck(unittest.TestCase):
                 self.assertIn(said, run.stdout)
                 self.assertFalse(os.path.exists(out))
 
+    def test_its_temporary_files_are_not_in_tmp(self) -> None:
+        from nbtsim import paths, release_check
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(paths, "CACHE_ROOT", os.path.join(folder, "cache")):
+            os.mkdir(os.path.join(folder, "simulator"))
+            said = [sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"]
+            _, passed, _, log = release_check.step("temporary", said, dict(os.environ), folder)
+            self.assertTrue(passed)
+            with open(log, encoding="utf-8") as fh:
+                self.assertEqual(fh.read().strip(), os.path.join(folder, "cache", "tmp"))
+
     def test_it_runs_from_a_copy_of_the_checks(self) -> None:
         from nbtsim import paths
         from nbtsim.release_check import frozen

@@ -80,6 +80,10 @@ def frozen(out: str) -> str:
 def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
     """One step, its output in <out>/<name>.log: (name, passed, minutes, log)."""
     log = os.path.join(out, f"{name}.log")
+    # Its temporary files on the cache's disk: /tmp is often memory, small and shared with everything
+    # else that runs, and was full in the middle of a check. A short path: sockets go there too.
+    env = dict(env, TMPDIR=os.path.join(paths.CACHE_ROOT, "tmp"))
+    os.makedirs(env["TMPDIR"], exist_ok=True)
     print(f"release-check: {name} (log {log})", flush=True)
     start = time.monotonic()
     with open(log, "w", encoding="utf-8") as fh:
