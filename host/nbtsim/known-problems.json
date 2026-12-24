@@ -12,5 +12,26 @@
     "targets": ["nbt"],
     "problem": "loses iDrive's focus after ten uses",
     "why": "NBT's iDrive performs each of a plugin's focus events ten times, then refuses it until it restarts; the manager uses one event for all"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.0",
+    "targets": ["nbt", "entrynav2"],
+    "problem": "an application left with MENU",
+    "why": "its App shortcut resumes it behind iDrive, and one that MENU meets as it starts is not paused"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.1",
+    "targets": ["nbt", "entrynav2"],
+    "problem": "an application left with MENU",
+    "why": "its App shortcut resumes it behind iDrive, and one that MENU meets as it starts is not paused"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.2",
+    "targets": ["nbt", "entrynav2"],
+    "problem": "an application left with MENU",
+    "why": "its App shortcut resumes it behind iDrive, and one that MENU meets as it starts is not paused"
   }
 ]

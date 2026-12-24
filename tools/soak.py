@@ -30,7 +30,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 
-from nbtsim import catalog, drive, paths  # noqa: E402
+from nbtsim import aside, catalog, drive, paths  # noqa: E402
 from nbtsim.drive import DEBUG_LOG  # noqa: E402
 from nbtsim.manager import ssh_rc  # noqa: E402
 from nbtsim.phone import ctl, wait_for  # noqa: E402
@@ -42,8 +42,8 @@ PROFILE, PORT = "soak", 135
 WRONG = re.compile(r"heartbeat or lease lost|heartbeat not written|not ready within|GUI loop: .*(?:errno|failed)|crash report .*(?:failed|not)")
 SLOWEST = re.compile(r"slowest (\d+) ms")
 BUSY = {"evo": 40000, "nbt": 300000, "entrynav2": 300000}  # steps of a shell's loop: some seconds of a processor
-NBT_ROUNDS = 100  # NBT's iDrive answers some 200 focus events, then none until it starts again
-WEIGHTS = {"open": 5, "at once": 3, "again": 3, "browse": 4, "move": 2, "application": 4, "come back": 2}
+NBT_ROUNDS = 400  # NBT's iDrive answers 1000 focus events, then none until it starts again (NBT Manager up to 0.54.2: 200)
+WEIGHTS = {"open": 5, "at once": 3, "again": 3, "browse": 4, "move": 2, "application": 4, "come back": 2, "menu at once": 1}
 
 
 class Problem(Exception):
@@ -111,28 +111,29 @@ class Soak:
 
     def act(self, what: str) -> None:
         sup, dice = self.sup, self.random
-        if what in ("application", "come back") and self.apps:
+        if what in ("application", "come back", "menu at once") and self.apps:
             app = dice.choice(self.apps)
             # One aside (it left the screen for iDrive) keeps the next from starting: the manager
             # ends it after two minutes.
             for other in self.apps:
                 if other != app and not wait_for(lambda: not drive.running(sup, other), 140.0, step=3.0):
                     raise Problem(f"{other} is still there, two minutes after it left the screen")
+            if what == "menu at once" and self.unit != "evo":
+                aside.menu_as_it_starts(sup, app, dice.uniform(0.0, 1.2))
+                if drive.gui_live(sup):
+                    self.close()
+                return
             drive.open_app(sup, app)
             self.pause(1.0, 8.0)
             if what == "come back" and self.unit != "evo":  # there MENU is the application's
-                for press in range(3):  # NBT's iDrive misses one now and then: pressed again, as a driver would
-                    ctl(sup, "key menu")
-                    if wait_for(lambda: not drive.gui_live(sup), 10.0):
-                        break
-                    self.note(f"  MENU over {app}: iDrive did not take press {press + 1}")
-                else:
-                    raise Problem(f"MENU does not lead from {app} to iDrive")
-                self.pause(0.5, 5.0)
                 try:
-                    drive.open_app(sup, app)
-                    self.pause(1.0, 4.0)
-                except drive.Behind:  # NBT Manager up to 0.54: BACK ends it all the same, but it comes up once more
+                    for remark in aside.leave_and_return(sup, app, dice.uniform(0.5, 25.0), dice):
+                        self.note(f"  {remark}")
+                    if drive.gui_live(sup):
+                        self.close()
+                    return
+                except drive.Behind:  # NBT Manager up to 0.54.2: BACK ends it all the same, but it comes up once more
+                    self.note(f"  {app}'s App shortcut resumed it behind iDrive")
                     drive.leave_app(sup, lambda: not drive.running(sup, app))
                     if not wait_for(lambda: drive.gui_live(sup), 15.0):
                         return

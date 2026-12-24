@@ -416,7 +416,10 @@ def open_app(sup: SimSupervisor, app: str) -> None:
 
     if runs:
         ask()
-        if not wait_for(lambda: gui_live(sup), 8.0):
+        # The plugin opens the manager for a record it finds after the entry's press, and the manager shows the application.
+        if ssh_rc(sup, f"cat {SHORTCUT} 2>/dev/null")[1].split()[1:] == ["start", app]:
+            open_manager(sup, before_press=ask)
+        elif not wait_for(lambda: gui_live(sup), 8.0):  # up to NBT Manager 0.54.2
             raise Behind(f"{app} runs behind iDrive, and its App shortcut does not put it on the screen: open the manager "
                          "and choose it there")
         return
