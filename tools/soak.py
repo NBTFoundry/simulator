@@ -42,6 +42,7 @@ PROFILE, PORT = "soak", 135
 WRONG = re.compile(r"heartbeat or lease lost|heartbeat not written|not ready within|GUI loop: .*(?:errno|failed)|crash report .*(?:failed|not)")
 SLOWEST = re.compile(r"slowest (\d+) ms")
 BUSY = {"evo": 40000, "nbt": 300000, "entrynav2": 300000}  # steps of a shell's loop: some seconds of a processor
+NBT_ROUNDS = 100  # NBT's iDrive answers some 200 focus events, then none until it starts again
 WEIGHTS = {"open": 5, "at once": 3, "again": 3, "browse": 4, "move": 2, "application": 4, "come back": 2}
 
 
@@ -240,6 +241,16 @@ class Soak:
                 return
         except (Problem, RuntimeError, OSError, subprocess.TimeoutExpired):
             pass
+        self.restart(stuck)
+
+    def ask_restart(self) -> None:
+        """Returns only once the unit is back: the restart takes the connection with it."""
+        try:
+            ssh_rc(self.sup, "systemctl reboot" if self.sup.target.os == "linux" else "OnOffDSICommander appreset")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def restart(self, stuck: bool = False) -> None:
         state = os.path.join(self.sup.run_dir, "state.json")
 
         def ready() -> bool:
@@ -249,10 +260,7 @@ class Soak:
         if stuck:
             self.freeze()
         else:
-            try:
-                ssh_rc(self.sup, "systemctl reboot" if self.sup.target.os == "linux" else "OnOffDSICommander appreset")
-            except (OSError, subprocess.TimeoutExpired):
-                pass  # the restart took the connection with it
+            threading.Thread(target=self.ask_restart, daemon=True).start()
         if not wait_for(lambda: not ready(), 60.0) or not wait_for(ready, 240.0):
             raise SystemExit("soak: the unit does not come back")
 
@@ -267,6 +275,11 @@ class Soak:
         names, weights = list(WEIGHTS), list(WEIGHTS.values())
         while time.monotonic() < end and in_a_row < 8:
             number += 1
+            if self.unit == "nbt" and number % NBT_ROUNDS == 0:
+                self.note("  the unit restarted, as a car's does between drives")
+                self.disk(0)
+                self.mode = ""
+                self.restart()
             what = self.random.choices(names, weights)[0]
             mode = self.random.choices(["", "slow disk", "busy"], [6, 2, 2])[0]
             if (mode == "slow disk") != (self.mode == "slow disk"):
