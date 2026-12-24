@@ -971,6 +971,19 @@ class TestReleaseCheck(unittest.TestCase):
             self.assertEqual(touch_for(page.format(percent), lambda: log), [], (percent, log))
         self.assertEqual(touch_for("", lambda: taken), [])
 
+    def test_a_wrong_build_setting_shows_before_anything_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "out")
+            base = {k: v for k, v in os.environ.items() if k != "NBT_TOOLCHAIN"}
+            for extra, said in (({}, "set NBT_TOOLCHAIN"),
+                                ({"NBT_TOOLCHAIN": folder + "/gone"}, "NBT_TOOLCHAIN names " + folder + "/gone")):
+                run = subprocess.run([os.path.join(ROOT, "bin", "nbt-sim"), "release-check", "--targets", "entrynav2",
+                                      "--out", out], env=dict(base, **extra), text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(said, run.stdout)
+                self.assertFalse(os.path.exists(out))
+
     def test_it_runs_from_a_copy_of_the_checks(self) -> None:
         from nbtsim import paths
         from nbtsim.release_check import frozen

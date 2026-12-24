@@ -43,11 +43,28 @@ def git(checkout: str, *args: str) -> str:
                           text=True).stdout.strip()
 
 
+# What each unit's build needs from the environment, all of it files or folders.
+SETTINGS = {
+    "evo": ("QNX_ENV", "QNX_SCREEN_LIBDIR", "RHMI_LIBDIR"),
+    "nbt": ("QNX_ENV", "QNX_SCREEN_LIBDIR_X86", "RHMI_LIBDIR_X86"),
+    "entrynav2": ("NBT_TOOLCHAIN",),
+}
+
+
 def setting(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
         raise SystemExit(f"manager_gate: set {name} (the manager's build needs it)")
+    if not os.path.exists(value):
+        raise SystemExit(f"manager_gate: {name} names {value}, which does not exist")
     return value
+
+
+def check_settings(targets: list[str]) -> None:
+    """Every setting of these units' builds, before the first build: a wrong one shows minutes later there."""
+    for target in targets:
+        for name in SETTINGS[target]:
+            setting(name)
 
 
 def run_logged(command: list[str], checkout: str, log: str, mode: str = "w") -> None:

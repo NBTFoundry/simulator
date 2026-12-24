@@ -106,6 +106,9 @@ def run(args: argparse.Namespace) -> int:
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
     if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
         raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
+    given = {"evo": args.evo_release, "nbt": args.nbt_release, "entrynav2": args.entrynav2_release}
+    if not args.version:
+        _manager_gate().check_settings([t for t in targets if not given[t]])
     out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out, exist_ok=True)
     if os.path.exists(os.path.join(out, "simulator")):
