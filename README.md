@@ -107,6 +107,8 @@ On every unit side by side, about 15 minutes:
 3. **Applications**: every one in the public catalog is installed from the phone, opened, left
    with BACK. It must keep running, leave processor time to the rest of the unit, be heard if it
    plays (NBT EVO: through an audio connection, as in a car) and give the driver's music back.
+   One is left for iDrive with MENU and must come back when asked, and only then; on NBT EVO, a
+   finger on one that does not take the touch screen must not move iDrive behind it.
 4. **64 applications** installed at once.
 
 The report, logs and pictures are in `~/.cache/nbt-sim/release-check/<time>/`; the exit status is 0

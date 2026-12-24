@@ -33,5 +33,33 @@
     "targets": ["nbt", "entrynav2"],
     "problem": "an application left with MENU",
     "why": "its App shortcut resumes it behind iDrive, and one that MENU meets as it starts is not paused"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.0",
+    "targets": ["evo"],
+    "problem": "a finger on an application without touch",
+    "why": "the touch screen goes back to iDrive, which nobody sees, while such an application is shown"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.1",
+    "targets": ["evo"],
+    "problem": "a finger on an application without touch",
+    "why": "the touch screen goes back to iDrive, which nobody sees, while such an application is shown"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.2",
+    "targets": ["evo"],
+    "problem": "a finger on an application without touch",
+    "why": "the touch screen goes back to iDrive, which nobody sees, while such an application is shown"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.54.3",
+    "targets": ["evo"],
+    "problem": "a finger on an application without touch",
+    "why": "the touch screen goes back to iDrive, which nobody sees, while such an application is shown"
   }
 ]

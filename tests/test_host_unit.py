@@ -971,6 +971,17 @@ class TestReleaseCheck(unittest.TestCase):
             self.assertEqual(touch_for(page.format(percent), log), [], (percent, log))
         self.assertEqual(touch_for("", taken), [])
 
+    def test_which_application_takes_the_touch_screen(self) -> None:
+        import struct
+        from nbtsim.finger import takes_touch
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.nbt")
+            for fields, takes in (("id=a\nbridge-optional=status,touch,companion\n", True), ("bridge=touch\n", True),
+                                  ("id=a\n", False), ("bridge=status\ntext=touch\n", False)):
+                with open(path, "wb") as fh:
+                    fh.write(b"NBTMGR2\n" + struct.pack(">II", len(fields), 0) + fields.encode())
+                self.assertIs(takes_touch(path), takes, fields)
+
     def test_the_managers_log_read_across_a_new_one(self) -> None:
         from unittest import mock
         from nbtsim import drive

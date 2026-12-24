@@ -21,7 +21,8 @@ runs it alone.
 menu costs with them (host/nbtsim/fill.py; the manager takes 64, 16 up to 0.51).
 
 On NBT and the EntryNav2 the first application that ran is then left for iDrive with MENU, as it
-starts and later, and brought back by its App shortcut (host/nbtsim/aside.py).
+starts and later, and brought back by its App shortcut (host/nbtsim/aside.py). On NBT EVO one that
+does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py).
 
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
@@ -38,7 +39,7 @@ report: what it played without one), and the music's must be there again after i
 
 Exit status 0 when every application installed, started, still ran at the end, was heard if it
 played, gave the driver's source back and starved nothing, the one left with MENU came back when
-asked and only then, and the self test (when run) passed
+asked and only then, no finger reached iDrive behind one, and the self test (when run) passed
 all but what the simulator cannot give. A problem listed in host/nbtsim/known-problems.json is
 shown and does not count.
 """
@@ -60,7 +61,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
-from nbtsim import aside, catalog, drive, fill, known, selftest  # noqa: E402
+from nbtsim import aside, catalog, drive, fill, finger, known, selftest  # noqa: E402
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -139,7 +140,7 @@ def crashes(phone: SimPhone, app: str) -> list[str]:
 def new_row(package: str) -> dict:
     return {"package": os.path.basename(package), "app": "?", "installed": False, "started": False,
             "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
-            "broke_off": False, "other_unit": False,
+            "broke_off": False, "other_unit": False, "touch": finger.takes_touch(package),
             "note": ""}
 
 
@@ -324,6 +325,21 @@ def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
     return f"left aside: FAILED, {wrong}" if wrong else f"left aside: OK, {app} comes back when asked, and only then"
 
 
+def finger_behind(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager: str, entry: int) -> str:
+    """NBT EVO: the first application that ran and does not take the touch screen, touched (finger.py); one line."""
+    app = next((r["app"] for r in rows if r["running"] and not r.get("broke_off") and not r["touch"]), "")
+    if sup.target.id != "evo" or not app:
+        return ""
+    print(f"\n== {app} touched, which does not take the touch screen", flush=True)
+    wrong = finger.check(sup, app)
+    if not wrong:
+        return "finger: OK, iDrive does not see one that an application does not take"
+    end_app(sup, phone, app, entry)  # aside: it would keep the next from starting
+    if known.of_manager(known.FINGER, manager, sup.target.id):
+        return f"finger: known problem of NBT Manager {manager}: {wrong}"
+    return f"finger: FAILED, {wrong}"
+
+
 def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: str) -> str:
     """--fill: the menu with the applications there are, then with `count`; one line on both."""
     open_manager(sup, entry)
@@ -425,7 +441,7 @@ def main() -> int:
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = ""
+    filled = left = touched = ""
     sup.start()
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -493,7 +509,8 @@ def main() -> int:
                 rows.append(row)
             if rows:
                 left = left_aside(sup, rows, manager)
-                print(f"  {left or 'left aside: not checked'}", flush=True)
+                touched = finger_behind(sup, phone, rows, manager, entry)
+                print(f"  {left or touched or 'nothing left aside or touched'}", flush=True)
             if args.fill:
                 filled = fill_unit(sup, phone, args.fill, entry, out)
         finally:
@@ -507,9 +524,9 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    if left:
-        summary.append(left)
-        ok = ok and "FAILED" not in left
+    for line in filter(None, (left, touched)):
+        summary.append(line)
+        ok = ok and "FAILED" not in line
     if args.fill:
         summary.append(filled or "fill: FAILED, not reached")
         ok = ok and filled.startswith("fill: OK")

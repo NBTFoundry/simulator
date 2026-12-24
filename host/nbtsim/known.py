@@ -14,8 +14,9 @@ FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-problems.
 MANAGER = "nbt-manager"
 FOCUS = "loses iDrive's focus after ten uses"
 ASIDE = "an application left with MENU"  # aside.py
+FINGER = "a finger on an application without touch"  # finger.py
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back", "check broke off", FOCUS, ASIDE)
+            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER)
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86|-entrynav2)?\.nbt$")
 # NBT EVO's applications are tried on the EntryNav2, which runs those made with a recent SDK. What
 # the manager, or its runner, says of the others.
