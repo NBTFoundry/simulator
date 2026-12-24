@@ -964,12 +964,12 @@ class TestReleaseCheck(unittest.TestCase):
         from nbtsim.selftest import touch_for
         page = "COMPANION\tready\ntitle\tSelf test\nprogress\tProgress\t{}\n"
         taken, back = "1.0 gui[7] touch: taken for the shown application\n", "2.0 gui[7] touch: back with iDrive\n"
-        self.assertEqual(touch_for(page.format(50), taken), [720, 270])
-        self.assertEqual(len(touch_for(page.format(66), back + taken)), 4)
+        self.assertEqual(touch_for(page.format(50), lambda: taken), [720, 270])
+        self.assertEqual(len(touch_for(page.format(66), lambda: back + taken)), 4)
         for percent, log in ((33, taken), (83, taken), (100, taken), (50, ""), (50, taken + back),
                              (50, "1.0 gui[7] touch: taken while the manager is shown\n")):
-            self.assertEqual(touch_for(page.format(percent), log), [], (percent, log))
-        self.assertEqual(touch_for("", taken), [])
+            self.assertEqual(touch_for(page.format(percent), lambda: log), [], (percent, log))
+        self.assertEqual(touch_for("", lambda: taken), [])
 
     def test_it_runs_from_a_copy_of_the_checks(self) -> None:
         from nbtsim import paths

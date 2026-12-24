@@ -108,7 +108,8 @@ On every unit side by side, about 15 minutes:
    with BACK. It must keep running, leave processor time to the rest of the unit, be heard if it
    plays (NBT EVO: through an audio connection, as in a car) and give the driver's music back.
    One is left for iDrive with MENU and must come back when asked, and only then; on NBT EVO, a
-   finger on one that does not take the touch screen must not move iDrive behind it.
+   finger on one that does not take the touch screen must not move iDrive behind it. On NBT EVO and
+   NBT the menu must outlive a unit that stands still for some seconds.
 4. **64 applications** installed at once.
 
 The report, logs and pictures are in `~/.cache/nbt-sim/release-check/<time>/`; the exit status is 0

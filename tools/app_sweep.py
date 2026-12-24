@@ -23,6 +23,8 @@ menu costs with them (host/nbtsim/fill.py; the manager takes 64, 16 up to 0.51).
 On NBT and the EntryNav2 the first application that ran is then left for iDrive with MENU, as it
 starts and later, and brought back by its App shortcut (host/nbtsim/aside.py). On NBT EVO one that
 does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py).
+On NBT EVO and NBT the unit then stands still for some seconds, which the menu must outlive
+(host/nbtsim/stall.py).
 
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
@@ -39,9 +41,9 @@ report: what it played without one), and the music's must be there again after i
 
 Exit status 0 when every application installed, started, still ran at the end, was heard if it
 played, gave the driver's source back and starved nothing, the one left with MENU came back when
-asked and only then, no finger reached iDrive behind one, and the self test (when run) passed
-all but what the simulator cannot give. A problem listed in host/nbtsim/known-problems.json is
-shown and does not count.
+asked and only then, no finger reached iDrive behind one, the menu outlived a unit that stood still,
+and the self test (when run) passed all but what the simulator cannot give. A problem listed in
+host/nbtsim/known-problems.json is shown and does not count.
 """
 from __future__ import annotations
 
@@ -61,7 +63,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
-from nbtsim import aside, catalog, drive, fill, finger, known, selftest  # noqa: E402
+from nbtsim import aside, catalog, drive, fill, finger, known, selftest, stall  # noqa: E402
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -242,10 +244,10 @@ def sweep_one(sup: SimSupervisor, phone: SimPhone, package: str, seconds: float,
         row["note"] = " ".join(result[1:]) or "not installed"
         row["other_unit"] = known.for_other_unit(package, sup.target.id, row["note"])
         if row["other_unit"]:  # OK, as a driver: the manager still ends this session, and with it a next upload
-            wait_for(lambda: shown_screen(sup) == "result", 10.0)
-            time.sleep(1.5)
-            ctl(sup, "push")
-            wait_for(lambda: shown_screen(sup) == "apps", 5.0)
+            if wait_for(lambda: shown_screen(sup) == "result", 10.0):  # else a press would open what is there
+                time.sleep(1.5)
+                ctl(sup, "push")
+                wait_for(lambda: shown_screen(sup) == "apps", 5.0)
             return
         name = os.path.basename(package)
         sup.gpu.screenshot(os.path.join(out, f"{name}.not-installed.png"))
@@ -303,6 +305,8 @@ def self_test(sup: SimSupervisor, phone: SimPhone, out: str, entry: int) -> tupl
         problems = [f"{type(exc).__name__}: {exc}"[:200]]
         try:
             sup.gpu.screenshot(os.path.join(out, "selftest-failed.png"))
+            with open(os.path.join(out, "selftest-failed.log"), "w", encoding="utf-8") as fh:
+                fh.write(drive.manager_log(sup))
         except Exception:
             pass
         return problems, f"self test: **did not run**: {problems[0]}"
@@ -368,6 +372,17 @@ def finger_behind(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager
     if known.of_manager(known.FINGER, manager, sup.target.id):
         return f"finger: known problem of NBT Manager {manager}: {wrong}"
     return f"finger: FAILED, {wrong}"
+
+
+def stood_still(sup: SimSupervisor, manager: str) -> str:
+    """NBT EVO and NBT: the manager on a unit that stands still for some seconds (stall.py); one line."""
+    if sup.target.os == "linux":
+        return ""
+    print("\n== the unit stands still for some seconds", flush=True)
+    wrong = stall.check(sup)
+    if wrong and known.of_manager(known.STALL, manager, sup.target.id):
+        return f"stall: known problem of NBT Manager {manager}: {wrong}"
+    return f"stall: FAILED, {wrong}" if wrong else "stall: OK, the menu outlives it"
 
 
 def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: str) -> str:
@@ -471,7 +486,7 @@ def main() -> int:
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = touched = ""
+    filled = left = touched = stalled = ""
     start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -540,6 +555,7 @@ def main() -> int:
             if rows:
                 left = one_line("left aside", lambda: left_aside(sup, rows, manager))
                 touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
+                stalled = one_line("stall", lambda: stood_still(sup, manager))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:
@@ -553,7 +569,7 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    for line in filter(None, (left, touched)):
+    for line in filter(None, (left, touched, stalled)):
         summary.append(line)
         ok = ok and "FAILED" not in line
     if args.fill:

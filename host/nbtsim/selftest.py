@@ -14,7 +14,7 @@ import time
 from typing import Callable, Optional
 
 from . import drive
-from .phone import SimPhone, ctl, touches
+from .phone import SimPhone, ctl, finger
 
 FORMS = ("manager-selftest-native", "manager-selftest-guest", "manager-selftest")
 INTERACTIVE = "manager-selftest"
@@ -105,13 +105,12 @@ def _page(phone: SimPhone, app: str) -> str:
     return data.decode("utf-8", "replace") if status == 200 and data.startswith(b"COMPANION\tready") else ""
 
 
-def touch_for(page: str, log: str) -> list[int]:
+def touch_for(page: str, log: Callable[[], str]) -> list[int]:
     """The touch the module waits for, once the finger reaches it (the manager's log); [] none."""
     progress = re.search(r"^progress\t[^\t\n]*\t(\d+)", page, re.MULTILINE)
-    taken = re.findall(r"touch: (.+)", log)
-    if not progress or not taken or taken[-1].strip() != "taken for the shown application":
-        return []
-    return TOUCHES.get(int(progress[1]), [])
+    wanted = TOUCHES.get(int(progress[1]), []) if progress else []
+    taken = re.findall(r"touch: (.+)", log()) if wanted else []
+    return wanted if taken and taken[-1].strip() == "taken for the shown application" else []
 
 
 def under_way(phone: SimPhone) -> bool:
@@ -169,9 +168,9 @@ def run(phone: SimPhone, log: Callable[[str], None] = print, timeout: float = 90
             ctl(sup, "push")
             controlled = True
         elif running == INTERACTIVE:
-            finger = touch_for(page, drive.manager_log(sup)) if sup.target.id == "evo" else []
-            for touch in touches(finger) if finger else ():
-                ctl(sup, touch)
+            touch = touch_for(page, lambda: drive.manager_log(sup)) if sup.target.id == "evo" else []
+            if touch:
+                finger(sup, touch)
         elif running is None:
             # Continue (before the first application) and Yes to both questions (the
             # focus starts on it); between the steps a press is ignored.

@@ -7,7 +7,7 @@ import struct
 import time
 
 from . import drive
-from .phone import ctl, touches
+from .phone import finger
 from .qemu import SimSupervisor
 
 # iDrive's upper left corner is the way to its main menu.
@@ -31,8 +31,7 @@ def check(sup: SimSupervisor, app: str) -> str:
     time.sleep(4.0)
     for name, at in PLACES.items():
         before = drive.context(sup)
-        for step in touches(at):
-            ctl(sup, step)
+        finger(sup, at)
         time.sleep(3.0)
         after = drive.context(sup)
         if after != before or not drive.gui_live(sup):

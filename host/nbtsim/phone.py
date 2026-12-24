@@ -179,6 +179,14 @@ def touches(at: list[int]) -> list[str]:
     return [f"touch {step}" for step in (f"down {x} {y}", *way, f"up {to_x} {to_y}")]
 
 
+def finger(sup: SimSupervisor, at: list[int]) -> None:
+    """touches() in one command: one for each step would keep the unit busy with SSH for seconds, and in a
+    sweep, whose SSH goes before everything, nothing else would run meanwhile."""
+    rc, out, err = ssh_rc(sup, " && ".join(f"{sup.target.controller} ctl {step}" for step in touches(at)))
+    if rc:
+        raise RuntimeError(f"sim-most ctl touch: {(out + err).strip()}")
+
+
 def wait_for(probe: Callable[[], bool], timeout: float, step: float = 0.5) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
