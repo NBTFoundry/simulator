@@ -10,7 +10,6 @@ import threading
 import time
 
 from . import drive
-from .manager import ssh_rc
 from .phone import ctl, wait_for
 from .qemu import SimSupervisor
 
@@ -19,14 +18,6 @@ PRESSES = 3  # NBT's iDrive misses a MENU now and then (NBT Manager up to 0.54.2
 
 class Wrong(RuntimeError):
     """What did not go as it should."""
-
-
-def _log(sup: SimSupervisor) -> str:
-    return ssh_rc(sup, f"cat {drive.DEBUG_LOG} 2>/dev/null", timeout=60.0)[1]
-
-
-def _shown(sup: SimSupervisor, app: str) -> int:
-    return _log(sup).count(f"handing the panel to {app}")
 
 
 def use_idrive(sup: SimSupervisor, seconds: float, dice: random.Random) -> None:
@@ -51,14 +42,13 @@ def leave_and_return(sup: SimSupervisor, app: str, seconds: float, dice: random.
         remarks.append(f"MENU over {app}: iDrive did not take press {press + 1}")
     else:
         raise Wrong(f"MENU does not lead from {app} to iDrive")
-    by_itself = f"{app} comes back"
-    before = _log(sup).count(by_itself)
+    left = drive.log_end(sup)
     use_idrive(sup, seconds, dice)
-    if _log(sup).count(by_itself) > before:
+    if f"{app} comes back" in drive.log_since(sup, left):
         raise Wrong(f"{app} came back on the screen by itself while iDrive was used")
-    shown = _shown(sup, app)
+    asked = drive.log_end(sup)
     drive.open_app(sup, app)  # raises Behind
-    if not wait_for(lambda: _shown(sup, app) > shown, 10.0):
+    if not wait_for(lambda: f"handing the panel to {app}" in drive.log_since(sup, asked), 10.0):
         raise Wrong(f"{app} did not come back on the screen")
     time.sleep(dice.uniform(1.0, 4.0))
     drive.leave_app(sup, lambda: not drive.running(sup, app))
@@ -71,7 +61,7 @@ def leave_and_return(sup: SimSupervisor, app: str, seconds: float, dice: random.
 def menu_as_it_starts(sup: SimSupervisor, app: str, after: float) -> None:
     """MENU pressed `after` seconds after the manager came up to start the application: it is on the
     screen then, or paused, or was not started. It never runs on unseen."""
-    before = _log(sup).count(f"{app}: paused")
+    before = drive.log_end(sup)
 
     def press() -> None:
         if wait_for(lambda: drive.gui_live(sup), 90.0, 0.05):
@@ -86,7 +76,7 @@ def menu_as_it_starts(sup: SimSupervisor, app: str, after: float) -> None:
         pass  # MENU came first: not started
     presser.join()
     time.sleep(4.0)
-    if drive.running(sup, app) and not drive.gui_live(sup) and _log(sup).count(f"{app}: paused") == before:
+    if drive.running(sup, app) and not drive.gui_live(sup) and f"{app}: paused" not in drive.log_since(sup, before):
         raise Wrong(f"{app} runs on unseen: MENU was pressed {after:.1f} s after the manager came up to start it")
 
 

@@ -960,6 +960,36 @@ class TestReleaseCheck(unittest.TestCase):
         self.assertEqual(selftest.last_report(FakePhone(b"SELFTEST1\tnone\n"))[0], 0)  # type: ignore[arg-type]
         self.assertEqual(selftest.judge([]), ["manager.release missing from the report"])
 
+    def test_the_finger_only_when_the_module_waits_for_it(self) -> None:
+        from nbtsim.selftest import touch_for
+        page = "COMPANION\tready\ntitle\tSelf test\nprogress\tProgress\t{}\n"
+        taken, back = "1.0 gui[7] touch: taken for the shown application\n", "2.0 gui[7] touch: back with iDrive\n"
+        self.assertEqual(touch_for(page.format(50), taken), [720, 270])
+        self.assertEqual(len(touch_for(page.format(66), back + taken)), 4)
+        for percent, log in ((33, taken), (83, taken), (100, taken), (50, ""), (50, taken + back),
+                             (50, "1.0 gui[7] touch: taken while the manager is shown\n")):
+            self.assertEqual(touch_for(page.format(percent), log), [], (percent, log))
+        self.assertEqual(touch_for("", taken), [])
+
+    def test_the_managers_log_read_across_a_new_one(self) -> None:
+        from unittest import mock
+        from nbtsim import drive
+        files = {"debug.log.1": "", "debug.log": "1.0 a\n2.0 b\n"}
+
+        def ssh_rc(_sup, command: str, **_kw):  # type: ignore[no-untyped-def]
+            return 0, "".join(files[name.rsplit("/", 1)[1]] for name in command.split() if "debug.log" in name), ""
+
+        with mock.patch.object(drive, "ssh_rc", ssh_rc):
+            end = drive.log_end(None)  # type: ignore[arg-type]
+            self.assertEqual(end, "2.0 b")
+            self.assertEqual(drive.log_since(None, end).split(), [])  # type: ignore[arg-type]
+            files["debug.log"] += "3.0 c\n"
+            self.assertEqual(drive.log_since(None, end).split(), ["3.0", "c"])  # type: ignore[arg-type]
+            files.update({"debug.log.1": files["debug.log"], "debug.log": "4.0 d\n"})  # a new one begun
+            self.assertEqual(drive.log_since(None, end).split(), ["3.0", "c", "4.0", "d"])  # type: ignore[arg-type]
+            files.update({"debug.log.1": "8.0 x\n", "debug.log": "9.0 y\n"})  # the line long gone
+            self.assertEqual(drive.log_since(None, end).split(), ["8.0", "x", "9.0", "y"])  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -170,9 +170,8 @@ class Soak:
 
     def look(self) -> None:
         """What the round left behind."""
-        log = ssh_rc(self.sup, f"cat {DEBUG_LOG} 2>/dev/null", timeout=60.0)[1]
-        fresh = log[self.seen:] if len(log) >= self.seen else log
-        self.seen = len(log)
+        fresh = drive.log_since(self.sup, self.seen)
+        self.seen = ([self.seen] + fresh.splitlines())[-1]
         with open(os.path.join(self.out, "debug.log"), "a", encoding="utf-8") as fh:
             fh.write(fresh)
         self.slowest = max([self.slowest, *map(int, SLOWEST.findall(fresh))])
@@ -194,7 +193,7 @@ class Soak:
         with open(os.path.join(folder, "rounds.txt"), "w", encoding="utf-8") as fh:
             fh.write(f"{what}\n\n" + "\n".join(self.rounds) + "\n")
         for name, command in {
-            "debug.log": f"cat {DEBUG_LOG}", "reports.txt": f"for f in {drive.ROOT}/state/*/crash.*; do echo \"== $f\"; cat $f; done",
+            "debug.log": f"cat {DEBUG_LOG}.1 {DEBUG_LOG}", "reports.txt": f"for f in {drive.ROOT}/state/*/crash.*; do echo \"== $f\"; cat $f; done",
             "processes.txt": "ps -ef" if self.sup.target.os == "linux" else "pidin ar; pidin", "system.log": "dmesg" if
             self.sup.target.os == "linux" else "sloginfo",
         }.items() if self.answers() else ():
@@ -271,7 +270,7 @@ class Soak:
             fh.write(line + "\n")
 
     def run(self) -> int:
-        self.seen, end = 0, time.monotonic() + self.args.hours * 3600
+        self.seen, end = "", time.monotonic() + self.args.hours * 3600
         number, in_a_row = 0, 0
         names, weights = list(WEIGHTS), list(WEIGHTS.values())
         while time.monotonic() < end and in_a_row < 8:

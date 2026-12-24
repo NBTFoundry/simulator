@@ -174,9 +174,31 @@ def gui_live(sup: SimSupervisor) -> bool:
     return ssh_rc(sup, f"test -e {LIVE}")[0] == 0
 
 
+def manager_log(sup: SimSupervisor) -> str:
+    """The manager's log, with the part it has put away: it begins a new one now and then."""
+    return ssh_rc(sup, f"cat {DEBUG_LOG}.1 {DEBUG_LOG} 2>/dev/null", timeout=60.0)[1]
+
+
+def log_end(sup: SimSupervisor) -> str:
+    """The last line of the manager's log ("" none), for log_since()."""
+    lines = ssh_rc(sup, f"cat {DEBUG_LOG} 2>/dev/null", timeout=60.0)[1].splitlines() or manager_log(sup).splitlines()
+    return lines[-1] if lines else ""
+
+
+def after_line(log: str, line: str) -> str:
+    """What follows `line` in the log; all of it when the line is no longer there."""
+    return log.rpartition(line)[2] if line else log
+
+
+def log_since(sup: SimSupervisor, end: str) -> str:
+    """What the manager's log says since log_end(), also when a new one was begun meanwhile."""
+    log = ssh_rc(sup, f"cat {DEBUG_LOG} 2>/dev/null", timeout=60.0)[1]
+    return after_line(log if end and end in log else manager_log(sup), end)
+
+
 def shown_screen(sup: SimSupervisor) -> str:
     """The manager's screen, as its log says ("" before the first change)."""
-    found = SCREEN.findall(ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1])
+    found = SCREEN.findall(ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]) or SCREEN.findall(manager_log(sup))
     return found[-1] if found else ""
 
 
@@ -325,16 +347,10 @@ def _open_entrynav2(sup: SimSupervisor, before_press: Callable[[], None]) -> Non
     the unit has more sources. iDrive does not say where its cursor is: each row is tried, until
     the plugin says that it was chosen. One that iDrive loaded without a debug log (the installer's
     does not switch it on) says nothing: its screen comes, or does not."""
-    def log() -> str:
-        return ssh_rc(sup, f"cat {DEBUG_LOG} 2>/dev/null")[1]
-
-    def presses() -> int:
-        return log().count("entry selected")
-
-    before, patience = presses(), 5.0 if "plugin" in log() else 20.0
+    before, patience = log_end(sup), 5.0 if "plugin" in manager_log(sup) else 20.0
 
     def chosen() -> bool:
-        return presses() > before or gui_live(sup)
+        return "entry selected" in log_since(sup, before) or gui_live(sup)
 
     for _ in range(2):
         _first_tile(sup)

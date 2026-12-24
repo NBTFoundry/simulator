@@ -13,10 +13,15 @@ import re
 import time
 from typing import Callable, Optional
 
+from . import drive
 from .phone import SimPhone, ctl, touches
 
 FORMS = ("manager-selftest-native", "manager-selftest-guest", "manager-selftest")
 INTERACTIVE = "manager-selftest"
+# The module's touch checks, by the progress its page shows while it waits for each: a tap, and a
+# drag to the right. Sent at no other time: the finger would operate what is there then, the
+# manager's screen (a drag to the right is BACK) or iDrive behind the application.
+TOUCHES = {50: [720, 270], 66: [300, 270, 1100, 270]}
 
 # What the simulator cannot give, by check: the results accepted for it ("s" skip, "f" fail),
 # the detail they must have (a regular expression) and why. Every other check must pass; a
@@ -94,9 +99,19 @@ def last_report(phone: SimPhone) -> tuple[int, str, list[tuple[str, str, str]]]:
     return int(head[1]), head[2], rows
 
 
-def _page_ready(phone: SimPhone, app: str) -> bool:
+def _page(phone: SimPhone, app: str) -> str:
+    """The application's page; "" when it does not run."""
     status, data = phone.request("POST", "/v1/companion", f"{app}\n".encode())
-    return status == 200 and data.startswith(b"COMPANION\tready")
+    return data.decode("utf-8", "replace") if status == 200 and data.startswith(b"COMPANION\tready") else ""
+
+
+def touch_for(page: str, log: str) -> list[int]:
+    """The touch the module waits for, once the finger reaches it (the manager's log); [] none."""
+    progress = re.search(r"^progress\t[^\t\n]*\t(\d+)", page, re.MULTILINE)
+    taken = re.findall(r"touch: (.+)", log)
+    if not progress or not taken or taken[-1].strip() != "taken for the shown application":
+        return []
+    return TOUCHES.get(int(progress[1]), [])
 
 
 def under_way(phone: SimPhone) -> bool:
@@ -130,11 +145,12 @@ def run(phone: SimPhone, log: Callable[[str], None] = print, timeout: float = 90
                     time.sleep(1.0)
                     continue
                 log("self test: under way")
-            running: Optional[str] = None
+            running, page = None, ""
             for app in FORMS:
                 if app in answered and app != INTERACTIVE:
                     continue  # answered: the phone app reads it no more
-                if _page_ready(phone, app):
+                page = _page(phone, app)
+                if page:
                     running = app
                     if app not in answered:
                         reply = phone.request("POST", "/v1/companion/event", f"{app}\tselftest-answer\t\n".encode())
@@ -152,9 +168,9 @@ def run(phone: SimPhone, log: Callable[[str], None] = print, timeout: float = 90
             ctl(sup, "turn 1")  # the module's controller check: a turn, then a push
             ctl(sup, "push")
             controlled = True
-        elif running == INTERACTIVE and sup.target.id == "evo":
-            # Then its touch check: a tap, and a drag to the right.
-            for touch in (*touches([720, 270]), *touches([300, 270, 1100, 270])):
+        elif running == INTERACTIVE:
+            finger = touch_for(page, drive.manager_log(sup)) if sup.target.id == "evo" else []
+            for touch in touches(finger) if finger else ():
                 ctl(sup, touch)
         elif running is None:
             # Continue (before the first application) and Yes to both questions (the
