@@ -257,6 +257,16 @@ class App:
         """The version of the manager on the unit's disk."""
         return (installed_version(self.sup) or "(an update not opened yet)") if drive.has_manager(self.sup) else None
 
+    def disk_brought(self) -> bool:
+        """EntryNav2: iDrive's plugin brings the manager's disk, a while after the unit is up; waited for.
+        False: no plugin, so no manager either."""
+        if not self.linux or self.sh(f"test -d {drive.PLUGIN}")[0] != 0:
+            return False
+        if not wait_for(lambda: not drive.idrive_died(self.sup), 90.0):
+            raise RuntimeError("its iDrive did not start")
+        wait_for(lambda: drive.has_manager(self.sup), 30.0)
+        return True
+
     def set_clock(self) -> bool:
         now = calendar.timegm(time.localtime())  # the unit has no time zone: the PC's time of day
         return "ok" in self.sh(f"{self.target.controller} ctl clock {now}", timeout=30.0)[1].split()
@@ -297,8 +307,9 @@ class App:
             return
         self.ready.booted()
         self.find_out()
+        kept = self.disk_brought()
         self.version = self.there()
-        if self.release and (self.chosen or not self.version):
+        if self.release and (self.chosen or not (self.version or kept)):
             self.version = self.install(self.release)
             if self.linux:  # its iDrive has started already, without it
                 self.title(f"starting again with {self.manager}")
@@ -336,11 +347,9 @@ class App:
             self.shell = None
         try:
             self.find_out()
-            if self.linux:
-                if not wait_for(lambda: not drive.idrive_died(self.sup), 90.0):
-                    raise RuntimeError("its iDrive did not start")
-                if self.sh(f"test -d {drive.PLUGIN}")[0] == 0:  # it brings the manager's disk
-                    wait_for(lambda: drive.has_manager(self.sup), 30.0)
+            if self.linux and not wait_for(lambda: not drive.idrive_died(self.sup), 90.0):
+                raise RuntimeError("its iDrive did not start")
+            self.disk_brought()
             self.version = self.there()
             self.ready.booted()
             self.start_screen()
