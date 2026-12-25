@@ -97,6 +97,7 @@ More: [docs/agents.md](docs/agents.md).
 ```sh
 ./bin/nbt-sim release-check                    # a build of ../manager's HEAD, every unit
 ./bin/nbt-sim release-check --record           # the same, written into ../manager: its release needs it
+./bin/nbt-sim release-check --record --again <out>   # only what failed in that check, several times
 ./bin/nbt-sim release-check --version 0.51.1   # a published release
 ./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
 ```

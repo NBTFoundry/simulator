@@ -22,6 +22,11 @@ changed. Only for a full check of the checkout's HEAD, committed, with ../sdk at
 
 --targets leaves units out. A build for the EntryNav2 needs NBT_TOOLCHAIN.
 
+--again <out> goes on with a check that failed, for a failure that is not the manager's: the same
+releases and the same checks (<out>/simulator), only what did not pass. One pass after a failure
+says little, so it has to pass three times in a row (a sweep, which is long: twice). A manager or a
+check that was changed since needs a new check.
+
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
 when every step passed; an application's known problem (known-problems.json) is named there and
 does not fail it. NBT EVO needs the full image (~/.cache/nbt-sim-full, README).
@@ -32,7 +37,9 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -82,6 +89,51 @@ def frozen(out: str) -> str:
         elif name != ".git":
             os.symlink(os.path.join(ROOT, name), os.path.join(copy, name))
     return copy
+
+
+def sha256(path: str) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+SAME = ("targets", "only", "no_apps", "seconds", "evo_cache")  # what the earlier check was asked for
+
+
+def keep(out: str, args: argparse.Namespace, found: dict[str, str], sources: str,
+         results: list[tuple[str, bool, float, str]]) -> None:
+    """What --again goes on from."""
+    with open(os.path.join(out, "check.json"), "w", encoding="utf-8") as fh:
+        json.dump({"asked": {name: getattr(args, name) for name in SAME}, "sources": sources, "steps": results,
+                   "releases": {target: [path, sha256(path)] for target, path in found.items()}}, fh, indent=1)
+
+
+def earlier(out: str) -> dict:
+    """The check in `out`, or an exit when it cannot be gone on with."""
+    path = os.path.join(out, "check.json")
+    if not os.path.exists(path) or not os.path.isdir(os.path.join(out, "simulator")):
+        raise SystemExit(f"release-check: no finished check in {out}")
+    with open(path, encoding="utf-8") as fh:
+        found = json.load(fh)
+    for target, (release, digest) in found["releases"].items():
+        if not os.path.exists(release) or sha256(release) != digest:
+            raise SystemExit(f"release-check: {release} is not the release that was checked: a new check")
+    if all(passed for _, passed, _, _ in found["steps"]):
+        raise SystemExit(f"release-check: everything in {out} passed")
+    return found
+
+
+def again(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
+    """A step that failed: it passes when it does so several times in a row."""
+    times, first = (2 if name.endswith("-sweep") else 3), 1
+    while os.path.exists(os.path.join(out, f"{name}-again{first}.log")):
+        first += 1
+    total = 0.0
+    for n in range(first, first + times):
+        _, passed, minutes, log = step(f"{name}-again{n}", command, env, out)
+        total += minutes
+        if not passed:
+            break
+    return name, passed, total, log
 
 
 def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
@@ -140,22 +192,31 @@ def old_image(target: str, folder: str) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    before = {}
+    if args.again:
+        if args.out or args.version or args.evo_release or args.nbt_release or args.entrynav2_release:
+            raise SystemExit("release-check: --again takes the releases and the folder of the earlier check")
+        args.out = os.path.abspath(args.again)
+        before = earlier(args.out)
+        vars(args).update(before["asked"])
     targets = [t for t in args.targets.split(",") if t]
     for target in targets:
         if target not in NAMES:
             raise SystemExit(f"release-check: unknown target {target}")
     sources = recordable(args, targets) if args.record else ""
+    if before and args.record and sources != before["sources"]:
+        raise SystemExit("release-check: the manager is not the one that was checked: a new check")
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
     if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
         raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
     given = {"evo": args.evo_release, "nbt": args.nbt_release, "entrynav2": args.entrynav2_release}
-    if not args.version:
+    if not args.version and not before:
         _manager_gate().check_settings([t for t in targets if not given[t]])
     for target in targets:
         old_image(target, os.path.join(full if target == "evo" else paths.CACHE_ROOT, target))
     out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out, exist_ok=True)
-    if os.path.exists(os.path.join(out, "simulator")):
+    if not before and os.path.exists(os.path.join(out, "simulator")):
         raise SystemExit(f"release-check: {out} has a check already: another --out")
     turn = open(os.path.join(paths.CACHE_ROOT, "release-check.lock"), "w")  # held until the end
     try:
@@ -163,13 +224,22 @@ def run(args: argparse.Namespace) -> int:
     except BlockingIOError:
         print("release-check: another one runs (the same units and ports); waiting until it is done", flush=True)
         fcntl.flock(turn, fcntl.LOCK_EX)
-    frozen(out)
-    found = releases(args, targets)
+    if before:
+        found = {target: path for target, (path, _) in before["releases"].items()}
+    else:
+        frozen(out)
+        found = releases(args, targets)
     versions = {release_info(path)[1].get("version", "?") for path in found.values()}
     if not (args.version or args.evo_release or args.nbt_release or args.entrynav2_release) and len(versions) > 1:
         raise SystemExit(f"release-check: the checkout moved between the builds ({', '.join(sorted(versions))}): "
                          "run it again")
     py = sys.executable
+    done = {row[0]: tuple(row) for row in before.get("steps", [])}
+
+    def one(name: str, command: list[str], env: dict[str, str]) -> tuple[str, bool, float, str]:
+        if name not in done:
+            return step(name, command, env, out)
+        return done[name] if done[name][1] else again(name, command, env, out)
 
     def check_unit(target: str) -> list[tuple[str, bool, float, str]]:
         release = found[target]
@@ -188,10 +258,10 @@ def run(args: argparse.Namespace) -> int:
                 env["NBT_SIM_EVO_RELEASE"] = found["evo"]  # for the check that NBT refuses it
             os.makedirs(os.path.dirname(LOCK), exist_ok=True)
             gate = ["flock", LOCK, py, "tests/verify_nbt.py"]
-        results = [step(f"{target}-gate", gate, env, out)]
+        results = [one(f"{target}-gate", gate, env)]
         if target == "nbt" and paths.has_idrive(os.path.join(paths.CACHE_ROOT, "nbt")):
-            results.append(step("nbt-idrive", ["flock", LOCK, py, "tests/verify_nbt_idrive.py"],
-                                dict(env, NBT_SIM_SAVE_SHOTS=os.path.join(out, "nbt-idrive")), out))
+            results.append(one("nbt-idrive", ["flock", LOCK, py, "tests/verify_nbt_idrive.py"],
+                               dict(env, NBT_SIM_SAVE_SHOTS=os.path.join(out, "nbt-idrive"))))
         sweep = [py, "tools/app_sweep.py", "--target", target, "--release", release, "--self-test",
                  "--out", os.path.join(out, f"{target}-sweep"), "--seconds", str(args.seconds)]
         if target == "evo":
@@ -202,19 +272,20 @@ def run(args: argparse.Namespace) -> int:
             sweep += ["--fill", "64"] + (["--only", args.only] if args.only else [])
             if target == "entrynav2" and (not args.only or interrupt.GAUGES in args.only.split(",")):
                 sweep.append("--languages")
-        return results + [step(f"{target}-sweep", sweep, dict(os.environ), out)]
+        return results + [one(f"{target}-sweep", sweep, dict(os.environ))]
 
     def check_update(target: str) -> list[tuple[str, bool, float, str]]:
         """Beside the unit's other steps, on a unit of its own (NBT: when the lock is free)."""
         command = [*(["flock", LOCK] if target == "nbt" else []), py, "tests/verify_update.py", "--target", target,
                    "--release", found[target], *(["--cache-root", full] if target == "evo" else [])]
-        return [step(f"{target}-update", command,
-                     dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")), out)]
+        return [one(f"{target}-update", command,
+                    dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")))]
 
     with ThreadPoolExecutor(2 * len(targets)) as pool:
         parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_update)]
         results = [row for part in parts for row in part.result()]
 
+    keep(out, args, found, sources, results)
     lines = ["# Release check", ""]
     for target in targets:
         fields = release_info(found[target])[1]
@@ -223,6 +294,8 @@ def run(args: argparse.Namespace) -> int:
     lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
     for name, passed, minutes, log in results:
         summary = last_line(log, "summary: ").removeprefix("summary: ") or last_line(log, "ALL ", " passed in ", "self test:", "FAIL", "Error", "SystemExit")
+        if "-again" in os.path.basename(log):
+            summary = f"failed at first ({name}.log), then done again several times: {summary}"
         lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
     ok = all(passed for _, passed, _, _ in results)
     lines += ["", "PASSED" if ok else "FAILED", ""]
@@ -248,6 +321,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--entrynav2-release", help="EntryNav2's release file instead")
     p.add_argument("--record", action="store_true",
                    help="write the pass into the manager checkout: its release needs it")
+    p.add_argument("--again", metavar="OUT", help="go on with the failed check in this folder: only what did not pass, several times")
     p.add_argument("--targets", default="evo,nbt,entrynav2", help="which of evo,nbt,entrynav2 (default all)")
     p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
     p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")

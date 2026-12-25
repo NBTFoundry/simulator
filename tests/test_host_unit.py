@@ -1443,6 +1443,42 @@ class TestReleaseCheck(unittest.TestCase):
             with open(log, encoding="utf-8") as fh:
                 self.assertEqual(fh.read().strip(), os.path.join(folder, "cache", "tmp"))
 
+    def test_what_failed_has_to_pass_several_times(self) -> None:
+        """--again: one pass after a failure says little (a fault seen in one run of two, 25 Dec 2026)."""
+        from nbtsim import release_check
+        for name, answers, passes, runs in (("nbt-update", [1, 1, 1], True, 3), ("nbt-update", [1, 0], False, 2),
+                                            ("evo-sweep", [1, 1], True, 2), ("evo-sweep", [0], False, 1)):
+            with tempfile.TemporaryDirectory() as out:
+                given = iter(answers)
+                step = mock.Mock(side_effect=lambda n, *_: (n, bool(next(given)), 1.0, os.path.join(out, n + ".log")))
+                with mock.patch.object(release_check, "step", step):
+                    found = release_check.again(name, [], {}, out)
+                self.assertEqual(found[:3], (name, passes, float(runs)))
+                self.assertEqual([c.args[0] for c in step.call_args_list], [f"{name}-again{n + 1}" for n in range(runs)])
+
+    def test_again_only_with_what_was_checked(self) -> None:
+        from nbtsim import release_check
+        with tempfile.TemporaryDirectory() as out:
+            release = os.path.join(out, "manager.nbtr")
+            with open(release, "w", encoding="utf-8") as fh:
+                fh.write("one")
+            with self.assertRaisesRegex(SystemExit, "no finished check"):
+                release_check.earlier(out)
+            os.mkdir(os.path.join(out, "simulator"))
+            args = mock.Mock(targets="evo", only="", no_apps=False, seconds=15.0, evo_cache="/x")
+            release_check.keep(out, args, {"evo": release}, "abc", [("evo-gate", True, 1.0, "a"), ("evo-sweep", False, 1.0, "b")])
+            found = release_check.earlier(out)
+            self.assertEqual((found["sources"], found["asked"]["targets"], found["steps"][1][1]), ("abc", "evo", False))
+            with open(release, "a", encoding="utf-8") as fh:
+                fh.write("two")
+            with self.assertRaisesRegex(SystemExit, "not the release that was checked"):
+                release_check.earlier(out)
+            with open(release, "w", encoding="utf-8") as fh:
+                fh.write("one")
+            release_check.keep(out, args, {"evo": release}, "abc", [("evo-gate", True, 1.0, "a")])
+            with self.assertRaisesRegex(SystemExit, "passed"):
+                release_check.earlier(out)
+
     def test_an_old_image_is_refused(self) -> None:
         from nbtsim import paths, release_check
         with tempfile.TemporaryDirectory() as folder:
