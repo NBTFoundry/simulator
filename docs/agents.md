@@ -22,8 +22,10 @@ nbt-sim down
 | see what is there | `nbt-sim apps` |
 | use the controller | `nbt-sim ctl turn -1 push wait 2 tilt left back menu option hold back 2` |
 | touch the screen (NBT EVO) | `nbt-sim ctl tap 700 270`, `nbt-sim ctl swipe 300 270 1100 270`: pixels of 1440 x 540 |
+| put reverse gear, a call or a prompt over it | `nbt-sim ctl reverse on wait 5 reverse off`, `nbt-sim ctl call ring Anna`, `call accept`, `call end`, `guidance on`, `guidance off` (NBT EVO) |
+| read the instrument cluster (NBT EVO, EntryNav2) | `nbt-sim ctl rpm 3000`, `nbt-sim log cluster`: RPM and gear, with HUD / KOMBI at G30 in the manager and Gauges' "RPM and gear in HUD" on |
 | see the screen | `nbt-sim screenshot out.png` |
-| read a log | `nbt-sim log doom`, or `manager`, `idrive`, `system`; `-n 50`: its end |
+| read a log | `nbt-sim log doom`, or `manager`, `idrive`, `system`, `cluster`; `-n 50`: its end |
 | run a command in the unit | `nbt-sim ssh "ls /var/opt"` |
 | go back to a state | `nbt-sim snapshot save here`, later `nbt-sim snapshot load here` |
 
@@ -36,3 +38,5 @@ nbt-sim down
 - **Your own manager build**: `tools/manager_gate.py` builds and signs one. A release signed with another key
   needs its `manager-public.pem` beside it.
 - A whole check of an application (it stays up, is heard, gives the music back): `tools/app_sweep.py my-app.nbt`.
+- An update from the release before, by phone, with everything an owner has: `tests/verify_update.py --target nbt`.
+- The manager's pages in every language, with pictures: `tools/app_sweep.py --target entrynav2 --only doom,gauges --languages`.

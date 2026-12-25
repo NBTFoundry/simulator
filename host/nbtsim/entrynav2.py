@@ -112,9 +112,7 @@ def build_sim_disk(target: TargetSpec, cache: str) -> None:
 def init(target: TargetSpec, cache: str, swe: Optional[str], rebuild: bool, quiet: bool = False,
          version: Optional[str] = None) -> str:
     os.makedirs(cache, exist_ok=True)
-    out = subprocess.DEVNULL if quiet else None
-    subprocess.run(["make", "-C", paths.ROOT, "TARGET=entrynav2", f"DOWNLOADS={os.path.join(paths.CACHE_ROOT, 'dl')}",
-                    "all"], check=True, stdout=out)
+    paths.make("TARGET=entrynav2", f"DOWNLOADS={os.path.join(paths.CACHE_ROOT, 'dl')}", "all", quiet=quiet)
     shutil.copy2(os.path.join(paths.ROOT, "build", target.id, "zImage"), os.path.join(cache, "zImage"))
     system = os.path.join(cache, "system.qcow2")
     if rebuild or not os.path.exists(system):

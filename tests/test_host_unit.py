@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 from nbtsim import cli  # noqa: E402
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon, gpu_rpc  # noqa: E402
-from nbtsim import multiboot, nbt_firmware, paths, setup_cmd  # noqa: E402
+from nbtsim import languages, multiboot, nbt_firmware, paths, setup_cmd, update, use  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.qemu import build_qemu_cmd  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -342,6 +342,33 @@ class TestGpuAndCli(unittest.TestCase):
             finally:
                 daemon.stop()
 
+    def test_gpu_shows_every_new_window(self) -> None:
+        """The EntryNav2 gives every window a number of its own: the twentieth is on the screen as the first."""
+        if not os.path.exists(DEFAULT_GPU_BIN):
+            self.skipTest("build/host/nbt-sim-gpu not built")
+        # common/sim_gpu_proto.h: SimGpuHeader, its layer, its surfaces, the first picture
+        header, picture = 0x1000, 0x10000
+        layer, surfaces = header + 64, header + 128
+        with tempfile.TemporaryDirectory() as td:
+            shm = os.path.join(td, "ivshmem.bin")
+            daemon = GpuDaemon(shm_path=shm, ctrl_sock=os.path.join(td, "gpu.sock"),
+                               log_path=os.path.join(td, "gpu.log"), headless=True)
+            try:
+                daemon.start()
+                with open(shm, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as mem:
+                    struct.pack_into("<2I", mem, header, 0x53475055, 1)
+                    for number in range(1000, 1020):
+                        colour = (number % 200, 100, 50)
+                        mem[picture:picture + 64 * 64 * 4] = bytes((*colour, 255)) * (64 * 64)
+                        # shown, no alpha, in memory at place 0, 64 x 64 over the whole panel, its first frame
+                        struct.pack_into("<9I8i4I", mem, surfaces, number, number, 1, 9, 1, 0, 64, 64, 256,
+                                         0, 0, 64, 64, 0, 0, 1440, 540, 1, 0, 1, 0)
+                        struct.pack_into("<3I", mem, layer, 0x80000000, 1, number)
+                        shot = daemon.screenshot(os.path.join(td, "shot.png"))
+                        self.assertEqual(tuple(sorted(shot["center"][:3])), tuple(sorted(colour)), f"window {number}")
+            finally:
+                daemon.stop()
+
     def test_gpu_audio_ring(self) -> None:
         """The guest's sound ring (common/sim_audio_proto.h) as sim-ioamp fills it, counted headless."""
         if not os.path.exists(DEFAULT_GPU_BIN):
@@ -412,7 +439,6 @@ class TestUse(unittest.TestCase):
 
     def ctl(self, *words: str, unit: str = "nbt") -> tuple[list[str], float]:
         """What the unit's shell is given, and the seconds waited here."""
-        from nbtsim import use
         given: list[str] = []
         waited: list[float] = []
 
@@ -433,6 +459,16 @@ class TestUse(unittest.TestCase):
         self.assertEqual(self.ctl("hold", "push", "1"), ([f"{ctl} push down", f"{ctl} push up"], 1.0))
         self.assertEqual(self.ctl("menu", "wait", "2", "tilt", "left"), ([f"{ctl} key menu", f"{ctl} tilt left"], 2.0))
         self.assertEqual(self.ctl("conn", "list"), ([f"{ctl} conn list"], 0))
+
+    def test_what_the_car_does(self) -> None:
+        ctl = f"{get_target('evo').controller} ctl"
+        self.assertEqual(self.ctl("reverse", "on", "wait", "5", "reverse", "off"), ([f"{ctl} reverse on", f"{ctl} reverse off"], 5.0))
+        self.assertEqual(self.ctl("rpm", "3000", "call", "ring", "Anna", "wait", "2", "push"),
+                         ([f"{ctl} rpm 3000 && {ctl} call ring Anna", f"{ctl} push"], 2.0))
+        self.assertEqual(self.ctl("call", "ring", "wait", "1", "call", "end"), ([f"{ctl} call ring", f"{ctl} call end"], 1.0))
+        for words in (("push", "reverse"), ("push", "call", "me"), ("rpm", "fast"), ("push", "guidance", "loud")):
+            with self.assertRaises(RuntimeError, msg=words):
+                self.ctl(*words)
 
     def test_a_finger_on_the_touch_screen(self) -> None:
         ctl = f"{get_target('evo').controller} ctl"
@@ -867,6 +903,8 @@ class TestKnownProblems(unittest.TestCase):
         self.assertEqual(problems(self.row(source_back=None)), [])
         self.assertEqual(problems(self.row(source_back=None, broke_off=True)), ["check broke off"])
         self.assertEqual(problems(self.row(low=None, broke_off=True)), ["starves the unit"])
+        self.assertEqual(problems(self.row(low=12.6)), ["starves the unit"])  # done, but iDrive could hardly be used
+        self.assertEqual(problems(self.row(low=0.8)), [])
 
     def test_only_that_version_unit_and_problem(self) -> None:
         from nbtsim.known import split, version_of
@@ -895,10 +933,284 @@ class TestKnownProblems(unittest.TestCase):
 
         self.assertTrue(known.load())
         self.assertTrue(known.of_manager(known.FOCUS, "0.53.2", "nbt"))
+        self.assertTrue(known.of_app("doom", known.INTERRUPTED, "1.5.0", "nbt"))
         self.assertFalse(known.of_manager(known.FOCUS, "0.53.2", "evo") or known.of_manager(known.FOCUS, "0.53.3", "nbt"))
 
 
+class TestInterruptions(unittest.TestCase):
+    """interrupt.py: what the car puts over an application."""
+
+    def check(self, target: str, **unit: object) -> tuple[list[str], list[str]]:
+        """What it finds wrong with a unit that does as told, but for `unit`; the car's commands."""
+        from nbtsim import drive, interrupt
+        told: list[str] = []
+        screens = {"reverse on": interrupt.PARKING, "call ring Anna": interrupt.RINGING, "push": interrupt.IN_CALL}
+        over = lambda: told and told[-1] in screens  # noqa: E731
+        files = {interrupt.IDRIVE_TRACE: lambda: "".join(
+            {"guidance on": interrupt.PROMPT_BEGINS, "guidance off": interrupt.PROMPT_ENDS}.get(t, "") + "\n" for t in told)}
+        runs = unit.get("runs", lambda told: True)
+        fakes = {"gui_live": lambda sup: not over(), "running": lambda sup, app: runs(told), "log_end": lambda sup: 0,  # type: ignore[operator]
+                 "log_since": lambda sup, since: "handing the panel to doom", "open_app": lambda sup, app: None,
+                 "leave_app": lambda sup, gone: 1.0,
+                 "state": lambda sup: screens[told[-1]].get(target) if over() else 0}
+        fakes.update(unit.get("drive", {}))  # type: ignore[call-overload]
+        with contextlib.ExitStack() as stack:
+            for name, fake in fakes.items():
+                stack.enter_context(mock.patch.object(drive, name, fake))
+            stack.enter_context(mock.patch.object(interrupt, "ctl", lambda sup, step: told.append(step)))
+            stack.enter_context(mock.patch.object(interrupt, "wait_for", lambda ready, *times: ready()))
+            stack.enter_context(mock.patch.object(interrupt.time, "sleep", lambda seconds: None))
+            stack.enter_context(mock.patch.object(interrupt, "ssh_rc", lambda sup, command, **more: (
+                0, next((text() for path, text in files.items() if path in command), ""), "")))
+            heard = iter(range(1, 1000))
+            wrong = interrupt.check(mock.Mock(target=get_target(target)), "doom", unit.get("sound", lambda: next(heard)))  # type: ignore[arg-type]
+        return wrong, told
+
+    def test_an_application_that_comes_back(self) -> None:
+        for target in ("evo", "nbt", "entrynav2"):
+            wrong, told = self.check(target)
+            self.assertEqual(wrong, [], target)
+            self.assertEqual(told[:7], ["reverse on", "reverse off", "call ring Anna", "call end", "call ring Anna", "push", "call end"])
+            self.assertEqual("guidance on" in told, target == "evo")
+
+    def test_what_goes_wrong_is_said(self) -> None:
+        from nbtsim import interrupt, known
+        wrong, _ = self.check("nbt", runs=lambda told: told[-1:] != ["reverse off"])
+        self.assertEqual(wrong, [f"after reverse gear: doom {interrupt.ENDED}: "])
+        wrong, _ = self.check("nbt", sound=lambda: 5)
+        self.assertEqual([w.split(": ")[1] for w in wrong], ["doom came back without its sound"] * 3)
+        wrong, _ = self.check("nbt", drive={"gui_live": lambda sup: True})
+        self.assertEqual(wrong[0], "reverse gear: doom keeps the screen")
+        wrong, told = self.check("evo", drive={"state": lambda sup: 1})
+        self.assertIn("iDrive shows 1, not its screen for it (692)", wrong[0])
+        self.assertEqual(told[:2], ["reverse on", "reverse off"])  # not left in reverse
+        self.assertIn(known.INTERRUPTED, known.PROBLEMS)
+        self.assertNotIn(interrupt.ENDED, wrong[0])
+
+    def test_a_setting_is_put_back(self) -> None:
+        from nbtsim import interrupt
+        for there in (0, 1):
+            given: list[tuple[str, bytes]] = []
+
+            def shell(sup: object, command: str, stdin_data: bytes = b"", there: int = there) -> tuple[int, str, str]:
+                given.append((command, stdin_data))
+                return there, "" if there else "off\n", ""
+
+            with mock.patch.object(interrupt, "ssh_rc", shell), interrupt.setting(mock.Mock(), "/x", "g30"):
+                self.assertEqual(given[-1], ("umask 077; cat > /x", b"g30\n"))
+            self.assertEqual(given[-1], ("rm -f /x", b"") if there else ("cat > /x", b"off\n"))
+
+
+class TestCluster(unittest.TestCase):
+    """guest/common/sim_kombi.c, built for this PC."""
+
+    def test_what_the_driver_reads(self) -> None:
+        import socket
+        import struct
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            program, address = os.path.join(folder, "sim-kombi-test"), "127.77.0.1"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation", "-o", program,
+                            os.path.join(ROOT, "guest", "common", "sim_kombi.c")], check=True)
+            cluster = subprocess.Popen([program, address, folder], stdout=subprocess.DEVNULL)
+            try:
+                for _ in range(100):
+                    try:
+                        link = socket.create_connection((address, 30502), 1.0)
+                        break
+                    except OSError:
+                        time.sleep(0.02)
+
+                def request(method: int, body: bytes) -> None:
+                    link.sendall(struct.pack(">HHIIBBBB", 0xb006, method, len(body) + 8, 1, 1, 1, 0, 0) + body)
+                    self.assertEqual(link.recv(16, socket.MSG_WAITALL)[14:], b"\x80\0")  # answered, no error
+
+                def record(method: int, kind: int, fields: bytes) -> None:
+                    request(method, bytes(4) + bytes([kind]) + bytes(17) + fields)
+
+                def begin(text: str) -> None:
+                    record(9, 17, bytes(8))
+                    record(9, 33, bytes(8) + b"\1")
+                    record(3, 3, bytes(2) + bytes(4) + b"\xfe\xff" + text.encode("utf-16-be") + bytes(2))
+                    record(12, 32, struct.pack(">I", 1) + bytes(4))
+                    record(9, 33, bytes(8) + b"\2")
+
+                def end() -> None:
+                    for state in (7, 5, 0):
+                        record(9, 33, bytes(8) + bytes([state]))
+                    record(12, 32, bytes(8))
+                    record(9, 17, bytes(8))
+
+                def shown() -> str:
+                    with open(os.path.join(folder, "sim-kombi"), encoding="utf-8") as fh:
+                        return fh.read().strip()
+
+                begin("3000 RPM D4")
+                self.assertEqual(shown(), "3000 RPM D4")
+                end()
+                self.assertEqual(shown(), "")
+                begin("again")
+                self.assertEqual(shown(), "again")
+                record(9, 33, bytes(8) + bytes(1))  # not ended whole, as a car's: the next is not shown
+                begin("lost")
+                self.assertEqual(shown(), "")
+                open(os.path.join(folder, "sim-kombi.again"), "w").close()  # switched off and on
+                for _ in range(100):
+                    if not os.path.exists(os.path.join(folder, "sim-kombi.again")):
+                        break
+                    time.sleep(0.02)
+                begin("new")
+                self.assertEqual(shown(), "new")
+                link.close()
+            finally:
+                cluster.kill()
+                cluster.wait()
+
+
+class TestLanguages(unittest.TestCase):
+    """A text cut off for want of room, from the screen alone (languages.py)."""
+    # The end of a title and of a small grey line, as the manager drew them.
+    TITLE = """
+        ............######+....................................
+        ...........######......................................
+        ..........+#####+......................................
+        .........######+.......................................
+        ........+#####.........................................
+        .......######+.........................................
+        ......######...........................................
+        .....######............................................
+        ....######+............................................
+        ..+######..............................................
+        .+######+..............................................
+        .#######+..............................................
+        #########..............................................
+        ##########+............................................
+        ####+######............................................
+        ##+...#####+...........................................
+        ##....+#####...........................................
+        #......######+.........................................
+        ........######.........................................
+        .........#####+.........###.......++##+.......###+.....
+        .........+######.......#####+.....#####......#####+....
+        ..........+#####......#######....+#####+....+######....
+        ...........+#####.....#######....+######....#######....
+        ............#####+....+######....+#####+....+######....
+        ............+######....#####+.....#####......+####+....
+        .............+#####.....+##........+#++.......+##......"""
+    HINT = """
+        .........+++#++.................................
+        .......++#######+...............................
+        ......+##+....+##+..............................
+        .....++#+......++#+.............................
+        .....##+........+##.............................
+        .....##..........+#+............................
+        ....+##..........+#+............................
+        ....+##..........+#+............................
+        .....##..........+#+............................
+        .....##..........##.............................
+        .....##+........+##.............................
+        .....++#+......++#+.....+....+#+...++...........
+        ......+###+..++##+....++#+...+##...###..........
+        ........++#####++......+#+...+#+...##+..........
+        ..........+++++.........+....++....++..........."""
+
+    def draw(self, text: str) -> bytes:
+        width, height = 200, 80
+        rows = [bytearray(bytes((22, 22, 22, 255)) * width) for _ in range(height)]
+        for y, line in enumerate(text.split(), 30):
+            for x, point in enumerate(line, 40):
+                rows[y][4 * x:4 * x + 3] = bytes([{".": 22, "+": 120, "#": 250}[point]]) * 3
+        head = b"BM" + bytes(8) + struct.pack("<IIiiHHI", 54, 40, width, -height, 1, 32, 0) + bytes(20)
+        return head + b"".join(rows)
+
+    def test_a_text_that_ends_in_dots(self) -> None:
+        self.assertEqual(languages.shortened(self.draw(self.TITLE)), [(64, 49)])
+        self.assertEqual(languages.shortened(self.draw(self.HINT)), [(62, 41)])
+
+    def test_what_is_no_shortened_text(self) -> None:
+        lines = self.TITLE.split()
+        alone = "\n".join("." * 20 + line[20:] for line in lines)
+        self.assertEqual(languages.shortened(self.draw(alone)), [], "dots without a word")
+        two = "\n".join(line[:43] + "." * 12 for line in lines)
+        self.assertEqual(languages.shortened(self.draw(two)), [], "two dots")
+        on = "\n".join(line[:51] + "####" for line in lines)
+        self.assertEqual(languages.shortened(self.draw(on)), [], "a text that goes on")
+        under = "\n".join([lines[0][:20] + "#" * 30 + "....."] * 8 + lines[8:])
+        self.assertEqual(languages.shortened(self.draw(under)), [], "something above them")
+
+    def test_every_language_and_page_once(self) -> None:
+        self.assertEqual(len(languages.NUMBERS), 13)
+        self.assertEqual(len(set(languages.NUMBERS.values())), 13)
+        pages = [page for page, _, _ in languages.WALK if page]
+        self.assertEqual(len(pages), len(set(pages)))
+        for page, code in languages.CUT:
+            self.assertIn(page, pages)
+            self.assertIn(code, languages.NUMBERS)
+
+    def test_a_large_turn_goes_in_parts(self) -> None:
+        self.assertEqual([use.turns(n) for n in (1, 6, 8, -13)], [[1], [6], [6, 2], [-6, -6, -1]])
+
+
+class TestUpdate(unittest.TestCase):
+    """An owner's update (update.py): where it comes from, and that a loss is seen."""
+
+    def test_the_release_before(self) -> None:
+        def release(version: str, beta: bool, *suffixes: str) -> dict:
+            return {"tag_name": f"v{version}", "prerelease": beta,
+                    "assets": [{"name": f"nbt-manager-{version}{s}.nbtr"} for s in suffixes]}
+
+        published = [release("0.56.1", True, "", "-x86"), release("0.9.0", False, ""), release("0.43.0", False, ""),
+                     release("0.56.0", True, "", "-x86"), {"tag_name": "nbt-test-1", "prerelease": True, "assets": []}]
+        self.assertEqual(update.pick(published, "evo", "0.56.1"), "0.43.0", "the newest stable one")
+        self.assertEqual(update.pick(published, "nbt", "0.56.1"), "0.56.0", "none is stable there: the newest beta")
+        self.assertEqual(update.pick(published, "evo", "0.43.0"), "0.9.0")
+        self.assertEqual(update.pick(published, "entrynav2", "0.56.1"), "")
+
+    def test_the_owners_files(self) -> None:
+        text = "@@ manager/theme\nmini\n\n@@ manager/debug.log\n1.0 x\n\n@@ data/doom/settings\nNBTVALUES1\nsound=on\n\n"
+        with mock.patch.object(update, "ssh_rc", return_value=(0, text, "")):
+            self.assertEqual(update.kept(mock.Mock()), {"manager/theme": "mini", "data/doom/settings": "NBTVALUES1\nsound=on"})
+
+    def test_a_loss_is_said(self) -> None:
+        phone = mock.Mock()
+        phone.request.return_value = (200, b"MANAGER\t0.56.0\t56000\tNBTRLS1\n")
+        phone.apps.return_value = {}
+        with mock.patch.multiple(update, kept=lambda sup: {"manager/theme": "bmw"}, open_manager=mock.Mock(),
+                                 installed_version=lambda sup: "0.56.0"), \
+                mock.patch.object(update.drive, "manager_log", return_value="1.0 language auto, iDrive 2, shown en\n"):
+            found = update.wrong(mock.Mock(), phone, "doom", {"manager/theme": "mini", "trust/phones/a.conf": "x"}, "0.56.1")
+        for what in ("theme has changed", "a.conf is gone", "is 0.56.0, not 0.56.1", "phone", "doom is not listed", "French"):
+            self.assertTrue(any(what in line for line in found), f"{what}: {found}")
+        self.assertEqual(len(found), 6)
+
+
 class TestInit(unittest.TestCase):
+    def test_builds_take_turns(self):
+        """Two units set up at once: their builds share the sources' folder."""
+        import threading
+        from unittest import mock
+        from nbtsim import paths
+        busy, most = [], []
+
+        def build(*_args, **_kw):
+            busy.append(1)
+            most.append(len(busy))
+            time.sleep(0.05)
+            busy.pop()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(paths, "ROOT", root), \
+                mock.patch.object(paths.subprocess, "run", build):
+            units = [threading.Thread(target=paths.make, args=(f"TARGET={u}",)) for u in ("evo", "nbt", "entrynav2")]
+            for u in units:
+                u.start()
+            for u in units:
+                u.join()
+        self.assertEqual(most, [1, 1, 1])
+
+    def test_a_file_mkifs_does_not_find_is_an_error(self) -> None:
+        from nbtsim.init_cmd import lacks_files
+        self.assertTrue(lacks_files("Warning: Host file '/w/sim-kombi' missing.\n"))
+        self.assertFalse(lacks_files("Warning: something else\n"))
+
     def test_not_under_a_running_unit(self) -> None:
         import fcntl
 

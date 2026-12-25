@@ -11,7 +11,10 @@ tools/manager_gate.py builds it), a published version (--version), or files
               EntryNav2: tests/verify_entrynav2_manager.py
   self test   the manager's self test, started from the phone (tools/app_sweep.py --self-test)
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
-              leaves them out, --only picks some), then 64 of them at once (--fill)
+              leaves them out, --only picks some), then 64 of them at once (--fill); on the
+              EntryNav2, whose screen is the narrowest, the manager's pages in every language too
+  update      tests/verify_update.py: the manager most owners have, with an application, settings
+              and a paired phone, gets the release from that phone; nothing may be lost
 
 --record writes the pass into the manager checkout (release/simulator-check.txt, its
 tools/simulator_check.py): its release workflow signs nothing without it, nor after a source
@@ -37,7 +40,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import paths
+from . import interrupt, paths
 from .manager import fetch_release, release_info
 
 ROOT = paths.ROOT
@@ -188,10 +191,20 @@ def run(args: argparse.Namespace) -> int:
             sweep.append("--no-apps")
         else:
             sweep += ["--fill", "64"] + (["--only", args.only] if args.only else [])
+            if target == "entrynav2" and (not args.only or interrupt.GAUGES in args.only.split(",")):
+                sweep.append("--languages")
         return results + [step(f"{target}-sweep", sweep, dict(os.environ), out)]
 
-    with ThreadPoolExecutor(len(targets)) as pool:
-        results = [row for rows in pool.map(check_unit, targets) for row in rows]
+    def check_update(target: str) -> list[tuple[str, bool, float, str]]:
+        """Beside the unit's other steps, on a unit of its own (NBT: when the lock is free)."""
+        command = [*(["flock", LOCK] if target == "nbt" else []), py, "tests/verify_update.py", "--target", target,
+                   "--release", found[target], *(["--cache-root", full] if target == "evo" else [])]
+        return [step(f"{target}-update", command,
+                     dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")), out)]
+
+    with ThreadPoolExecutor(2 * len(targets)) as pool:
+        parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_update)]
+        results = [row for part in parts for row in part.result()]
 
     lines = ["# Release check", ""]
     for target in targets:

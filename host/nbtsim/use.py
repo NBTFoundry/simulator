@@ -34,10 +34,25 @@ CTL = """What the driver does with the iDrive controller, one after the other:
   hold KEY SECONDS    hold it (BACK for 2 s leaves an application); KEY: also push
   wait SECONDS
 
+What the car does:
+
+  reverse on|off      reverse gear, and iDrive's parking screen
+  call ring [NAME]    a telephone call; also: call accept, call end
+  guidance on|off     a spoken prompt over the music (NBT EVO)
+  rpm N               the engine's speed
+
   nbt-sim ctl menu wait 2 push turn 2 push
   nbt-sim ctl hold back 2
+  nbt-sim ctl reverse on wait 5 reverse off
 
 Anything else is one command for the simulated car (docs/how-it-works.md): nbt-sim ctl conn list"""
+STEPS = ("turn", "push", "tilt", "tap", "swipe", "back", "menu", "option", "hold", "wait", "reverse", "call", "guidance", "rpm")
+
+
+def turns(steps: int) -> list[int]:
+    """A turn as the knob reports it, a few steps at a time: NBT Manager does not take one report of many."""
+    way = 1 if steps > 0 else -1
+    return [way * min(6, abs(steps) - done) for done in range(0, abs(steps), 6)]
 
 
 class NotRunning(SystemExit):
@@ -104,7 +119,7 @@ def cmd_ctl(args: argparse.Namespace) -> int:
         while words:
             word = words.pop(0)
             if word == "turn":
-                steps.append(f"{controller} turn {int(words.pop(0))}")
+                steps += [f"{controller} turn {part}" for part in turns(int(words.pop(0)))]
             elif word == "push":
                 steps.append(f"{controller} push")
             elif word == "tilt" and words[0] in ("up", "down", "left", "right"):
@@ -119,6 +134,13 @@ def cmd_ctl(args: argparse.Namespace) -> int:
                 key, seconds = words.pop(0), float(words.pop(0))
                 key = key if key == "push" else f"key {key}"
                 steps += [f"{controller} {key} down", f"sleep {seconds}", f"{controller} {key} up"]
+            elif word in ("reverse", "guidance") and words[0] in ("on", "off"):
+                steps.append(f"{controller} {word} {words.pop(0)}")
+            elif word == "rpm":
+                steps.append(f"{controller} rpm {int(words.pop(0))}")
+            elif word == "call" and words[0] in ("ring", "accept", "end"):
+                name = [words.pop(1)] if words[0] == "ring" and len(words) > 1 and words[1] not in STEPS else []
+                steps.append(f"{controller} call {' '.join([words.pop(0), *name])}")
             elif word == "wait":
                 steps.append(f"sleep {float(words.pop(0))}")
             elif not steps:
@@ -201,6 +223,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"{name}: not installed: {' '.join(result[1:] or result) or 'no answer'}")
                 time.sleep(1.5)
                 drive.ctl(sup, "push")  # OK, on the result
+                wait_for(lambda: drive.shown_screen(sup) != "result", 10.0)  # else the next one's way to the list is a BACK too many
                 now = phone.apps()
                 new = [f"{app} {now[app][0]}" for app in now if now.get(app) != before.get(app)]
                 print(f"{' '.join(new) or name}: installed")
@@ -225,6 +248,8 @@ def cmd_log(args: argparse.Namespace) -> int:
         if sup.target.os == "linux":  # its log service gives each line once: they are kept beside it
             files = "/tmp/nbt-sim-idrive.log"
             ssh_rc(sup, f"dlt-receive -a localhost >> {files} 2>/dev/null & sleep 2; kill $!; echo >> {files}", timeout=60.0)
+    elif args.app == "cluster":  # what the driver would read there (NBT EVO, EntryNav2)
+        files = "/tmp/sim-kombi.log"
     elif args.app == "system":
         rc, out, _ = ssh_rc(sup, "dmesg" if sup.target.os == "linux" else "sloginfo", timeout=120.0)
         print(out, end="")
@@ -288,6 +313,6 @@ def add_parsers(sub: argparse._SubParsersAction, common: argparse.ArgumentParser
                 cmd_install)
     p.add_argument("files", nargs="+", metavar="FILE|NAME")
     command("apps", "The installed applications", cmd_apps)
-    p = command("log", "The log of an application, or of: manager, idrive, system", cmd_log)
+    p = command("log", "The log of an application, or of: manager, idrive, system, cluster", cmd_log)
     p.add_argument("app")
     p.add_argument("-n", "--lines", type=int, default=0, help="only the last ones")

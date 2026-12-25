@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: MPL-2.0
 # NBT EVO only: the clean-room /dev/pci server, the BSP's serial driver, tar; its screen:
 # QNX Screen, EGL and GLES 2 on the loader's path, LayerManagerControl's stand-in; the
-# MOST service's stand-in (sim-most); the car's coding for iDrive (sim-coding, coding.conf);
-# the clock from QEMU's RTC (sim-rtc); the audio router's stand-in (sim-ioamp); the packet
-# filter the manager opens its phone and application ports in (io-pkt's pf, an open ruleset).
+# MOST service's stand-in (sim-most); the instrument cluster's (sim-kombi); the car's coding
+# for iDrive (sim-coding, coding.conf); the clock from QEMU's RTC (sim-rtc); the audio
+# router's stand-in (sim-ioamp); the packet filter the manager opens its phone and
+# application ports in (io-pkt's pf, an open ruleset).
 [type=link] /usr/bin/tar=/proc/boot/tar
 [type=link] /bin/pci-virt=/proc/boot/pci-virt
 [type=link] /bin/sim-lmc=/proc/boot/sim-lmc
 [type=link] /bin/ilm-smoke=/proc/boot/ilm-smoke
 [type=link] /bin/sim-most=/proc/boot/sim-most
 [type=link] /bin/sim-coding=/proc/boot/sim-coding
+[type=link] /bin/sim-kombi=/proc/boot/sim-kombi
 [type=link] /bin/sim-rtc=/proc/boot/sim-rtc
 [type=link] /bin/sim-ioamp=/proc/boot/sim-ioamp
 [type=link] /bin/audio-smoke=/proc/boot/audio-smoke
@@ -43,6 +45,7 @@ sim-lmc=@WORK@/sim-lmc
 ilm-smoke=@WORK@/ilm-smoke
 sim-most=@WORK@/sim-most
 sim-coding=@WORK@/sim-coding
+sim-kombi=@WORK@/sim-kombi
 sim-rtc=@WORK@/sim-rtc
 sim-ioamp=@WORK@/sim-ioamp
 audio-smoke=@WORK@/audio-smoke

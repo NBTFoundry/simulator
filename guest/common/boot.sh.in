@@ -36,6 +36,7 @@ nbt)
     CAR_IP=169.254.199.119
     INTERNAL_IP=160.48.199.119
     TOUCH_IP=160.48.199.115 # the touch screen's controller (sim-most ctl touch)
+    KOMBI_IP=160.48.199.96 # the instrument cluster (sim-kombi)
     INTERNAL_MASK=255.255.255.0
     # The Wi-Fi Direct group, where the phone reaches the manager: a second card.
     PHONE_IF=wfd
@@ -176,6 +177,7 @@ ifconfig en0 10.0.2.15 netmask 255.255.255.0 up
 ifconfig en0 alias $CAR_IP netmask 255.255.0.0
 ifconfig en0 alias $INTERNAL_IP netmask $INTERNAL_MASK
 if test -n "$TOUCH_IP"; then ifconfig en0 alias $TOUCH_IP netmask 255.255.255.255; fi
+if test -n "$KOMBI_IP"; then ifconfig en0 alias $KOMBI_IP netmask 255.255.255.255; fi
 route add default 10.0.2.2
 if test -n "$PHONE_IF" && ifconfig ${PHONE_IF}0 >/dev/null 2>&1; then
     ifconfig ${PHONE_IF}0 $PHONE_IP netmask 255.255.255.0 up
@@ -231,6 +233,7 @@ else
 fi
 
 # 4. Start display/GPU server (/dev/sim-screen + LayerManagerControl shadow)
+if test -n "$KOMBI_IP"; then sim-kombi $KOMBI_IP >/tmp/sim-kombi.log 2>&1 & fi
 sim-screen >/tmp/sim-screen.log 2>&1 &
 waitfor /dev/sim-screen 5
 if test -e /dev/sim-screen; then

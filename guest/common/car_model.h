@@ -7,6 +7,7 @@
  *
  *   car_report(to, value)   a value's status message to the unit
  *   car_store(...)          car_put, and whatever its registry of FBlocks needs
+ *   car_sound(to, id, on)   an audio connection built or removed, where the car has them
  */
 #ifndef NBT_SIM_CAR_MODEL_H
 #define NBT_SIM_CAR_MODEL_H
@@ -38,6 +39,8 @@ static struct { struct car_value values[CAR_VALUES]; int nvalues; } Car;
 
 static void car_report(void *to, const struct car_value *v);
 static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *data, int len, struct car_value **out);
+
+static void car_sound(void *to, uint16_t id, int on);
 
 static void describe(char *buf, size_t size, const struct most_msg *m) {
     int i, n = snprintf(buf, size, "%04X>%04X %02X.%02X fn %03X op %X len %d", m->src, m->dst,
@@ -99,6 +102,10 @@ static int car_understands(const struct most_msg *m) {
 #ifdef CAR_CCS
 static int ccs_config(void *to, const struct most_msg *m);
 #endif
+static int phone_asked(void *to, const struct most_msg *m);
+#ifdef __X86__
+static int early_video(void *to, const struct most_msg *m);
+#endif
 
 /*
  * A command to an FBlock the car holds values of: a Get gives the value, a notification
@@ -111,6 +118,10 @@ static void car_answer(void *to, const struct most_msg *m) {
     int i;
 #ifdef CAR_CCS
     if (car_understands(m) == CAR_SET && ccs_config(to, m)) return;
+#endif
+    if (car_understands(m) == CAR_SET && phone_asked(to, m)) return;
+#ifdef __X86__
+    if (car_understands(m) == CAR_SET && early_video(to, m)) return;
 #endif
     if (car_understands(m) == CAR_SET) {
         int known = car_value(m->fblock, m->inst, m->fn) != NULL;
@@ -298,6 +309,127 @@ static int controller_command(void *to, const char *cmd, const char *arg) {
 }
 #endif
 
+/*
+ * ---- what takes the screen or the sound from an application, as in a car ----
+ *
+ * Reverse gear: GearBox (05.00, 228), then the parking computer (CANDevicesParkingFunctions,
+ * C0.03) asks for iDrive's parking screen: ParkingActivationMode (C22: what to show, 1 the
+ * distances; whether the screen is asked for) and PDCStatusFunction (C27: the sensors are on).
+ * Its screen stands until the computer takes the request back.
+ */
+enum { GEAR_REVERSE = 2 };
+
+static void car_say(void *to, uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *data, int len) {
+    struct car_value *v = NULL;
+    if (car_store(fblock, inst, fn, data, len, &v) >= 0) car_report(to, v);
+}
+
+static void reverse(void *to, int on) {
+    static uint8_t before = 3;  /* the gear to go back to: park */
+    const struct car_value *gear = car_value(0x05, 0x00, 0x228);
+    uint8_t now = gear && gear->len ? gear->data[0] : before, sensors = (uint8_t)on, screen[2] = { 1, (uint8_t)on };
+    if (on && now != GEAR_REVERSE) before = now;
+    if (on || now == GEAR_REVERSE) {
+        now = on ? GEAR_REVERSE : before;
+        car_say(to, 0x05, 0x00, 0x228, &now, 1);
+    }
+    car_say(to, 0xc0, 0x03, 0xc27, &sensors, 1);
+    car_say(to, 0xc0, 0x03, 0xc22, screen, sizeof screen);
+}
+
+/*
+ * The driver's telephone (Telephone, 50.02: the one over Bluetooth) with one call: CallInfo
+ * (25A: two position bytes, then number and name of each call, texts as one byte of encoding,
+ * the characters, a zero) and CallState (253: two position bytes, then state and mode of each).
+ * iDrive's own screen answers with AcceptCall (255) and HangupCall (251): the call follows.
+ * Its sound is on a connection of its own, which interrupts the music.
+ */
+enum { PHONE = 0x50, PHONE_INST = 0x02, CALL_IDLE = 0, CALL_RINGING = 1, CALL_ACTIVE = 2 };
+enum { SOUND_RINGING = 0x93, SOUND_CALL = 0x90, SOUND_GUIDANCE = 0x58 };
+static int Call_state;
+
+static void call_to(void *to, int state) {
+    uint8_t row[4] = { 0, 0, (uint8_t)state, 0 };
+    if (state == Call_state) return;
+    if (state == CALL_IDLE || state == CALL_ACTIVE) car_sound(to, SOUND_RINGING, 0);
+    if (state == CALL_IDLE) car_sound(to, SOUND_CALL, 0);
+    if (state != CALL_IDLE) car_sound(to, state == CALL_ACTIVE ? SOUND_CALL : SOUND_RINGING, 1);
+    Call_state = state;
+    car_say(to, PHONE, PHONE_INST, 0x253, row, sizeof row);
+}
+
+static void call_from(void *to, const char *name) {
+    static const char kNumber[] = "0123456";
+    uint8_t info[CAR_DATA] = { 0, 0, 1 };
+    int n = 3;
+    memcpy(info + n, kNumber, sizeof kNumber);
+    n += (int)sizeof kNumber;
+    n += snprintf((char *)info + n, 60, "\001%s", *name ? name : "Anna") + 1;
+    if (n > 3 + (int)sizeof kNumber + 60) n = 3 + (int)sizeof kNumber + 60;  /* cut, with its zero */
+    car_say(to, PHONE, PHONE_INST, 0x25a, info, n);
+    call_to(to, CALL_RINGING);
+}
+
+/* iDrive accepting or ending the call, on its screen; 1 when it was that. */
+static int phone_asked(void *to, const struct most_msg *m) {
+    if (m->fblock != PHONE || m->inst != PHONE_INST) return 0;
+    if (m->fn == 0x255 && Call_state == CALL_RINGING) call_to(to, CALL_ACTIVE);
+    else if (m->fn == 0x251) call_to(to, CALL_IDLE);
+    else return m->fn == 0x255;
+    return 1;
+}
+
+#ifdef __X86__
+/*
+ * The program that shows the reversing camera while NBT starts (EarlyVideoControl, D9.01). It
+ * runs until iDrive tells it to stop (EarlyVideoApplicationStatus, 200: iDrive sets 1, then 3
+ * once it has stopped). iDrive's parking screen stays closed until both are answered.
+ */
+enum { EARLY_VIDEO = 0xd9, EARLY_STOP = 1, EARLY_STOPPED = 2, EARLY_RUNS = 4 };
+
+static int early_video(void *to, const struct most_msg *m) {
+    uint8_t now;
+    if (m->fblock != EARLY_VIDEO || m->fn != 0x200) return 0;
+    now = m->data[0] == EARLY_STOP ? EARLY_STOPPED : m->data[0];
+    car_say(to, EARLY_VIDEO, m->inst, 0x200, &now, 1);
+    return 1;
+}
+#endif
+
+/* `reverse on|off`, `rpm <n>` (EngineSpeed2, in quarters: the car data engine.RPMSpeed),
+ * `call ring [<name>]|accept|end`, `guidance on|off` (a spoken prompt, where the car has audio
+ * connections): 1 done, 0 another command, -1 wrong words. */
+static int interrupt_command(void *to, const char *cmd, const char *arg) {
+    int on = !strcmp(arg, "on");
+    if (!strcmp(cmd, "reverse") && (on || !strcmp(arg, "off"))) {
+        reverse(to, on);
+        return 1;
+    }
+    if (!strcmp(cmd, "rpm")) {
+        char *end;
+        long n = strtol(arg, &end, 10);
+        uint8_t speed[4] = { (uint8_t)(n * 4 >> 8), (uint8_t)(n * 4), 0, 0 };
+        if (end == arg || *end || n < 0 || n > 16000) return -1;
+        car_say(to, 0x05, 0x00, 0xcd0, speed, sizeof speed);
+        return 1;
+    }
+    if (!strcmp(cmd, "call")) {
+        size_t n = strcspn(arg, " \t");
+        if (n == 4 && !strncmp(arg, "ring", 4)) call_from(to, arg + 4 + strspn(arg + 4, " \t"));
+        else if (!strcmp(arg, "accept") && Call_state == CALL_RINGING) call_to(to, CALL_ACTIVE);
+        else if (!strcmp(arg, "end")) call_to(to, CALL_IDLE);
+        else return -1;
+        return 1;
+    }
+#ifdef CAR_CONNECTIONS
+    if (!strcmp(cmd, "guidance") && (on || !strcmp(arg, "off"))) {
+        car_sound(to, SOUND_GUIDANCE, on);
+        return 1;
+    }
+#endif
+    return !strcmp(cmd, "reverse") || !strcmp(cmd, "guidance") ? -1 : 0;
+}
+
 /* The car at rest: its power mode, ignition, speed, temperature, controller and cluster. */
 static void car_defaults(void) {
     {
@@ -343,6 +475,23 @@ static void car_defaults(void) {
         car_store(0xe5, 0x03, 0xc47, kRest, 7, NULL);
 #endif
     }
+    {
+        /* The parking computer: there, with nothing to show (ParkingFunctionsAvailable, C06: the
+         * distances). The telephone: connected (PhoneConnectionStatus, 700), no call. */
+        static const uint8_t kDistances[] = { 0x01 }, kNoScreen[] = { 0, 0 }, kOff[] = { 0 }, kOn[] = { 1 };
+        static const uint8_t kNoCall[] = { 0, 0, CALL_IDLE, 0 };
+        car_store(0xc0, 0x03, 0xc06, kDistances, sizeof kDistances, NULL);
+        car_store(0xc0, 0x03, 0xc22, kNoScreen, sizeof kNoScreen, NULL);
+        car_store(0xc0, 0x03, 0xc27, kOff, sizeof kOff, NULL);
+        car_store(PHONE, PHONE_INST, 0x700, kOn, sizeof kOn, NULL);
+        car_store(PHONE, PHONE_INST, 0x253, kNoCall, sizeof kNoCall, NULL);
+    }
+#ifdef __X86__
+    {
+        static const uint8_t kRuns[] = { EARLY_RUNS };
+        car_store(EARLY_VIDEO, 0x01, 0x200, kRuns, sizeof kRuns, NULL);
+    }
+#endif
     {
         /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's
          * averages (BordcomputerAverage, 509: five words, then two codes iDrive needs

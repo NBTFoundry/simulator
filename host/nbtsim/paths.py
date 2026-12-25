@@ -10,9 +10,11 @@
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
+import subprocess
 from typing import Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -101,3 +103,12 @@ def image_root(target_id: str) -> str:
     if target_id == "evo" and os.path.exists(os.path.join(FULL_CACHE_ROOT, "evo", "base.qcow2")):
         return FULL_CACHE_ROOT
     return CACHE_ROOT
+
+
+def make(*args: str, quiet: bool = False) -> None:
+    """The guest programs, one unit after the other: the QNX compiler keeps its object
+    beside the source, so two units' builds at once take each other's."""
+    os.makedirs(os.path.join(ROOT, "build"), exist_ok=True)
+    with open(os.path.join(ROOT, "build", ".lock"), "w", encoding="utf-8") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        subprocess.run(["make", "-C", ROOT, *args], check=True, stdout=subprocess.DEVNULL if quiet else None)

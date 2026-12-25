@@ -203,7 +203,8 @@ def install_package(phone: SimPhone, package: str, timeout: float = 180.0, log: 
     that to a person; shown: whether the review is on the screen, waited for first). The
     manager must be on the screen. The last status:
     ["STATUS", "installed", ...] when it worked."""
-    body = open(package, "rb").read()
+    with open(package, "rb") as fh:
+        body = fh.read()
     # Busy with a job of its own (it has just started), the manager refuses an upload with the
     # same word as an unknown phone: tried again, as the phone app does.
     for attempt in range(9):

@@ -31,6 +31,7 @@
 #include <sys/iofunc.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <sys/syspage.h>
 #include <sys/pathmgr.h>
 #include <sys/resmgr.h>
 #include <sys/slog.h>

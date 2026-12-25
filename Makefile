@@ -50,7 +50,7 @@ ifeq ($(TARGET),entrynav2)
   ROOT        := $(BUILD_DIR)/root
   TARGET_BINS := $(BUILD_DIR)/zImage $(ROOT)/bin/sim-screen $(ROOT)/lib/libEGL.so.1 $(ROOT)/lib/libGLESv2.so.2 \
                  $(ROOT)/lib/libpvr_wlegl.so $(ROOT)/lib/libwlxs-sim-output.so $(ROOT)/bin/gl-smoke \
-                 $(ROOT)/lib/vmost/libsimcar.so $(ROOT)/bin/sim-most $(ROOT)/bin/sim-sound $(ROOT)/bin/audio-smoke
+                 $(ROOT)/lib/vmost/libsimcar.so $(ROOT)/bin/sim-most $(ROOT)/bin/sim-kombi $(ROOT)/bin/sim-sound $(ROOT)/bin/audio-smoke
 else ifeq ($(TARGET),evo)
   # LayerManagerControl's stand-in and the GLES 2 smoke test (the unit compiles GLSL).
   # The libraries the unit's iDrive links that no dump of /opt holds (guest/evo/hmi).
@@ -60,7 +60,7 @@ else ifeq ($(TARGET),evo)
                  $(HMI_DIR)/libhmitrace.so
   # The board's boot pieces, all built here: U-Boot, and the BSP's startup and serial driver.
   BOOT_FILES  := $(BUILD_DIR)/u-boot.bin $(BUILD_DIR)/startup-virt $(BUILD_DIR)/libstartup.a $(BUILD_DIR)/devc-serdebug
-  TARGET_BINS := $(BOOT_FILES) $(BUILD_DIR)/pci-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-rtc $(BUILD_DIR)/sim-ioamp $(BUILD_DIR)/audio-smoke $(HMI_LIBS)
+  TARGET_BINS := $(BOOT_FILES) $(BUILD_DIR)/pci-virt $(BUILD_DIR)/sim-lmc $(BUILD_DIR)/gl-smoke $(BUILD_DIR)/ilm-smoke $(BUILD_DIR)/sim-most $(BUILD_DIR)/sim-kombi $(BUILD_DIR)/sim-coding $(BUILD_DIR)/sim-rtc $(BUILD_DIR)/sim-ioamp $(BUILD_DIR)/audio-smoke $(HMI_LIBS)
 else
   # WalControl's stand-in and the NVIDIA-style stack: OpenKODE windows, EGL lock surface;
   # the settings service iDrive gets its coding from.
@@ -118,6 +118,9 @@ $(BUILD_DIR)/ilm-smoke: guest/evo/ilm_smoke.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/sim-most: guest/common/sim_most.c guest/common/car_model.h common/sim_conn_proto.h | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -Icommon -o "$@" "$<" -lsocket'
+
+$(BUILD_DIR)/sim-kombi: guest/common/sim_kombi.c | $(BUILD_DIR)
+	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra -o "$@" "$<" -lsocket'
 
 $(BUILD_DIR)/sim-coding: guest/common/sim_coding.c | $(BUILD_DIR)
 	bash -c '. "$(QNX65_TOOLS)/env.sh" && qcc -V$(VARIANT) -Wc,-std=gnu99 -O2 -Wall -Wextra $(if $(filter nbt,$(TARGET)),-DSIM_NBT -Wl$(comma)-E) -o "$@" "$<"'
@@ -273,6 +276,9 @@ $(ROOT)/lib/vmost/libsimcar.so: guest/entrynav2/sim_car.c guest/common/car_model
 	$(GUEST_LIB) -fvisibility=hidden -Iguest/common -o $@ $< -lrt
 
 $(ROOT)/bin/sim-most: guest/entrynav2/sim_most_ctl.c $(SYSROOT)/.stamp | $(ROOT)/bin
+	$(GUEST_CC) -o $@ $<
+
+$(ROOT)/bin/sim-kombi: guest/common/sim_kombi.c $(SYSROOT)/.stamp | $(ROOT)/bin
 	$(GUEST_CC) -o $@ $<
 
 $(ROOT)/bin/sim-sound: guest/entrynav2/sim_sound.c guest/entrynav2/window.h common/sim_audio_proto.h common/sim_gpu_proto.h $(SYSROOT)/.stamp | $(ROOT)/bin

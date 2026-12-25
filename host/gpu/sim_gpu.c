@@ -610,28 +610,45 @@ static struct HostGlSurface *find_gl_surf(uint32_t sid)
     return NULL;
 }
 
+static const volatile SimGpuSurface *find_hdr_surface(uint32_t sid)
+{
+    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
+        if (g_hdr->surfaces[i].surface_id == sid && g_hdr->surfaces[i].native_id != 0) {
+            return &g_hdr->surfaces[i];
+        }
+    }
+    return NULL;
+}
+
+/* The texture of a window drawn in memory. A new window takes the place of one that is gone:
+ * the EntryNav2 numbers every window anew. */
 static struct HostCpuTex *get_cpu_tex(uint32_t sid)
 {
+    struct HostCpuTex *t = NULL;
     for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
         if (g_cpu_texs[i].used && g_cpu_texs[i].surface_id == sid) {
             return &g_cpu_texs[i];
         }
-    }
-    for (int i = 0; i < (int)SIM_GPU_MAX_SURFACES; ++i) {
-        if (!g_cpu_texs[i].used) {
-            memset(&g_cpu_texs[i], 0, sizeof(g_cpu_texs[i]));
-            g_cpu_texs[i].used = 1;
-            g_cpu_texs[i].surface_id = sid;
-            glGenTextures(1, &g_cpu_texs[i].tex);
-            glBindTexture(GL_TEXTURE_2D, g_cpu_texs[i].tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            return &g_cpu_texs[i];
+        if (!g_cpu_texs[i].used || !find_hdr_surface(g_cpu_texs[i].surface_id)) {
+            t = &g_cpu_texs[i];
         }
     }
-    return NULL;
+    if (!t) {
+        return NULL;
+    }
+    if (t->used) {
+        glDeleteTextures(1, &t->tex);
+    }
+    memset(t, 0, sizeof(*t));
+    t->used = 1;
+    t->surface_id = sid;
+    glGenTextures(1, &t->tex);
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
 }
 
 static GLuint make_window_tex(uint32_t w, uint32_t h)
@@ -873,16 +890,6 @@ static int op_readback(uint32_t sid, uint32_t cpu_slot, uint32_t w, uint32_t h)
                  g_bar2 + SIM_GPU_CPU_BASE_OFF + (size_t)cpu_slot * SIM_GPU_CPU_SLOT_SIZE);
     glBindFramebuffer(GL_FRAMEBUFFER, g_headless ? g_comp_fbo : 0);
     return 0;
-}
-
-static const volatile SimGpuSurface *find_hdr_surface(uint32_t sid)
-{
-    for (uint32_t i = 0; i < SIM_GPU_MAX_SURFACES; ++i) {
-        if (g_hdr->surfaces[i].surface_id == sid && g_hdr->surfaces[i].native_id != 0) {
-            return &g_hdr->surfaces[i];
-        }
-    }
-    return NULL;
 }
 
 static void composite_frame(void)

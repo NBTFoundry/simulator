@@ -54,6 +54,10 @@
  *   sim-most ctl conn build|remove <id>  an audio connection (hex): what a driver picking a
  *                                        source does (c7 Bluetooth, 1 FM, be USB)
  *   sim-most ctl conn list               the connections built now
+ *   sim-most ctl reverse on|off          reverse gear, and iDrive's parking screen with it
+ *   sim-most ctl rpm <n>                 the engine's speed
+ *   sim-most ctl call ring [<name>]|accept|end   the telephone; iDrive's screen answers it too
+ *   sim-most ctl guidance on|off         a spoken prompt over the music (NBT EVO)
  *   sim-most ctl touch down|move|up <x> <y>   a finger on NBT EVO's touch screen, in its pixels
  *   sim-most ctl quiet <0|1>             log every message, or not
  *
@@ -91,6 +95,8 @@
 #include "sim_conn_proto.h"
 #ifdef __X86__
 #define CAR_CCS
+#else
+#define CAR_CONNECTIONS
 #endif
 #include "car_model.h"
 
@@ -558,9 +564,11 @@ static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *d
  * ---- the car's audio connections (ConnectionMaster, 03.00) ----
  *
  * The table (C03) as cars report it: two position bytes, then each connection's id and a
- * zero byte. Only entertainment sources and the telephone's reference have been seen in it
- * (car logs), so a source that interrupts or mixes is built but not listed.
+ * zero byte. iDrive reads guidance and calls in it too: their beginning, and their end once
+ * they are gone from it (class 4 and 7 in its trace). The browser's interrupting source has
+ * not been seen in a car's, so it is built but not listed.
  */
+enum { CONN_UNLISTED = 0xb8 };
 #ifndef __X86__
 static void conn_publish(dsi_server *s) {
     struct car_value *v = NULL;
@@ -568,8 +576,7 @@ static void conn_publish(dsi_server *s) {
     int i, n = 2;
     row[0] = row[1] = 0;
     for (i = 0; i < S.nconns; i++) {
-        const SimConnection *c = sim_connection(S.conns[i]);
-        if (c && (c->kind == SIM_CONN_INT || c->kind == SIM_CONN_MIX)) continue;
+        if (S.conns[i] == CONN_UNLISTED) continue;
         if (n + 3 > (int)sizeof row) break;
         row[n++] = (uint8_t)(S.conns[i] >> 8); row[n++] = (uint8_t)S.conns[i]; row[n++] = 0;
     }
@@ -617,6 +624,8 @@ static int conn_change(dsi_server *s, uint16_t id, int build, const char *who) {
     return 1;
 }
 
+static void car_sound(void *to, uint16_t id, int on) { conn_change(to, id, on, "the car"); }
+
 static void conn_init(void) {
     int fd = shm_open(SIM_CONN_SHM, O_RDWR | O_CREAT, 0644);
     if (fd != -1) {
@@ -636,6 +645,8 @@ static void conn_init(void) {
         pathmgr_symlink("/proc/boot/sim-most", "/opt/mm/bin/audioconn") == -1)
         logf_("audioconn: pathmgr_symlink: %s", strerror(errno));
 }
+#else
+static void car_sound(void *to, uint16_t id, int on) { (void)to; (void)id; (void)on; }  /* no audio connections here */
 #endif
 
 /*
@@ -1077,6 +1088,7 @@ static void most_internal_event(dsi_server *s, int a, int b) {
         return;
     }
     if ((n = clock_command(r->cmd, p)) == 0) n = controller_command(s, r->cmd, p);
+    if (!n) n = interrupt_command(s, r->cmd, p);
 #ifndef __X86__
     if (!n) n = touch_command(r->cmd, p);
 #endif

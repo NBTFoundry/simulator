@@ -37,6 +37,8 @@ static const SimConnection kSimConnections[] = {
     { 0x001, 0x1e, SIM_CONN_ENT,  "eSRC_TUNER_FM",          "" },
     { 0x058, 0x1a, SIM_CONN_MIX,  "eSRC_NAV_AUTO",          "input_mono_0" },
     { 0x068, 0x25, SIM_CONN_ENT,  "eSRC_TUNER_DAB",         "" },
+    { 0x090, 0x15, SIM_CONN_INT,  "eSRC_TEL_BLUETOOTH",     "" },
+    { 0x093, 0x80, SIM_CONN_INT,  "eSRC_TEL_RINGING_BT",    "" },
     { 0x0b8, 0x51, SIM_CONN_INT,  "eSRC_BROWSER",           "input_stereo_3" },
     { 0x0be, 0x32, SIM_CONN_ENT,  "eSRC_USB_1",             "input_stereo_0" },
     { 0x0c1, 0x33, SIM_CONN_ENT,  "eSRC_USB_2",             "input_stereo_0" },

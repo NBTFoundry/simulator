@@ -42,13 +42,15 @@ static int spawn_bg(const char *path, char *const argv[])
 static void start_opt_debug(void)
 {
     char *pty_argv[] = { "/bin/devc-pty", NULL };
-    char *inetd_argv[] = { "/bin/inetd", "/etc/inetd.conf", NULL };
+    /* SSH above the applications and iDrive, unlike a car's: one that keeps the CPU would lock
+     * out whoever is to look at it. */
+    char *inetd_argv[] = { "/bin/on", "-p", "30", "/bin/inetd", "/etc/inetd.conf", NULL };
     char *qconn_argv[] = { "/bin/qconn", NULL };
     if (access("/dev/ptyp0", F_OK) != 0) {
         (void)spawn_bg("/bin/devc-pty", pty_argv);
         sleep(1);
     }
-    (void)spawn_bg("/bin/inetd", inetd_argv);
+    (void)spawn_bg("/bin/on", inetd_argv);
     if (access("/bin/qconn", X_OK) == 0) {
         (void)spawn_bg("/bin/qconn", qconn_argv);
     }

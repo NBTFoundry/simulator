@@ -103,5 +103,12 @@
     "targets": ["evo", "nbt"],
     "problem": "a unit that stands still for some seconds",
     "why": "the launcher counts its own three seconds without a heartbeat, also while nothing of the unit ran"
+  },
+  {
+    "app": "doom",
+    "version": "1.5.0",
+    "targets": ["nbt"],
+    "problem": "ends as the car gives the screen back",
+    "why": "the SDK counts the seconds an application was paused as time its picture took, on NBT, and ends it when it resumes"
   }
 ]

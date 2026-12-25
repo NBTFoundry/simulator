@@ -44,7 +44,7 @@ EVO_TARGET = TargetSpec(
     # The Wi-Fi Direct group wfd0, where the manager serves the phone (boot.sh names the card).
     phone_ip="172.16.222.1",
     target_bins=(
-        "startup-virt", "libstartup.a", "devc-serdebug", "pci-virt", "sim-lmc", "gl-smoke", "ilm-smoke", "sim-most", "sim-coding", "sim-rtc",
+        "startup-virt", "libstartup.a", "devc-serdebug", "pci-virt", "sim-lmc", "gl-smoke", "ilm-smoke", "sim-most", "sim-kombi", "sim-coding", "sim-rtc",
         "sim-ioamp", "audio-smoke",
         "hmi/libKD.so.1", "hmi/libheartbeat.so.3", "hmi/libdce.so.1", "hmi/libtilerusr.so.1", "hmi/libmemmgr.so.1",
         "hmi/libilmClient.gpp.so.1", "hmi/libhmitrace.so",

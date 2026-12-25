@@ -16,8 +16,10 @@ FOCUS = "loses iDrive's focus after ten uses"
 ASIDE = "an application left with MENU"  # aside.py
 FINGER = "a finger on an application without touch"  # finger.py
 STALL = "a unit that stands still for some seconds"  # stall.py
+INTERRUPTED = "ends as the car gives the screen back"  # interrupt.py
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER, STALL)
+            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER, STALL, INTERRUPTED)
+LITTLE = 4.0  # seconds for the sweep's work at iDrive's priority; 0.1 to 0.8 beside an application that leaves it room
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86|-entrynav2)?\.nbt$")
 # NBT EVO's applications are tried on the EntryNav2, which runs those made with a recent SDK. What
 # the manager, or its runner, says of the others.
@@ -41,7 +43,11 @@ def version_of(package: str) -> str:
 
 def of_manager(problem: str, version: str, target: str) -> bool:
     """A known problem of this release of the manager."""
-    return any(e["app"] == MANAGER and e["version"] == version and e["problem"] == problem and target in e["targets"]
+    return of_app(MANAGER, problem, version, target)
+
+
+def of_app(app: str, problem: str, version: str, target: str) -> bool:
+    return any(e["app"] == app and e["version"] == version and e["problem"] == problem and target in e["targets"]
                for e in load())
 
 
@@ -59,7 +65,7 @@ def problems(row: dict) -> list[str]:
     if not row["started"]:
         return ["not started"]
     found = [] if row["running"] else ["ended by itself"]
-    if row["low"] is None:
+    if row["low"] is None or row["low"] > LITTLE:
         found.append("starves the unit")
     if row["unheard"] > row["sound"]:
         found.append("not heard")

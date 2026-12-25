@@ -4,6 +4,8 @@
 # environment of process 42 in /opt/sys/etc/starter.cfg, with the simulator's libraries for
 # it (/proc/boot/hmi: guest/nbt/hmi) first on the path.
 test -x /opt/hmi/bin/HmiMain3D || { echo "sim-hmi: no /opt/hmi/bin/HmiMain3D" >&2; exit 2; }
+# At the unit's own priority: SSH, from where this is started, is above it (starter_sim.c).
+test -n "$NBT_SIM_HMI_PRIORITY" || NBT_SIM_HMI_PRIORITY=10 exec on -p 10 sim-hmi "$@"
 cd /opt/hmi/bin || exit 1
 export MALLOC_ARENA_SIZE=65536
 export LD_LIBRARY_PATH=/proc/boot/hmi:/opt/hmi/lib:/opt/hmi/otf:/lib:/usr/lib:/opt/sys/lib

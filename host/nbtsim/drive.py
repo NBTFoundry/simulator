@@ -32,8 +32,9 @@ ENTRY = re.compile(r"Assigned new FID (\d+) for <app 'NbtManager', RemoteId: 1>"
 IDRIVE_NEEDS = {"evo": "/etc/someip/someip.conf", "nbt": "/opt/sys/lib/libsys_data_prj_nbt_systemsettings_srvconf.so"}
 ENTRY_SEARCH = 180.0  # an application that still holds iDrive takes the knob: do not turn for long
 
-# NBT without its iDrive: the manager's own start, and what its plugin says when it is opened.
-GUI_NBT = (f"rm -f {SIGNAL}; ({LAUNCHER} --open >/tmp/mgr.log 2>&1 &); i=0; "
+# NBT without its iDrive: the manager's own start (at the unit's priority, SSH's is above it), and
+# what its plugin says when it is opened.
+GUI_NBT = (f"rm -f {SIGNAL}; (on -p 10 {LAUNCHER} --open >/tmp/mgr.log 2>&1 &); i=0; "
            f"while test ! -e {LIVE} -a $i -lt 100; do sleep 0.2; i=$((i+1)); done")
 START_NBT = f"{GUI_NBT}; umask 077; echo \"1 show\" > {SIGNAL}; test -e {LIVE}"
 
@@ -259,7 +260,9 @@ def entry_of(sup: SimSupervisor) -> int:
 
 
 def main_menu(sup: SimSupervisor) -> None:
-    """iDrive's main menu, from wherever it is, the cursor on its first entry (not on the EntryNav2)."""
+    """iDrive's main menu, from wherever it is, the cursor on its first entry."""
+    if sup.target.os == "linux":
+        return _first_tile(sup)
     for _ in range(4):
         if state(sup) == MAIN_MENU[sup.target.id]:
             ctl(sup, "turn -6")
@@ -411,8 +414,11 @@ def open_app(sup: SimSupervisor, app: str) -> None:
     if runs and gui_live(sup):  # over the manager's screen: it is the one shown
         return
     if gui_live(sup):  # it starts an application as it opens
-        ctl(sup, "key menu")
-        if not wait_for(lambda: not gui_live(sup), 20.0):
+        for _ in range(3):  # a press just after an application ended can be lost
+            ctl(sup, "key menu")
+            if wait_for(lambda: not gui_live(sup), 7.0):
+                break
+        else:
             raise RuntimeError("the manager does not close: leave what runs first")
         time.sleep(1.0)
 

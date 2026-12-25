@@ -97,11 +97,24 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   TemperatureExterior `256` = `78`, half degrees from -40): iDrive's car data
   `driving.speedActual`, `driving.gear` and `sensors.temperatureExterior`, which NBT Manager,
   applications and the self test read. `ctl set 05 00 621 19 00` drives at 100 km/h: the manager
-  then opens for no phone.
+  then opens for no phone. `ctl rpm 3000` is the engine's speed (EngineSpeed2 `CD0`, in quarters:
+  `engine.RPMSpeed`); none until it is given.
+  What a car puts over an application (`guest/common/car_model.h`; every unit): `ctl reverse on|off`
+  is reverse gear, and the parking computer asks for iDrive's parking screen (`C0.03`; no camera, so
+  the car and its distances). `ctl call ring [<name>]`, `accept`, `end` is a telephone call (`50.02`):
+  iDrive's own screens, which answer it too. `ctl guidance on|off` is a spoken prompt over the music
+  (NBT EVO: a connection of the class iDrive lowers the music for).
   Messages leave on a thread of their own: a client's thread that takes them also sends its
   requests, and a server that sent from the thread receiving those would stop both.
   The unit's own Wi-Fi for phones (WifiDirect `A0.03`) is up as `DIRECT-NBT-SIM`: the manager
   makes its pairing code from it.
+- **Instrument cluster and head-up display** (`guest/common/sim_kombi.c`, `sim-kombi`; NBT EVO and
+  EntryNav2): the cluster of a car that takes its route guidance over the network (SOME/IP, TCP
+  160.48.199.96:30502, service `B006`), where the manager writes RPM and gear for applications
+  (its setting HUD / KOMBI at G30, and Gauges' "RPM and gear in HUD" on). What the driver would read: `nbt-sim log cluster`. Like a car's,
+  it shows a new guidance only when the last was ended whole. There is no navigation computer to say
+  "no guidance", which the manager waits for: `sim-kombi` says it in iDrive's place, in the car data
+  file the manager reads.
 - **Touch screen**: `ctl tap`, `ctl swipe` and Ctrl + click in the window become the touch
   controller's own UDP datagrams (from 160.48.199.115, an address the unit has as well, to port
   30567): iDrive, the manager and applications read them as in a car.
@@ -125,6 +138,8 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   the source, so it does not go to it; the driver's sources make no sound here. That `0xb8`
   silences entertainment and is missing from the table is taken from the firmware's names and
   the car logs seen so far, not measured.
+- **SSH** starts above the applications (`on -p 30`), iDrive as in the car (priority 10): a busy
+  application slows iDrive down here as there, never the checks that watch it.
 - **Shaders** (`guest/common/gles_shader_binary.c`, in `libGLESv2.so.1`): the unit holds its
   shaders only as binaries for its own GPU (PowerVR SGX, 1422 of them, no source). A binary
   names its attributes, uniforms and varyings, so `glShaderBinary` keeps that interface and

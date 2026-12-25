@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=The simulator: the car's instrument cluster
+
+[Service]
+ExecStart=/bin/sh -c 'exec /nbt-sim/bin/sim-kombi 160.48.199.96 >/tmp/sim-kombi.log 2>&1'
+Restart=on-failure

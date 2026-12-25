@@ -11,7 +11,7 @@
  *
  *   status | turn <steps> | push [down|up] | tilt <way> | key menu|back|option [down|up]
  *   set <fblock> <inst> <function> [<bytes>...] | send <fblock> <inst> <function> <op> [<bytes>...]
- *   clock <seconds> | quiet 0|1
+ *   clock <seconds> | quiet 0|1 | reverse on|off | call ring [<name>]|accept|end
  *
  * All of it runs on vmostd's one thread, in its GLib main loop. Messages to the unit are
  * queued and delivered from there: a Send is still inside vmostd's own delivery.
@@ -34,6 +34,8 @@
 #define NETWORK_MASTER 0x02
 #define CONFIGURATION 0xa00
 #define CENTRAL_REGISTRY 0xa01
+#define NET_BLOCK 0x01
+#define FBLOCK_IDS 0x000
 
 /* ---- vmostd's plugin interface, as its own dummy plugin uses it ---- */
 struct vmost_msg {
@@ -72,6 +74,8 @@ static struct {
     void (*event)(int);
     struct queued *first, **last;
     uint32_t up;
+    uint8_t own[64];  /* the unit's FBlocks, as it announced them: FBlock, instance */
+    int nown;
     int quiet, clock_by_hand;
     unsigned lines, to_unit, from_unit, unanswered;
 } S = { .last = &S.first };
@@ -126,8 +130,12 @@ static void configuration(void) {
 }
 
 static void registry(void) {
-    uint8_t list[4 * (CAR_VALUES + 1)];
+    uint8_t list[4 * (CAR_VALUES + 1) + 2 * sizeof S.own];
     int n = 0, i, j;
+    for (i = 0; i + 1 < S.nown; i += 2) {
+        list[n++] = UNIT_NODE >> 8; list[n++] = UNIT_NODE & 0xff;
+        list[n++] = S.own[i]; list[n++] = S.own[i + 1];
+    }
     for (i = 0; i < Car.nvalues; i++) {
         for (j = 0; j < i; j++)
             if (Car.values[j].fblock == Car.values[i].fblock && Car.values[j].inst == Car.values[i].inst) break;
@@ -143,6 +151,8 @@ static void car_report(void *to, const struct car_value *v) {
     (void)to;
     to_unit(CAR_NODE, v->fblock, v->inst, v->fn, 0xc, v->data, v->len);
 }
+
+static void car_sound(void *to, uint16_t id, int on) { (void)to; (void)id; (void)on; }  /* no audio connections here */
 
 static int car_store(uint8_t fblock, uint8_t inst, uint16_t fn, const uint8_t *data, int len, struct car_value **out) {
     int i, known = 0;
@@ -173,7 +183,8 @@ static int command(char *line, char *out, size_t size) {
     if (*arg) *arg++ = 0;
     arg += strspn(arg, " \t");
     arg[strcspn(arg, "\n")] = 0;
-    if ((n = clock_command(line, arg)) != 0 || (n = controller_command(NULL, line, arg)) != 0) return n;
+    if ((n = clock_command(line, arg)) != 0 || (n = controller_command(NULL, line, arg)) != 0 ||
+        (n = interrupt_command(NULL, line, arg)) != 0) return n;
     if (!strcmp(line, "status")) {
         int at = snprintf(out, size, "bus %s, %u to the unit, %u from it (%u without an answer)\n", S.up ? "up" : "down",
                           S.to_unit, S.from_unit, S.unanswered);
@@ -273,6 +284,15 @@ static int car_send(const struct vmost_msg *in) {
         return 0;
     }
     if (in->device == UNIT_GROUP) return 0;
+    if (m.fblock == NET_BLOCK && m.fn == FBLOCK_IDS && m.op == 0xc) {
+        /* What the unit's programs hold, its language among it: iDrive asks for that by the registry too. */
+        S.nown = m.len < (int)sizeof S.own ? m.len : (int)sizeof S.own;
+        memcpy(S.own, m.data, (size_t)S.nown);
+        describe(text, sizeof text, &m);
+        logf_("%s (its FBlocks)", text);
+        registry();
+        return 0;
+    }
     what = car_understands(&m);
     describe(text, sizeof text, &m);
     logf_("%s%s", text, what == CAR_NOT_MINE ? " (nobody)" : what == CAR_NOTHING ? " (no value to give)" : "");

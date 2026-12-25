@@ -101,7 +101,7 @@ More: [docs/agents.md](docs/agents.md).
 ./bin/nbt-sim release-check --targets evo --no-apps --evo-release manager.nbtr
 ```
 
-On every unit side by side, about 15 minutes:
+On every unit side by side, about 20 minutes:
 
 1. **Manager**: installed, opened from iDrive's menu, controlled, closed.
 2. **Self test**: the manager's own, started from the phone and answered with the controller.
@@ -109,9 +109,16 @@ On every unit side by side, about 15 minutes:
    with BACK. It must keep running, leave processor time to the rest of the unit, be heard if it
    plays (NBT EVO: through an audio connection, as in a car) and give the driver's music back.
    One is left for iDrive with MENU and must come back when asked, and only then; on NBT EVO, a
-   finger on one that does not take the touch screen must not move iDrive behind it. On NBT EVO and
-   NBT the menu must outlive a unit that stands still for some seconds.
+   finger on one that does not take the touch screen must not move iDrive behind it. Reverse gear,
+   telephone calls and spoken prompts come over one, which must come back from each with its sound,
+   and with its text on the instrument cluster (NBT EVO, EntryNav2). iDrive's language is
+   changed in its settings, which the manager must follow, and the EntryNav2 shows the manager's
+   pages in all thirteen languages: a text without room fails (`languages/index.html` has every
+   picture). On NBT EVO and NBT the menu must outlive a unit that stands still for some seconds.
 4. **64 applications** installed at once.
+5. **Update**: the last stable manager (else the newest beta) with an application, settings, a theme,
+   a language, a shortcut and a paired phone gets the new release from that phone. Everything must be
+   there afterwards, and once iDrive has started again.
 
 The report, logs and pictures are in `~/.cache/nbt-sim/release-check/<time>/`; the exit status is 0
 when everything passed.
@@ -136,6 +143,8 @@ python3 tools/app_sweep.py --target evo my-app-1.0.0.nbt
 
 - It is not a car: a release still needs one. Speed, glitches in the sound and how much
   processor time is left differ from a real unit.
+- Reverse gear, telephone calls and spoken prompts are there (`nbt-sim ctl reverse on`), without a
+  camera's picture or a voice.
 - No engine computer or other units, camera, Bluetooth, radio or media player; a touch screen on
   NBT EVO only.
   iDrive's screens for them are empty.

@@ -41,6 +41,7 @@ done
 # has no link, and SOME/IP does not start.
 ip link set dummy0 name icec0
 ip addr add 10.0.2.15/24 dev sim0
+ip addr add 160.48.199.96/32 dev sim0  # the instrument cluster's (sim-kombi)
 ip link set sim0 up
 if [ -e /sys/class/net/wlan0 ]; then
     # As the unit's Wi-Fi service, which has no radio here: its address, and the access point's

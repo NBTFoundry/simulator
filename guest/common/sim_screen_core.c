@@ -117,6 +117,22 @@ static uint32_t find_temp_readback_slot(void)
 static void gl_arenas_forget(void);
 
 #define SIM_MAILBOX_SPIN_NS 2000000u
+#define IDRIVE_PRIORITY 10
+
+/* Whether this thread may wait awake: giving way only lets threads of its own priority run, so
+ * on the one processor of NBT EVO one above iDrive (an application, or this server on its
+ * behalf) would keep iDrive from running. */
+static int may_spin(void)
+{
+#ifdef __QNXNTO__
+    struct sched_param now;
+    int policy;
+    if (_syspage_ptr->num_cpu > 1) return 1;
+    return pthread_getschedparam(pthread_self(), &policy, &now) == 0 && now.sched_curpriority <= IDRIVE_PRIORITY;
+#else
+    return 1;
+#endif
+}
 
 static uint64_t now_ns(void)
 {
@@ -160,9 +176,9 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
 
     /* Most answers take the host well under a millisecond, and a sleep on QNX lasts one to
      * two of them whatever it asks for: iDrive makes hundreds of these calls a frame. So the
-     * first SIM_MAILBOX_SPIN_NS only give way to others. */
+     * first SIM_MAILBOX_SPIN_NS only give way to others, where that lets iDrive run. */
     uint64_t start = now_ns();
-    int spin = 1;
+    int spin = 1, longer = may_spin();
     for (unsigned i = 0, naps = 0; naps < 25000u; ++i) {
         if (mb->ack_seq == next_seq) {
             mem_barrier();
@@ -180,7 +196,7 @@ static int mailbox_send(uint32_t op, uint32_t arg0, uint32_t arg1,
         if (spin) {
             sched_yield();
             if (i >= 100u && i % 16u == 0u) {
-                spin = now_ns() - start < SIM_MAILBOX_SPIN_NS;
+                spin = longer && now_ns() - start < SIM_MAILBOX_SPIN_NS;
             }
         } else {
             usleep(200);

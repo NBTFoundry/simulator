@@ -6,6 +6,7 @@ import ctypes
 import ctypes.util
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -98,6 +99,11 @@ def _stage_etc(target: TargetSpec, etc_dir: str, keys_dir: str) -> None:
             f.write(txt)
 
 
+def lacks_files(said: str) -> bool:
+    """A file mkifs does not find is a warning to it, and a program missing on the unit."""
+    return re.search(r"Host file '.*' missing", said) is not None
+
+
 def build_ifs(
     target: TargetSpec,
     qnx_tools: str,
@@ -108,19 +114,8 @@ def build_ifs(
     quiet: bool = False,
 ) -> None:
     """Build guest binaries (via Makefile) and QNX mkifs image."""
-    subprocess.run(
-        [
-            "make",
-            "-C",
-            REPO_ROOT,
-            f"TARGET={target.id}",
-            f"QNX65_TOOLS={qnx_tools}",
-            f"NBT_SIM_RAM_BYTES={hex(target.ram_mb * 1024 * 1024)}",
-            "all",
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL if quiet else None,
-    )
+    paths.make(f"TARGET={target.id}", f"QNX65_TOOLS={qnx_tools}",
+               f"NBT_SIM_RAM_BYTES={hex(target.ram_mb * 1024 * 1024)}", "all", quiet=quiet)
 
     build_dir = os.path.join(REPO_ROOT, "build", target.id)
     with tempfile.TemporaryDirectory(prefix="nbt-sim-ifs-") as work:
@@ -179,7 +174,7 @@ def build_ifs(
             f'mkifs image.build ifs.bin'
         )
         res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
-        if res.returncode != 0:
+        if res.returncode != 0 or lacks_files(res.stdout + res.stderr):
             raise RuntimeError(f"mkifs failed ({res.returncode}):\n{res.stdout}\n{res.stderr}")
         os.makedirs(os.path.dirname(os.path.abspath(out_ifs)), exist_ok=True)
         shutil.copy2(ifs_tmp, out_ifs)

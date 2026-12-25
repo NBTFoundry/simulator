@@ -23,6 +23,11 @@ menu costs with them (host/nbtsim/fill.py; the manager takes 64, 16 up to 0.51).
 On NBT and the EntryNav2 the first application that ran is then left for iDrive with MENU, as it
 starts and later, and brought back by its App shortcut (host/nbtsim/aside.py). On NBT EVO one that
 does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py).
+Reverse gear, telephone calls and spoken prompts then come over one that is heard, which must come
+back from each with its sound, and Gauges with its text on the cluster (host/nbtsim/interrupt.py).
+iDrive's language is then changed in its own settings, which the manager must follow; --languages
+also opens the manager's pages in all thirteen languages and finds the texts that have no room, the
+pictures in languages/index.html (host/nbtsim/languages.py).
 On NBT EVO and NBT the unit then stands still for some seconds, which the menu must outlive
 (host/nbtsim/stall.py).
 
@@ -41,7 +46,7 @@ report: what it played without one), and the music's must be there again after i
 
 Exit status 0 when every application installed, started, still ran at the end, was heard if it
 played, gave the driver's source back and starved nothing, the one left with MENU came back when
-asked and only then, no finger reached iDrive behind one, the menu outlived a unit that stood still,
+asked and only then, no finger reached iDrive behind one, the manager spoke iDrive's language, the menu outlived a unit that stood still,
 and the self test (when run) passed all but what the simulator cannot give. A problem listed in
 host/nbtsim/known-problems.json is shown and does not count.
 """
@@ -63,7 +68,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
-from nbtsim import aside, catalog, drive, fill, finger, known, selftest, stall  # noqa: E402
+from nbtsim import aside, catalog, drive, fill, finger, interrupt, known, languages, selftest, stall  # noqa: E402
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -153,7 +158,7 @@ def crashes(phone: SimPhone, app: str) -> list[str]:
 
 
 def new_row(package: str) -> dict:
-    return {"package": os.path.basename(package), "app": "?", "installed": False, "started": False,
+    return {"package": os.path.basename(package), "path": package, "app": "?", "installed": False, "started": False,
             "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
             "broke_off": False, "other_unit": False, "touch": finger.takes_touch(package),
             "note": ""}
@@ -359,6 +364,42 @@ def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
     return f"left aside: FAILED, {wrong}" if wrong else f"left aside: OK, {app} comes back when asked, and only then"
 
 
+def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict]) -> str:
+    """Reverse gear, telephone calls and spoken prompts over an application that is heard, then Gauges'
+    text on the cluster through them (interrupt.py); one line."""
+    target, ran = sup.target.id, [r for r in rows if leaves(r)]
+    row = next((r for r in ran if r["sound"]), ran[0] if ran else None)
+    if not row or not drive.has_idrive(sup):
+        return ""
+    app, version = row["app"], known.version_of(row["package"])
+    print(f"\n== reverse gear, calls and prompts over {app}", flush=True)
+    wrong = interrupt.check(sup, app, lambda: loud_frames(sup))
+    if wrong and all(interrupt.ENDED in w for w in wrong) and known.of_app(app, known.INTERRUPTED, version, target):
+        return f"interruptions: known problem of {app} {version}: {'; '.join(wrong)}"
+    text = target != "nbt" and any(r["app"] == interrupt.GAUGES for r in ran)
+    if text:
+        wrong += interrupt.cluster(sup, phone)
+    return "interruptions: " + (f"FAILED, {'; '.join(wrong)}" if wrong else
+                                f"OK, {app} comes back from each" + (", the text on the cluster too" if text else ""))
+
+
+def spoken(sup: SimSupervisor, phone: SimPhone, rows: list[dict], pages: bool, out: str) -> str:
+    """The manager in iDrive's language as that changes, and (`pages`) its pages in every one (languages.py);
+    one line."""
+    if not drive.has_idrive(sup):
+        return "languages: FAILED, the pages need iDrive" if pages else ""
+    print("\n== iDrive's language changed", flush=True)
+    follows = languages.follows(sup)
+    if follows or not pages:
+        return "languages: " + (f"FAILED, {follows}" if follows else "OK, the manager follows iDrive's")
+    row = next((r for r in rows if r["app"] == interrupt.GAUGES and r["installed"]), None)
+    if not row:
+        return "languages: FAILED, the pages need Gauges, which is not installed"
+    wrong = languages.check(sup, phone, row["app"], row["path"], os.path.join(out, "languages"),
+                            say=lambda text: print(f"  {text}", flush=True))
+    return "languages: " + (f"FAILED, {'; '.join(wrong)}" if wrong else "OK, the manager follows iDrive's, every page has room")
+
+
 def finger_behind(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager: str, entry: int) -> str:
     """NBT EVO: the first application that ran and does not take the touch screen, touched (finger.py); one line."""
     app = next((r["app"] for r in rows if leaves(r) and not r["touch"]), "")
@@ -457,6 +498,7 @@ def main() -> int:
     parser.add_argument("--cache-root", default=None, help="the image's folder (default: setup's)")
     parser.add_argument("--self-test", action="store_true", help="run the manager's self test first")
     parser.add_argument("--no-apps", action="store_true", help="no applications (with --self-test)")
+    parser.add_argument("--languages", action="store_true", help="also the manager's pages in every language (needs Gauges)")
     parser.add_argument("--fill", type=int, default=0, metavar="N", help="then N applications installed at once")
     args = parser.parse_args()
 
@@ -486,7 +528,7 @@ def main() -> int:
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = touched = stalled = ""
+    filled = left = touched = broken = language = stalled = ""
     start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -503,9 +545,6 @@ def main() -> int:
                 raise SystemExit(f"app_sweep: NBT Manager {manager} not installed: {(text + err).strip()[:300]}")
             ssh_rc(sup, f"{LAUNCHER} --refresh-setup", timeout=300.0)
             ssh_rc(sup, f"touch {DEBUG_LOG} && chmod 600 {DEBUG_LOG}")
-            # The sweep's own way in (sshd from inetd) above the applications' priorities, so that one
-            # keeping the CPU cannot lock it out; the priority 10 work above shows that one instead.
-            ssh_rc(sup, "slay inetd; on -p 30 /bin/inetd")
         ssh_rc(sup, f"cat > {BUSY}", stdin_data=BUSY_SCRIPT)
         base = low_priority_seconds(sup)
         print(f"app_sweep: priority 10 work takes {base} s with no application", flush=True)
@@ -555,6 +594,8 @@ def main() -> int:
             if rows:
                 left = one_line("left aside", lambda: left_aside(sup, rows, manager))
                 touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
+                broken = one_line("interruptions", lambda: interrupted(sup, phone, rows))
+                language = one_line("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 stalled = one_line("stall", lambda: stood_still(sup, manager))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
@@ -569,7 +610,7 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    for line in filter(None, (left, touched, stalled)):
+    for line in filter(None, (left, touched, broken, language, stalled)):
         summary.append(line)
         ok = ok and "FAILED" not in line
     if args.fill:
