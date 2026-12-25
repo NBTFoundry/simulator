@@ -15,6 +15,7 @@ from .qemu import SimSupervisor
 
 TRACE = "/tmp/hmi-trace.log"
 PRESSED = re.compile(r"onFuncBMB\b.*changed.*\bpressed")
+SHIM = "fblock=0x15 fkt=0x0c02"  # the shim's own line on a number key, passed on or held
 RELEASED, TOUCHED, DOWN = 0, 1, 2  # a key's states on MOST (function 0xC02, a byte for each key)
 KEY = 3
 
@@ -24,13 +25,24 @@ def key_bytes(key: int, state: int) -> str:
     return "set 15 0c c02 " + " ".join(f"{state if n == key else RELEASED:02x}" for n in range(1, 9))
 
 
+def trace(sup: SimSupervisor) -> str:
+    """iDrive's trace, all of it: the unit has no tail."""
+    text = ssh_rc(sup, f"cat {TRACE}", timeout=60.0)[1]
+    if not text:
+        raise RuntimeError(f"iDrive's trace {TRACE} cannot be read")
+    return text
+
+
 def reaches_idrive(sup: SimSupervisor) -> bool:
-    """One key pressed as a finger does it; whether iDrive took the press."""
-    before = int(ssh_rc(sup, f"wc -c < {TRACE}", timeout=60.0)[1].strip() or 0)
+    """One key pressed as a finger does it; whether iDrive took the press. An error when the shim, which
+    says in the manager's log what it does with a key, did not see it: nothing was tried then."""
+    said, before = drive.log_end(sup), len(trace(sup))
     for state, seconds in ((TOUCHED, 0.2), (DOWN, 0.3), (TOUCHED, 0.1), (RELEASED, 2.5)):
         ctl(sup, key_bytes(KEY, state))
         time.sleep(seconds)
-    return PRESSED.search(ssh_rc(sup, f"tail -c +{before + 1} {TRACE}", timeout=60.0)[1]) is not None
+    if SHIM not in drive.log_since(sup, said):
+        raise RuntimeError("the key did not get to iDrive's shim")
+    return PRESSED.search(trace(sup)[before:]) is not None
 
 
 def check(sup: SimSupervisor, app: str, left: bool) -> str:

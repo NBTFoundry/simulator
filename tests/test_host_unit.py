@@ -1432,6 +1432,17 @@ class TestReleaseCheck(unittest.TestCase):
                 with mock.patch.object(number_keys, "reaches_idrive", side_effect=reached):
                     self.assertEqual(app_sweep.number_key(sup, None, rows, 0), said)  # type: ignore[arg-type]
             self.assertEqual(ended.call_count, 2)
+            pressed = "onFuncBMB changed: 0 touched, 3 pressed"
+            for before, after, log, reached in (("a", "a" + pressed, number_keys.SHIM, True), ("a", "ab", number_keys.SHIM, False),
+                                                (pressed, pressed + "b", number_keys.SHIM, False), ("", "", number_keys.SHIM, None),
+                                                ("a", "ab", "", None)):
+                with mock.patch.object(number_keys, "ctl"), mock.patch.object(number_keys.drive, "log_end"), \
+                        mock.patch.object(number_keys.drive, "log_since", return_value=log), \
+                        mock.patch.object(number_keys, "ssh_rc", side_effect=[(0, before, ""), (0, after, "")]):
+                    if reached is None:  # nothing was read, or no key seen: no result, never a pass
+                        self.assertRaises(RuntimeError, number_keys.reaches_idrive, sup)
+                    else:
+                        self.assertIs(number_keys.reaches_idrive(sup), reached)
             sup.target.id = "nbt"
             self.assertEqual(app_sweep.number_key(sup, None, rows, 0), "")  # type: ignore[arg-type]
 
