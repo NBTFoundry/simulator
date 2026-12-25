@@ -91,9 +91,9 @@ def main() -> int:
         tile = chosen_tile(read_bmp(overview)[2], (24, 210, 222, 396))
         ssh_ok(sup, "sim-most ctl push", timeout=120.0)
         time.sleep(8.0)
-        # The controller: two turns to the right and a press open a menu of the main menu.
+        # The controller: three turns to the right and a press open My Vehicle from the main menu.
         menu_before = open(os.path.join(shot_dir, "idrive_drawn.png"), "rb").read()
-        for step in ("turn 1", "turn 1", "push"):
+        for step in ("turn 1", "turn 1", "turn 1", "push"):
             ssh_ok(sup, f"sim-most ctl {step}", timeout=120.0)
             time.sleep(8.0)
         time.sleep(10.0)
@@ -244,7 +244,7 @@ def main() -> int:
         check(tile[0] > 0.5 and tile[1] < 0.05, "MENU in the main menu shows its tiles, the chosen one lit in orange "
               f"({tile[0]:.0%} of it) over its reflection ({tile[1]:.0%} black)")
         check(bool(states) and states[-1] != "3" and menu_after != menu_before,
-              f"two turns and a press open a menu: state {states[-1:]}, the panel changed")
+              f"three turns and a press open a menu: state {states[-1:]}, the panel changed")
         opened = [pages[name][0] for name in ("status", "service", "left")]
         check(opened == ["580", "1307", "580"] and pages["service"][1] != pages["status"][1]
               and pages["left"][1] != pages["service"][1],
