@@ -22,7 +22,9 @@ menu costs with them (host/nbtsim/fill.py; the manager takes 64, 16 up to 0.51).
 
 On NBT and the EntryNav2 the first application that ran is then left for iDrive with MENU, as it
 starts and later, and brought back by its App shortcut (host/nbtsim/aside.py). On NBT EVO one that
-does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py).
+does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py),
+and a number key pressed over it must not reach iDrive, but must over one that leaves them to it
+(host/nbtsim/number_keys.py).
 Reverse gear, telephone calls and spoken prompts then come over one that is heard, which must come
 back from each with its sound, and Gauges with its text on the cluster (host/nbtsim/interrupt.py).
 iDrive's language is then changed in its own settings, which the manager must follow; --languages
@@ -46,7 +48,7 @@ report: what it played without one), and the music's must be there again after i
 
 Exit status 0 when every application installed, started, still ran at the end, was heard if it
 played, gave the driver's source back and starved nothing, the one left with MENU came back when
-asked and only then, no finger reached iDrive behind one, the manager spoke iDrive's language, the menu outlived a unit that stood still,
+asked and only then, no finger or number key reached iDrive behind one, the manager spoke iDrive's language, the menu outlived a unit that stood still,
 and the self test (when run) passed all but what the simulator cannot give. A problem listed in
 host/nbtsim/known-problems.json is shown and does not count.
 """
@@ -68,7 +70,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
-from nbtsim import aside, catalog, drive, fill, finger, interrupt, known, languages, selftest, stall  # noqa: E402
+from nbtsim import aside, catalog, drive, fill, finger, interrupt, known, languages, number_keys, selftest, stall  # noqa: E402
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -161,6 +163,7 @@ def new_row(package: str) -> dict:
     return {"package": os.path.basename(package), "path": package, "app": "?", "installed": False, "started": False,
             "running": False, "picture": False, "sound": 0, "unheard": 0, "source_back": None, "log": 0, "crashes": 0, "low": None, "stopped": "",
             "broke_off": False, "other_unit": False, "touch": finger.takes_touch(package),
+            "number_keys": finger.asks_for(package, "number-keys"),
             "note": ""}
 
 
@@ -415,6 +418,25 @@ def finger_behind(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager
     return f"finger: FAILED, {wrong}"
 
 
+def number_key(sup: SimSupervisor, phone: SimPhone, rows: list[dict], entry: int) -> str:
+    """NBT EVO: a number key over the first application that ran of each kind (number_keys.py); one line."""
+    if sup.target.id != "evo":
+        return ""
+    ran = [r for r in rows if leaves(r)]
+    tried = []
+    for left in (False, True):
+        app = next((r["app"] for r in ran if r["number_keys"] is left), "")
+        if not app:
+            continue
+        print(f"\n== a number key over {app}", flush=True)
+        wrong = number_keys.check(sup, app, left)
+        if wrong:
+            end_app(sup, phone, app, entry)
+            return f"number keys: FAILED, {wrong}"
+        tried.append(f"{'left to iDrive by' if left else 'kept from iDrive with'} {app}")
+    return f"number keys: OK, {', '.join(tried)}" if tried else ""
+
+
 def stood_still(sup: SimSupervisor, manager: str) -> str:
     """NBT EVO and NBT: the manager on a unit that stands still for some seconds (stall.py); one line."""
     if sup.target.os == "linux":
@@ -528,7 +550,7 @@ def main() -> int:
     sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = touched = broken = language = stalled = ""
+    filled = left = touched = keys = broken = language = stalled = ""
     start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -594,6 +616,7 @@ def main() -> int:
             if rows:
                 left = one_line("left aside", lambda: left_aside(sup, rows, manager))
                 touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
+                keys = one_line("number keys", lambda: number_key(sup, phone, rows, entry))
                 broken = one_line("interruptions", lambda: interrupted(sup, phone, rows))
                 language = one_line("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 stalled = one_line("stall", lambda: stood_still(sup, manager))
@@ -610,7 +633,7 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    for line in filter(None, (left, touched, broken, language, stalled)):
+    for line in filter(None, (left, touched, keys, broken, language, stalled)):
         summary.append(line)
         ok = ok and "FAILED" not in line
     if args.fill:

@@ -15,14 +15,19 @@ PLACES = {"a tap in the middle": [720, 270], "a tap in the upper left corner": [
           "a drag to the left": [1100, 270, 300, 270]}
 
 
-def takes_touch(package: str) -> bool:
-    """Whether an application's package (.nbt) asks for the touch screen."""
+def asks_for(package: str, capability: str) -> bool:
+    """Whether an application's package (.nbt) names a capability of the manager's bridge."""
     with open(package, "rb") as fh:
         head = fh.read(16)
         size = struct.unpack(">I", head[8:12])[0] if head.startswith(b"NBTMGR") and len(head) == 16 else 0
         fields = fh.read(size).decode("utf-8", "replace").splitlines()
-    return any("touch" in value.split(",") for key, _, value in (line.partition("=") for line in fields)
+    return any(capability in value.split(",") for key, _, value in (line.partition("=") for line in fields)
                if key in ("bridge", "bridge-optional"))
+
+
+def takes_touch(package: str) -> bool:
+    """Whether an application's package (.nbt) asks for the touch screen."""
+    return asks_for(package, "touch")
 
 
 def check(sup: SimSupervisor, app: str) -> str:

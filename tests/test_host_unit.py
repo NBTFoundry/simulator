@@ -1410,6 +1410,31 @@ class TestReleaseCheck(unittest.TestCase):
                     fh.write(b"NBTMGR2\n" + struct.pack(">II", len(fields), 0) + fields.encode())
                 self.assertIs(takes_touch(path), takes, fields)
 
+    def test_a_number_key_reaches_idrive_only_over_an_application_that_leaves_it(self) -> None:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import types
+        from unittest import mock
+        import app_sweep
+        from nbtsim import number_keys
+        self.assertEqual(number_keys.key_bytes(3, 2), "set 15 0c c02 00 00 02 00 00 00 00 00")
+        self.assertRegex("onFuncBMB changed: 0 touched, 3 pressed", number_keys.PRESSED)
+        self.assertNotRegex("onFuncBMB changed: 3 touched", number_keys.PRESSED)
+
+        quiet = {name: mock.Mock(return_value=True) for name in ("open_app", "leave_app", "running", "gui_live")}
+        sup = types.SimpleNamespace(target=types.SimpleNamespace(id="evo"))
+        row = {"running": True, "stopped": "with BACK"}
+        rows = [{**row, "app": "doom", "number_keys": False}, {**row, "app": "gauges", "number_keys": True}]
+        with mock.patch.multiple(number_keys.drive, **quiet), mock.patch.object(number_keys.time, "sleep"), \
+                mock.patch.object(app_sweep, "end_app") as ended:
+            for reached, said in (([False, True], "number keys: OK, kept from iDrive with doom, left to iDrive by gauges"),
+                                  ([True], "number keys: FAILED, iDrive gets a number key behind doom"),
+                                  ([False, False], "number keys: FAILED, iDrive does not get a number key that gauges leaves to it")):
+                with mock.patch.object(number_keys, "reaches_idrive", side_effect=reached):
+                    self.assertEqual(app_sweep.number_key(sup, None, rows, 0), said)  # type: ignore[arg-type]
+            self.assertEqual(ended.call_count, 2)
+            sup.target.id = "nbt"
+            self.assertEqual(app_sweep.number_key(sup, None, rows, 0), "")  # type: ignore[arg-type]
+
     def test_the_managers_log_read_across_a_new_one(self) -> None:
         from unittest import mock
         from nbtsim import drive
