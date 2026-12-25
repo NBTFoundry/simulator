@@ -86,6 +86,8 @@ def build_linux(checkout: str, out: str, name: str, key: str) -> str:
     print(f"manager_gate: building {checkout} at {name} for EntryNav2 (log {log})", flush=True)
     run_logged(["nice", "make", f"-j{os.cpu_count() or 1}", "linux", f"NBT_TOOLCHAIN={toolchain}",
                 f"APPS_PUBLIC_KEY={apps_key()}", f"BUILD_DIR={os.path.join(out, 'build')}"], checkout, log)
+    if os.path.exists(release):  # this commit was built before; the packer never overwrites
+        os.unlink(release)
     run_logged([sys.executable, "-B", os.path.join(checkout, "tools", "package_release.py"),
                 "--launcher", f"{built}/nbt-manager-launcher", "--gui", f"{built}/nbt-manager-gui",
                 "--worker", f"{built}/nbt-managerd", "--plugin-dir", f"{built}/NbtManager",
