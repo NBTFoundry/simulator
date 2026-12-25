@@ -1251,6 +1251,24 @@ class TestBuilds(unittest.TestCase):
                 self.assertEqual({f for f in os.listdir(os.path.join(out, "build")) if f != "gui.d"}, left)
 
 
+    def test_old_builds_go(self) -> None:
+        from nbtsim import release_check
+
+        gate = release_check._manager_gate()
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            for name, hours in (("abc1234", 30), ("abc1234-x86", 2), ("abc1235-dirty-entrynav2", 30), ("abc1236", 30), ("my-notes", 99)):
+                os.makedirs(os.path.join(folder, name, "dist"))
+                os.utime(os.path.join(folder, name), (time.time() - hours * 3600,) * 2)
+            running = subprocess.Popen(["sleep", "60"], env=dict(os.environ, NBT_SIM_EVO_RELEASE=os.path.join(folder, "abc1236", "dist", "m")))
+            try:
+                time.sleep(0.2)
+                self.assertEqual(gate.clean(folder), ["abc1234", "abc1235-dirty-entrynav2"])
+            finally:
+                running.kill()
+                running.wait()
+            self.assertEqual(sorted(os.listdir(folder)), ["abc1234-x86", "abc1236", "my-notes"])
+
+
 class TestInit(unittest.TestCase):
     def test_builds_take_turns(self):
         """Two units set up at once: their builds share the sources' folder."""

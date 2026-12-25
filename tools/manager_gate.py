@@ -5,7 +5,7 @@
 Builds a release of the checkout's HEAD as the release workflow does (launcher, GUI,
 worker, plugin, runner; on NBT EVO the capture shim and the self-test applications
 too), signed with the manager key, in ~/.cache/nbt-sim/manager-build/<commit>[-x86]/
-(the checkout is not written to), then gates it: NBT EVO with tests/verify_manager.py
+(the checkout is not written to; builds not used for a day go), then gates it: NBT EVO with tests/verify_manager.py
 in the full image, NBT (--target nbt) with tests/verify_nbt.py and verify_nbt_idrive.py, EntryNav2 (--target
 entrynav2) with tests/verify_entrynav2_manager.py.
 
@@ -28,13 +28,17 @@ Evo, ~/.cache/nbt-sim on NBT, which runs under the QEMU lock
 from __future__ import annotations
 
 import argparse
+import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILDS = os.path.expanduser("~/.cache/nbt-sim/manager-build")
+OLD = 24 * 3600.0  # seconds since a build was made, or made again
 KEYS = os.path.expanduser("~/.local/share/nbt-manager/keys")
 
 
@@ -107,9 +111,41 @@ def tidy(out: str) -> None:
                 os.unlink(os.path.join(folder, name))
 
 
+def in_use(folder: str) -> bool:
+    """Whether a program was started with something of the folder, in its words or its environment."""
+    for path in (*glob.glob("/proc/[0-9]*/cmdline"), *glob.glob("/proc/[0-9]*/environ")):
+        try:
+            with open(path, "rb") as fh:
+                if folder.encode() + b"/" in fh.read():
+                    return True
+        except OSError:  # it ended, or is another user's
+            pass
+    return False
+
+
+def clean(builds: str) -> list[str]:
+    """The builds of commits nobody made or used for a day removed (each takes 60 to 400 MB); their names."""
+    gone = []
+    for name in sorted(os.listdir(builds)):
+        folder = os.path.join(builds, name)
+        if not re.fullmatch(r"[0-9a-f]{7,40}(-dirty)?(-x86|-entrynav2)?", name) or os.path.islink(folder):
+            continue
+        try:
+            if time.time() - os.path.getmtime(folder) < OLD or in_use(folder):
+                continue
+        except OSError:  # another build cleans up too
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        gone.append(name)
+    if gone:
+        print(f"manager_gate: {len(gone)} builds older than a day removed", flush=True)
+    return gone
+
+
 def build(checkout: str, target: str) -> str:
     """The release of the checkout's HEAD for the unit; its path."""
     out, release = _build(checkout, target)
+    clean(os.path.dirname(out))
     if not os.path.basename(out).removesuffix("-x86").removesuffix("-entrynav2").endswith("-dirty"):
         tidy(out)
     return release
@@ -120,9 +156,9 @@ def _build(checkout: str, target: str) -> tuple[str, str]:
     dirty = bool(git(checkout, "status", "--porcelain", "--untracked-files=no"))
     name = commit + ("-dirty" if dirty else "")
     x86 = target == "nbt"
-    out = os.path.expanduser(f"~/.cache/nbt-sim/manager-build/{name}" +
-                             {"evo": "", "nbt": "-x86", "entrynav2": "-entrynav2"}[target])
+    out = os.path.join(BUILDS, name + {"evo": "", "nbt": "-x86", "entrynav2": "-entrynav2"}[target])
     os.makedirs(out, exist_ok=True)
+    os.utime(out)  # in use from now on, also when it was made before (clean)
     signing_key = os.environ.get("NBT_SIM_MANAGER_SIGNING_KEY", os.path.join(KEYS, "manager-private.pem"))
     if target == "entrynav2":
         return out, build_linux(checkout, out, name, signing_key)

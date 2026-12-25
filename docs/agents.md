@@ -35,7 +35,7 @@ nbt-sim down
 - **Clean each time**: `up` starts a unit without what was done before. `--keep` goes on with that disk.
 - **NBT set up without `--psdzdata`** has no iDrive: `open` and `ctl menu` show the manager, and it closes itself after 2 minutes without a key.
 - **EntryNav2** refuses the applications not released for it yet: "made for another head unit".
-- **Your own manager build**: `tools/manager_gate.py` builds and signs one. A release signed with another key
+- **Your own manager build**: `tools/manager_gate.py` builds and signs one (kept for a day after its last build). A release signed with another key
   needs its `manager-public.pem` beside it.
 - A whole check of an application (it stays up, is heard, gives the music back): `tools/app_sweep.py my-app.nbt`; `--ssh-port N` beside another one.
 - An update from the release before, by phone, with everything an owner has: `tests/verify_update.py --target nbt`.
