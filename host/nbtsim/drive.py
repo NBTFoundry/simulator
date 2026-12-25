@@ -107,6 +107,16 @@ def flush(sup: SimSupervisor) -> None:
         pass  # it does not answer any more
 
 
+def what_runs(sup: SimSupervisor) -> str:
+    """iDrive's own output, the end of its trace and the unit's threads, for a screen that stayed black."""
+    threads = "top -b -n 1" if sup.target.os == "linux" else "pidin -f anpJB; pidin -f a arg; pidin times"
+    try:
+        return ssh_rc(sup, f"cat /tmp/hmi.log; echo; echo == trace; cat /tmp/hmi-trace.log; echo; echo == threads; {threads}",
+                      timeout=60.0)[1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"the unit does not say: {exc}"
+
+
 def _picture(sup: SimSupervisor) -> list[bytes]:
     from .ready import ReadyStart
 

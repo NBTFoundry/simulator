@@ -91,6 +91,8 @@ def main() -> int:
             if shots:
                 with open(os.path.join(shots, "manager.log"), "w", encoding="utf-8") as fh:
                     fh.write(drive.manager_log(sup))
+                with open(os.path.join(shots, "unit.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(drive.what_runs(sup))
             raise
         finally:
             phone.close()
