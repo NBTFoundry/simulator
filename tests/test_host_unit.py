@@ -941,6 +941,57 @@ class TestReleases(unittest.TestCase):
                                  "entrynav2": "nbt-manager-0.60.0-entrynav2.nbtr"})
 
 
+class TestRecord(unittest.TestCase):
+    """release-check --record: only a full check of exactly what the manager will be released from."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        for name in ("sdk", "manager"):
+            os.makedirs(os.path.join(self.root, name, "tools"))
+            self.git(name, "init", "-q", "-b", "main")
+        self.write("sdk/file", "sdk")
+        self.commit("sdk")
+        head = self.git("sdk", "rev-parse", "HEAD")
+        self.write("manager/sdk.ref", head + "\n")
+        self.write("manager/tools/simulator_check.py", "print('digest-of-head')\n")
+        self.commit("manager")
+
+    def git(self, name, *args):
+        return subprocess.run(["git", "-C", os.path.join(self.root, name), "-c", "user.name=t", "-c",
+                               "user.email=t@example.org", "-c", "commit.gpgsign=false", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, name, text):
+        with open(os.path.join(self.root, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def commit(self, name):
+        self.git(name, "add", "-A")
+        self.git(name, "commit", "-q", "-m", "change")
+
+    def ask(self, targets=("evo", "nbt", "entrynav2"), **changed):
+        from nbtsim.release_check import recordable
+        given = dict(manager=os.path.join(self.root, "manager"), version=None, evo_release=None, nbt_release=None,
+                     entrynav2_release=None, no_apps=False, only="")
+        return recordable(argparse.Namespace(**dict(given, **changed)), list(targets))
+
+    def test_only_a_full_check_of_the_committed_sources(self):
+        self.assertEqual(self.ask(), "digest-of-head")
+        for changed in (dict(version="0.56.0"), dict(no_apps=True), dict(only="doom"), dict(targets=("evo", "nbt"))):
+            with self.assertRaises(SystemExit, msg=str(changed)):
+                self.ask(**changed)
+
+    def test_an_uncommitted_change_or_another_sdk_is_refused(self):
+        self.write("manager/sdk.ref", "0" * 40)
+        with self.assertRaisesRegex(SystemExit, "committed"):
+            self.ask()
+        self.commit("manager")
+        with self.assertRaisesRegex(SystemExit, "sdk.ref"):
+            self.ask()
+
+
 class TestReleaseCheck(unittest.TestCase):
     def test_parser(self) -> None:
         args = build_parser().parse_args(["release-check", "--version", "0.51.1", "--targets", "nbt", "--no-apps"])

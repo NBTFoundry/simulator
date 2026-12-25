@@ -13,6 +13,10 @@ tools/manager_gate.py builds it), a published version (--version), or files
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
               leaves them out, --only picks some), then 64 of them at once (--fill)
 
+--record writes the pass into the manager checkout (release/simulator-check.txt, its
+tools/simulator_check.py): its release workflow signs nothing without it, nor after a source
+changed. Only for a full check of the checkout's HEAD, committed, with ../sdk at its sdk.ref.
+
 --targets leaves units out. A build for the EntryNav2 needs NBT_TOOLCHAIN.
 
 Report, logs and pictures in --out (default ~/.cache/nbt-sim/release-check/<time>/); exit 0
@@ -102,11 +106,35 @@ def last_line(log: str, *marks: str) -> str:
     return found[:400]
 
 
+def git(folder: str, *args: str) -> str:
+    return subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def recordable(args: argparse.Namespace, targets: list[str]) -> str:
+    """The digest of the sources to check, or an exit: what is recorded must be all that a release holds."""
+    if args.version or args.evo_release or args.nbt_release or args.entrynav2_release:
+        raise SystemExit("release-check: --record is for a build of the checkout, not a given release")
+    if set(targets) != set(NAMES) or args.no_apps or args.only:
+        raise SystemExit("release-check: --record needs every unit and every application")
+    manager = os.path.abspath(args.manager)
+    sdk = os.path.join(os.path.dirname(manager), "sdk")
+    for folder in (manager, sdk):
+        if git(folder, "status", "--porcelain", "--untracked-files=no"):
+            raise SystemExit(f"release-check: --record needs {folder} committed")
+    with open(os.path.join(manager, "sdk.ref"), encoding="utf-8") as fh:
+        ref = fh.read().strip()
+    if git(sdk, "rev-parse", "HEAD") != ref:
+        raise SystemExit(f"release-check: {sdk} is not at the manager's sdk.ref ({ref[:12]})")
+    return subprocess.run([sys.executable, os.path.join(manager, "tools", "simulator_check.py"), "digest"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
 def run(args: argparse.Namespace) -> int:
     targets = [t for t in args.targets.split(",") if t]
     for target in targets:
         if target not in NAMES:
             raise SystemExit(f"release-check: unknown target {target}")
+    sources = recordable(args, targets) if args.record else ""
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
     if "evo" in targets and not os.path.isdir(os.path.join(full, "evo")):
         raise SystemExit(f"release-check: NBT EVO needs the full image in {full} (README, iDrive's full image)")
@@ -180,6 +208,9 @@ def run(args: argparse.Namespace) -> int:
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(text)
     print("\n" + text + f"\nrelease-check: {out}", flush=True)
+    if ok and args.record:
+        tool = os.path.join(os.path.abspath(args.manager), "tools", "simulator_check.py")
+        return subprocess.run([sys.executable, tool, "record", os.path.join(out, "report.md"), sources]).returncode
     return 0 if ok else 1
 
 
@@ -193,6 +224,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--evo-release", help="NBT EVO's release file instead")
     p.add_argument("--nbt-release", help="NBT's release file (-x86) instead")
     p.add_argument("--entrynav2-release", help="EntryNav2's release file instead")
+    p.add_argument("--record", action="store_true",
+                   help="write the pass into the manager checkout: its release needs it")
     p.add_argument("--targets", default="evo,nbt,entrynav2", help="which of evo,nbt,entrynav2 (default all)")
     p.add_argument("--no-apps", action="store_true", help="the gates and the self test only")
     p.add_argument("--only", default="", help="catalog application ids for the sweep, comma-separated")
