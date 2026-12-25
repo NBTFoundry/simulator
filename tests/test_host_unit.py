@@ -1200,7 +1200,7 @@ class TestUpdate(unittest.TestCase):
         for answers, live, tries in (([lost, done], False, 2), ([lost, lost, lost], False, 3), ([lost, done], True, 1)):
             install = mock.Mock(side_effect=answers)
             with mock.patch.multiple(update, open_manager=mock.Mock(), install_package=install,
-                                     release_info=lambda path: (0, {"version": "2.0.0"}), installed_version=lambda sup: "2.0.0"), \
+                                     release_info=lambda path: (0, {"version": "2.0.0", "sequence": "2000000"}), installed_version=lambda sup: "2.0.0"), \
                     mock.patch.object(update.drive, "gui_live", side_effect=[live, live, live, True, True] if live else None,
                                       return_value=False), \
                     mock.patch.object(update, "wait_for", return_value=True), contextlib.redirect_stdout(io.StringIO()):
@@ -1209,6 +1209,18 @@ class TestUpdate(unittest.TestCase):
                 else:
                     self.assertRaises(http.client.RemoteDisconnected, update.send, mock.Mock(), mock.Mock(), "x.nbtr")
             self.assertEqual(install.call_count, tries)
+
+    def test_a_checkouts_build_is_known_by_its_sequence(self) -> None:
+        build = (0, {"version": "sim-4e82b75", "sequence": "1798207193"})
+        for now, taken in (("1798.207.193", True), ("0.56.1", False)):
+            with mock.patch.multiple(update, open_manager=mock.Mock(), install_package=lambda *a, **k: ["DONE", "installed"],
+                                     release_info=lambda path: build, installed_version=lambda sup, now=now: now,
+                                     wait_for=lambda done, seconds: done()), \
+                    mock.patch.object(update.drive, "gui_live", return_value=True):
+                if taken:
+                    update.send(mock.Mock(), mock.Mock(), "x.nbtr")
+                else:
+                    self.assertRaises(RuntimeError, update.send, mock.Mock(), mock.Mock(), "x.nbtr")
 
     def test_a_loss_is_said(self) -> None:
         phone = mock.Mock()

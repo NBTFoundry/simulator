@@ -11,7 +11,7 @@ import time
 import urllib.request
 
 from . import drive
-from .manager import REPOSITORY, SUFFIX, installed_version, release_info, ssh_rc
+from .manager import REPOSITORY, SUFFIX, installed_version, number_of, release_info, ssh_rc
 from .phone import SimPhone, ctl, install_package, wait_for
 from .qemu import SimSupervisor
 
@@ -91,7 +91,7 @@ def settle_in(sup: SimSupervisor, phone: SimPhone, package: str) -> str:
 
 def send(sup: SimSupervisor, phone: SimPhone, release: str) -> None:
     """The release sent from the phone and confirmed on the car; until the new manager is on the screen."""
-    version = release_info(release)[1]["version"]
+    version = number_of(int(release_info(release)[1]["sequence"]))
     for left in (2, 1, 0):
         open_manager(sup)
         try:
@@ -121,8 +121,9 @@ def wrong(sup: SimSupervisor, phone: SimPhone, app: str, before: dict[str, str],
     if installed_version(sup) != version:
         found.append(f"the manager is {installed_version(sup) or 'not finished'}, not {version}")
     open_manager(sup)
-    if phone.request("GET", "/v1/manager")[1].split(b"\t")[1:2] != [version.encode()]:
-        found.append("the phone is not answered by the new manager")
+    said = phone.request("GET", "/v1/manager")[1].decode("utf-8", "replace").split("\t")
+    if said[0] != "MANAGER" or not said[2:3] or not said[2].isdigit() or number_of(int(said[2])) != version:
+        found.append(f"the phone is not answered by the manager {version}")
     if app not in phone.apps():
         found.append(f"{app} is not listed")
     said = LANGUAGE.findall(drive.manager_log(sup))
