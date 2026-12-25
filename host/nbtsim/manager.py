@@ -192,6 +192,12 @@ def update_manager(sup: SimSupervisor, release: str, timeout: float = 300.0) -> 
         ssh_rc(sup, f"rm -rf {staging}")
 
 
+def number_of(sequence: int) -> str:
+    """The version a sequence stands for: a release's own, or for a checkout's build (sim-<commit>, its
+    sequence the time) one above every release's."""
+    return f"{sequence // 1000000}.{sequence // 1000 % 1000}.{sequence % 1000}"
+
+
 def installed_version(sup: SimSupervisor) -> str:
     """The version the unit runs, as its manager recorded it; an update counts once it was opened.
     "": none, or one that was never finished."""
@@ -200,7 +206,7 @@ def installed_version(sup: SimSupervisor) -> str:
     number = int(fields.get("sequence", "0"))
     if fields.get("phase") != "stable" or not number:
         return ""
-    return f"{number // 1000000}.{number // 1000 % 1000}.{number % 1000}"
+    return number_of(number)
 
 
 def install_manager(sup: SimSupervisor, release: str) -> str:

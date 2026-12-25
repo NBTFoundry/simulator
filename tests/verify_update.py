@@ -21,7 +21,7 @@ import time
 from simtest import check, newest_release, release_info
 
 from nbtsim import catalog, drive, update
-from nbtsim.manager import fetch_release
+from nbtsim.manager import fetch_release, number_of
 from nbtsim.phone import SimPhone
 from nbtsim.qemu import SimSupervisor
 from nbtsim.targets import get_target
@@ -38,7 +38,7 @@ def main() -> int:
     release = args.release or newest_release(args.target)
     if not release:
         raise SystemExit("verify_update: no manager release")
-    version = release_info(release)[1]["version"]
+    version = number_of(int(release_info(release)[1]["sequence"]))  # as the unit will name it
     old = args.old or update.pick(update.published(), args.target, version)
     if not old:
         raise SystemExit(f"verify_update: no published release before {version} for this unit")

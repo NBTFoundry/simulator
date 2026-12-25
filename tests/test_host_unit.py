@@ -1185,6 +1185,10 @@ class TestUpdate(unittest.TestCase):
         self.assertEqual(update.pick(published, "nbt", "0.56.1"), "0.56.0", "none is stable there: the newest beta")
         self.assertEqual(update.pick(published, "evo", "0.43.0"), "0.9.0")
         self.assertEqual(update.pick(published, "entrynav2", "0.56.1"), "")
+        from nbtsim.manager import number_of
+        # A checkout's build, sim-<commit>, by its sequence: the unit names it so, and it comes after every release.
+        self.assertEqual((number_of(56001), number_of(1798207193)), ("0.56.1", "1798.207.193"))
+        self.assertEqual(update.pick(published, "evo", number_of(1798207193)), "0.43.0")
 
     def test_the_owners_files(self) -> None:
         text = "@@ manager/theme\nmini\n\n@@ manager/debug.log\n1.0 x\n\n@@ data/doom/settings\nNBTVALUES1\nsound=on\n\n"
