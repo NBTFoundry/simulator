@@ -98,7 +98,24 @@ def build_linux(checkout: str, out: str, name: str, key: str) -> str:
     return release
 
 
+def tidy(out: str) -> None:
+    """A commit's build without what only the next one of the same files would use, two thirds of it: its
+    release, its programs with their symbols and its log stay."""
+    for folder, _, files in os.walk(os.path.join(out, "build")):
+        for name in files:
+            if name.endswith((".o", ".a", ".d")):
+                os.unlink(os.path.join(folder, name))
+
+
 def build(checkout: str, target: str) -> str:
+    """The release of the checkout's HEAD for the unit; its path."""
+    out, release = _build(checkout, target)
+    if not os.path.basename(out).removesuffix("-x86").removesuffix("-entrynav2").endswith("-dirty"):
+        tidy(out)
+    return release
+
+
+def _build(checkout: str, target: str) -> tuple[str, str]:
     commit = git(checkout, "rev-parse", "--short", "HEAD")
     dirty = bool(git(checkout, "status", "--porcelain", "--untracked-files=no"))
     name = commit + ("-dirty" if dirty else "")
@@ -108,7 +125,7 @@ def build(checkout: str, target: str) -> str:
     os.makedirs(out, exist_ok=True)
     signing_key = os.environ.get("NBT_SIM_MANAGER_SIGNING_KEY", os.path.join(KEYS, "manager-private.pem"))
     if target == "entrynav2":
-        return build_linux(checkout, out, name, signing_key)
+        return out, build_linux(checkout, out, name, signing_key)
     qnx_env = setting("QNX_ENV")
     if os.path.isdir(qnx_env):
         qnx_env = os.path.join(qnx_env, "env.sh")
@@ -144,7 +161,7 @@ def build(checkout: str, target: str) -> str:
     run_logged(["bash", "-c", f". '{qnx_env}' && nice '{host_make}' -j{os.cpu_count() or 1} release {make}"], checkout, log)
     release = os.path.join(out, "dist", "manager-x86.nbtr" if x86 else "manager.nbtr")
     print(f"manager_gate: release {release}", flush=True)
-    return release
+    return out, release
 
 
 def main() -> int:

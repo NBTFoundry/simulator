@@ -1184,6 +1184,22 @@ class TestUpdate(unittest.TestCase):
         self.assertEqual(len(found), 6)
 
 
+class TestBuilds(unittest.TestCase):
+    def test_a_commits_build_keeps_what_is_used(self) -> None:
+        from nbtsim import release_check
+
+        gate = release_check._manager_gate()
+        with tempfile.TemporaryDirectory() as folder:
+            for name, left in (("abc1234-x86", {"gui", "dist"}), ("abc1234-dirty-x86", {"gui", "a.o", "a.d", "lib.a", "dist"})):
+                out = os.path.join(folder, name)
+                os.makedirs(os.path.join(out, "build", "gui.d"))
+                for file in ("gui", "a.o", "a.d", "lib.a", "dist"):
+                    open(os.path.join(out, "build", file), "w").close()
+                with mock.patch.object(gate, "_build", return_value=(out, "x.nbtr")):
+                    self.assertEqual(gate.build("checkout", "nbt"), "x.nbtr")
+                self.assertEqual({f for f in os.listdir(os.path.join(out, "build")) if f != "gui.d"}, left)
+
+
 class TestInit(unittest.TestCase):
     def test_builds_take_turns(self):
         """Two units set up at once: their builds share the sources' folder."""
