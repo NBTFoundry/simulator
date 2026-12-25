@@ -5,6 +5,7 @@ with its picture, its sound and what it writes on the instrument cluster."""
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from typing import Callable, Iterator
 
@@ -22,7 +23,8 @@ PROMPT_BEGINS, PROMPT_ENDS = f"New {PROMPT} detected", f"Old {PROMPT} was remove
 GAUGES, CLUSTER, RPM = "gauges", "/tmp/sim-kombi", 3000  # the application that writes on the cluster (guest/common/sim_kombi.c)
 NO_STATUS = "guidance active or unknown"
 ENDED = "ended as it came back"
-LEAVES, RETURNS = 20.0, 30.0  # seconds: an application that keeps the CPU makes the unit slow
+AWAY = re.compile(r"^(\d+)\.\d+ .* away (\d+) ms", re.M)
+LEAVES, RETURNS = 40.0, 90.0  # seconds, waited in full only when something is wrong: a busy PC makes the unit slow
 
 
 class Wrong(RuntimeError):
@@ -138,6 +140,31 @@ def guidance_native(sup: SimSupervisor, app: str, sound: Callable[[], int]) -> N
             raise Wrong(f"with Native audio, {exc}") from exc
 
 
+def stood_still(log: str) -> bool:
+    """The manager's log says that its processes had no time, a second or more, again and again."""
+    return len({int(when) for when, away in AWAY.findall(log) if int(away) >= 1000}) >= 5
+
+
+def end_services(sup: SimSupervisor) -> None:
+    """The applications' background services ended. One that writes to the car's displays itself
+    (Compass on the head-up display) keeps the cluster for itself: the manager's rule (hud-bridge.md)."""
+    def hosts() -> list[str]:
+        listing = ssh_rc(sup, "ps -ef" if sup.target.os == "linux" else "pidin -f a arg", timeout=30.0)[1]
+        return services(listing)
+
+    pids = hosts()
+    if pids:
+        ssh_rc(sup, f"kill {' '.join(pids)}")
+        if not wait_for(lambda: not hosts(), 15.0, 1.0):
+            raise Wrong("cluster: a background service does not end")
+
+
+def services(listing: str) -> list[str]:
+    """The processes that run an application's background service, from the unit's list."""
+    return [next(word for word in line.split() if word.isdigit()) for line in listing.splitlines()
+            if "/worker --service " in line]
+
+
 def cluster(sup: SimSupervisor, phone: SimPhone) -> list[str]:
     """NBT EVO and EntryNav2, in a car that takes text on its cluster: Gauges writes RPM and gear
     there, takes them off as iDrive takes the screen, and writes again as it comes back."""
@@ -165,6 +192,7 @@ def cluster(sup: SimSupervisor, phone: SimPhone) -> list[str]:
     shows = f"{RPM} RPM"
     ctl(sup, f"rpm {RPM}")
     try:
+        end_services(sup)
         with setting(sup, f"{drive.ROOT}/manager/hud", "g30"):
             drive.open_manager(sup)  # it answers the phone
             switch("on")

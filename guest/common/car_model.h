@@ -383,9 +383,15 @@ static int phone_asked(void *to, const struct most_msg *m) {
 /*
  * The program that shows the reversing camera while NBT starts (EarlyVideoControl, D9.01). It
  * runs until iDrive tells it to stop (EarlyVideoApplicationStatus, 200: iDrive sets 1, then 3
- * once it has stopped). iDrive's parking screen stays closed until both are answered.
+ * once it has stopped). iDrive's parking screen stays closed until both are answered. An iDrive
+ * that starts again finds it running again, else it never asks and shows no parking screen.
  */
 enum { EARLY_VIDEO = 0xd9, EARLY_STOP = 1, EARLY_STOPPED = 2, EARLY_RUNS = 4 };
+
+static void early_video_again(void) {
+    static const uint8_t kRuns[] = { EARLY_RUNS };
+    car_store(EARLY_VIDEO, 0x01, 0x200, kRuns, sizeof kRuns, NULL);
+}
 
 static int early_video(void *to, const struct most_msg *m) {
     uint8_t now;
@@ -487,10 +493,7 @@ static void car_defaults(void) {
         car_store(PHONE, PHONE_INST, 0x253, kNoCall, sizeof kNoCall, NULL);
     }
 #ifdef __X86__
-    {
-        static const uint8_t kRuns[] = { EARLY_RUNS };
-        car_store(EARLY_VIDEO, 0x01, 0x200, kRuns, sizeof kRuns, NULL);
-    }
+    early_video_again();
 #endif
     {
         /* The cluster (E0.00): its time of day (ShowTimeDate), and the trip computer's

@@ -202,7 +202,12 @@ ROWS = {"en": 0, "de": 1}
 
 
 def _choose(sup: SimSupervisor, code: str) -> bool:
-    """iDrive's language changed in its own settings; whether its plugin told the manager."""
+    """iDrive's language changed in its own settings; whether its plugin told the manager. A turn
+    that was lost on a busy PC chose another one: again then, as the driver would."""
+    return any(_press_language(sup, code) for _ in range(3))
+
+
+def _press_language(sup: SimSupervisor, code: str) -> bool:
     drive.main_menu(sup)
     main = drive.MAIN_MENU.get(sup.target.id)
     for row in (*TO_LANGUAGE[sup.target.id], ROWS[code]):

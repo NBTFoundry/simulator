@@ -447,6 +447,9 @@ static void prune_clients(dsi_server *s) {
             if (s->clients->c[j].client == c->dsi) { alive = 1; break; }
         if (alive) continue;
         logf_("client %u \"%s\" gone", (unsigned)c->id, c->name);
+#ifdef __X86__
+        if (!strcmp(c->name, "HMI_HU")) early_video_again();
+#endif
         if (c->devices.n) changed = 1;
         c->used = 0;
     }

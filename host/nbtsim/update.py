@@ -4,6 +4,7 @@ release from that phone, confirmed on the car. Everything has to be there afterw
 once iDrive has started again."""
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -91,8 +92,17 @@ def settle_in(sup: SimSupervisor, phone: SimPhone, package: str) -> str:
 def send(sup: SimSupervisor, phone: SimPhone, release: str) -> None:
     """The release sent from the phone and confirmed on the car; until the new manager is on the screen."""
     version = release_info(release)[1]["version"]
-    open_manager(sup)
-    result = install_package(phone, release, log=lambda text: None, shown=lambda: drive.shown_screen(sup) == "review")
+    for left in (2, 1, 0):
+        open_manager(sup)
+        try:
+            result = install_package(phone, release, log=lambda text: None, shown=lambda: drive.shown_screen(sup) == "review")
+            break
+        except (OSError, http.client.HTTPException) as exc:
+            # The old manager's: its menu gives up when its worker checks the package for some seconds
+            # (0.43.0 on a busy PC). The owner opens it and sends the release again.
+            if not left or drive.gui_live(sup):
+                raise
+            print(f"  the old manager closed while it took the release ({exc}); sent again", flush=True)
     if result[1:2] != ["installed"]:
         raise RuntimeError(f"NBT Manager {version} was not taken: {' '.join(result[1:])}")
     if not wait_for(lambda: installed_version(sup) == version and drive.gui_live(sup), 60.0):

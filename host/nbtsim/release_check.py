@@ -132,6 +132,13 @@ def recordable(args: argparse.Namespace, targets: list[str]) -> str:
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+def old_image(target: str, folder: str) -> None:
+    """An exit when the unit's image is not of this simulator: its programs do not know all a check asks."""
+    if not paths.image_is_current(folder):
+        raise SystemExit(f"release-check: the image of {NAMES[target]} ({folder}) is not of this version of the "
+                         f"simulator. Update it: nbt-sim init --target {target} --skip-qcow2, or ./setup.sh")
+
+
 def run(args: argparse.Namespace) -> int:
     targets = [t for t in args.targets.split(",") if t]
     for target in targets:
@@ -144,6 +151,8 @@ def run(args: argparse.Namespace) -> int:
     given = {"evo": args.evo_release, "nbt": args.nbt_release, "entrynav2": args.entrynav2_release}
     if not args.version:
         _manager_gate().check_settings([t for t in targets if not given[t]])
+    for target in targets:
+        old_image(target, os.path.join(full if target == "evo" else paths.CACHE_ROOT, target))
     out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out, exist_ok=True)
     if os.path.exists(os.path.join(out, "simulator")):

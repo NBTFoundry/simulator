@@ -39,7 +39,7 @@ def main() -> int:
         env = dict(os.environ)
         if name != "verify_setup":
             env.setdefault("NBT_SIM_SAVE_SHOTS", os.path.join(out, name))
-        lock = ["flock", f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"] if name.startswith("verify_nbt") else []
+        lock = ["flock", f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"] if name.startswith("verify_nbt") or name.endswith("-nbt") else []
         with open(log, "w", encoding="utf-8") as fh:
             rc = subprocess.run([*lock, *command], cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT).returncode
         with said:
@@ -54,6 +54,7 @@ def main() -> int:
         for name in UNITS[unit]:
             if name != "verify_entrynav2_manager.py" or os.environ.get("NBT_SIM_ENTRYNAV2_RELEASE"):
                 script(name)
+        run(f"verify_update-{unit}", sys.executable, "-u", "tests/verify_update.py", "--target", unit)
 
     os.makedirs(f"/tmp/user/{os.getuid()}", exist_ok=True)
     run("host", "make", "host", "test")

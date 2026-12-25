@@ -6,6 +6,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import http.client
 import io
 import mmap
 import os
@@ -1151,6 +1152,25 @@ class TestLanguages(unittest.TestCase):
         self.assertEqual([use.turns(n) for n in (1, 6, 8, -13)], [[1], [6], [6, 2], [-6, -6, -1]])
 
 
+class TestServices(unittest.TestCase):
+    def test_the_services_are_found(self) -> None:
+        from nbtsim import interrupt
+        qnx = ("  1867800 /var/opt/nbt-manager/manager/slots/0/worker --door --ready-fd 3\n"
+               "  5443619 /var/opt/nbt-manager/manager/slots/0/worker --service compass --started-fd 3\n"
+               "  5447714 /var/opt/nbt-manager/apps/compass/bin/app --ready-fd 3 --lease-fd 4\n")
+        linux = "root       812     1  0 13:05 ?  00:00:01 /var/opt/nbt-manager/manager/slots/0/worker --service ha-bridge --started-fd 3\n"
+        self.assertEqual(interrupt.services(qnx), ["5443619"])
+        self.assertEqual(interrupt.services(linux), ["812"])
+
+
+    def test_a_unit_without_time_is_seen(self) -> None:
+        from nbtsim import interrupt
+        line = "{0}.259 host[{0}] host doom: away {1} ms; the application's time limits start again\n"
+        self.assertTrue(interrupt.stood_still("".join(line.format(s, 1200) for s in range(970, 975))))
+        self.assertFalse(interrupt.stood_still("".join(line.format(970, 1200) for _ in range(9))), "one time, many processes")
+        self.assertFalse(interrupt.stood_still("".join(line.format(s, 900) for s in range(970, 990))))
+
+
 class TestUpdate(unittest.TestCase):
     """An owner's update (update.py): where it comes from, and that a loss is seen."""
 
@@ -1170,6 +1190,21 @@ class TestUpdate(unittest.TestCase):
         text = "@@ manager/theme\nmini\n\n@@ manager/debug.log\n1.0 x\n\n@@ data/doom/settings\nNBTVALUES1\nsound=on\n\n"
         with mock.patch.object(update, "ssh_rc", return_value=(0, text, "")):
             self.assertEqual(update.kept(mock.Mock()), {"manager/theme": "mini", "data/doom/settings": "NBTVALUES1\nsound=on"})
+
+    def test_sent_again_when_the_old_manager_closes(self) -> None:
+        done, lost = ["DONE", "installed"], http.client.RemoteDisconnected("closed")
+        for answers, live, tries in (([lost, done], False, 2), ([lost, lost, lost], False, 3), ([lost, done], True, 1)):
+            install = mock.Mock(side_effect=answers)
+            with mock.patch.multiple(update, open_manager=mock.Mock(), install_package=install,
+                                     release_info=lambda path: (0, {"version": "2.0.0"}), installed_version=lambda sup: "2.0.0"), \
+                    mock.patch.object(update.drive, "gui_live", side_effect=[live, live, live, True, True] if live else None,
+                                      return_value=False), \
+                    mock.patch.object(update, "wait_for", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+                if tries == 2:
+                    update.send(mock.Mock(), mock.Mock(), "x.nbtr")
+                else:
+                    self.assertRaises(http.client.RemoteDisconnected, update.send, mock.Mock(), mock.Mock(), "x.nbtr")
+            self.assertEqual(install.call_count, tries)
 
     def test_a_loss_is_said(self) -> None:
         phone = mock.Mock()
@@ -1373,6 +1408,14 @@ class TestReleaseCheck(unittest.TestCase):
             self.assertTrue(passed)
             with open(log, encoding="utf-8") as fh:
                 self.assertEqual(fh.read().strip(), os.path.join(folder, "cache", "tmp"))
+
+    def test_an_old_image_is_refused(self) -> None:
+        from nbtsim import paths, release_check
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(SystemExit, "image of NBT .*init --target nbt"):
+                release_check.old_image("nbt", folder)
+            paths.stamp_image(folder)
+            release_check.old_image("nbt", folder)
 
     def test_it_runs_from_a_copy_of_the_checks(self) -> None:
         from nbtsim import paths

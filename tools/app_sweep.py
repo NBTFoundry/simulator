@@ -58,6 +58,7 @@ import argparse
 import fcntl
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -70,7 +71,8 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
-from nbtsim import aside, catalog, drive, fill, finger, interrupt, known, languages, number_keys, selftest, stall  # noqa: E402
+from nbtsim import (aside, catalog, drive, fill, finger, interrupt, known, languages, number_keys, selftest,  # noqa: E402
+                    stall, update)
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -367,7 +369,7 @@ def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
     return f"left aside: FAILED, {wrong}" if wrong else f"left aside: OK, {app} comes back when asked, and only then"
 
 
-def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict]) -> str:
+def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict], out: str) -> str:
     """Reverse gear, telephone calls and spoken prompts over an application that is heard, then Gauges'
     text on the cluster through them (interrupt.py); one line."""
     target, ran = sup.target.id, [r for r in rows if leaves(r)]
@@ -376,12 +378,24 @@ def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict]) -> str:
         return ""
     app, version = row["app"], known.version_of(row["package"])
     print(f"\n== reverse gear, calls and prompts over {app}", flush=True)
-    wrong = interrupt.check(sup, app, lambda: loud_frames(sup))
+    text = target != "nbt" and any(r["app"] == interrupt.GAUGES for r in ran)
+
+    def check() -> list[str]:
+        found = interrupt.check(sup, app, lambda: loud_frames(sup))
+        return found + (interrupt.cluster(sup, phone) if text else [])
+
+    since = drive.log_end(sup)
+    wrong = check()
+    if wrong and interrupt.stood_still(drive.log_since(sup, since)):
+        # This PC had no time for the unit, which a car's never lacks: once more, from a fresh start.
+        print(f"  the unit stood still again and again meanwhile: {'; '.join(wrong)}; once more", flush=True)
+        update.restart(sup)
+        wrong = check()
     if wrong and all(interrupt.ENDED in w for w in wrong) and known.of_app(app, known.INTERRUPTED, version, target):
         return f"interruptions: known problem of {app} {version}: {'; '.join(wrong)}"
-    text = target != "nbt" and any(r["app"] == interrupt.GAUGES for r in ran)
-    if text:
-        wrong += interrupt.cluster(sup, phone)
+    if wrong:
+        with open(os.path.join(out, "interruptions.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(wrong) + "\n\n" + what_runs(sup) + "\n== the manager's log\n" + drive.manager_log(sup))
     return "interruptions: " + (f"FAILED, {'; '.join(wrong)}" if wrong else
                                 f"OK, {app} comes back from each" + (", the text on the cluster too" if text else ""))
 
@@ -518,11 +532,13 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
     parser.add_argument("--out", default=os.path.expanduser("~/.cache/nbt-sim/sweep"))
     parser.add_argument("--cache-root", default=None, help="the image's folder (default: setup's)")
+    parser.add_argument("--ssh-port", type=int, default=None, help="this PC's port for it (default: the unit's), beside another one")
     parser.add_argument("--self-test", action="store_true", help="run the manager's self test first")
     parser.add_argument("--no-apps", action="store_true", help="no applications (with --self-test)")
     parser.add_argument("--languages", action="store_true", help="also the manager's pages in every language (needs Gauges)")
     parser.add_argument("--fill", type=int, default=0, metavar="N", help="then N applications installed at once")
     args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(143))  # with the unit
 
     target = get_target(args.target)
     if not target.phone_ip:
@@ -547,7 +563,8 @@ def main() -> int:
         print(f"app_sweep: waiting for {path}", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)
     kwargs = {"cache_root": args.cache_root} if args.cache_root else {}
-    sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True, **kwargs)
+    sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True,
+                        ssh_port=args.ssh_port or target.default_ssh_port, **kwargs)
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
     filled = left = touched = keys = broken = language = stalled = ""
@@ -617,14 +634,14 @@ def main() -> int:
                 left = one_line("left aside", lambda: left_aside(sup, rows, manager))
                 touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
                 keys = one_line("number keys", lambda: number_key(sup, phone, rows, entry))
-                broken = one_line("interruptions", lambda: interrupted(sup, phone, rows))
+                broken = one_line("interruptions", lambda: interrupted(sup, phone, rows, out))
                 language = one_line("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 stalled = one_line("stall", lambda: stood_still(sup, manager))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:
             phone.close()
-        log = ssh_rc(sup, f"cat {DEBUG_LOG}", timeout=60.0)[1]
+        log = drive.manager_log(sup)
         with open(os.path.join(out, "manager-debug.log"), "a", encoding="utf-8") as fh:
             fh.write(log)
     finally:

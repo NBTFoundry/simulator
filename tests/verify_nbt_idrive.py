@@ -23,7 +23,7 @@ import time
 from simtest import LAUNCHER, bootstrap_manager, changed, check, read_bmp, release_info, ssh_ok, ssh_rc, wait_until
 from verify_nbt import x86_app, x86_release
 
-from nbtsim import drive, known  # noqa: E402
+from nbtsim import drive, interrupt, known  # noqa: E402
 from nbtsim.paths import image_root  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package  # noqa: E402
 from nbtsim.qemu import SimSupervisor  # noqa: E402
@@ -31,7 +31,7 @@ from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 
 # The main menu's entries and the screens they open.
-MENU = {"Multimedia": 617, "Radio": 571, "BMW Services": 725, "Vehicle information": 1125, "Settings": 1145}
+MENU = {"Multimedia": 617, "Radio": 571, "Telephone": 513, "BMW Services": 725, "Vehicle information": 1125, "Settings": 1145}
 TRACE, LOG = "/tmp/hmi-trace.log", "/tmp/hmi.log"
 
 
@@ -133,6 +133,10 @@ def the_manager(unit: Unit, release: str, app: str) -> None:
     unit.start()
     integrated = r"Integration of application \d+ \(NbtManager\) took"
     check(wait_until(lambda: re.search(integrated, unit.read(TRACE)) is not None, 30.0, 1.0), "iDrive loads its plugin and integrates it")
+    ctl(sup, "reverse on")  # this iDrive is the second one since the unit was switched on
+    parking = unit.goes_to(interrupt.PARKING["nbt"])
+    ctl(sup, "reverse off")
+    check(parking and unit.goes_to(drive.MAIN_MENU["nbt"]), "reverse gear brings its parking screen, and takes it off")
     begun = time.monotonic()
     drive.open_manager(sup)
     entry = drive.context(sup)
@@ -201,7 +205,7 @@ def snapshot(unit: Unit) -> None:
 
     def page(name: str) -> list[bytes]:
         drive.main_menu(sup)
-        ctl(sup, "turn 4")
+        ctl(sup, f"turn {len(MENU) - 1}")
         time.sleep(1.0)
         ctl(sup, "push")
         unit.goes_to(MENU["Settings"])
