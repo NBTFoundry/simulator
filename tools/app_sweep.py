@@ -346,6 +346,10 @@ def leaves(row: dict) -> bool:
     return bool(row["running"] and row["stopped"] and not row.get("broke_off"))
 
 
+CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall")
+BESIDE = 45  # its port, after the unit's own
+
+
 def one_line(name: str, check: Callable[[], str]) -> str:
     """A check after the applications: what it says, also when it breaks off; the report is written all the same."""
     try:
@@ -529,6 +533,9 @@ def main() -> int:
     parser.add_argument("--release", help="the manager release (default: the newest cached one)")
     parser.add_argument("--catalog", default=catalog.CATALOG)
     parser.add_argument("--only", default="", help="application ids, comma-separated (catalog names' prefix)")
+    parser.add_argument("--without", default="", help="application ids another sweep does, comma-separated")
+    parser.add_argument("--checks", default=",".join(CHECKS), help="the checks after the applications (default: all)")
+    parser.add_argument("--beside", action="store_true", help="on a second unit of the kind, beside another sweep")
     parser.add_argument("--seconds", type=float, default=15.0, help="how long each application runs")
     parser.add_argument("--out", default=os.path.expanduser("~/.cache/nbt-sim/sweep"))
     parser.add_argument("--cache-root", default=None, help="the image's folder (default: setup's)")
@@ -544,10 +551,16 @@ def main() -> int:
     if not target.phone_ip:
         raise SystemExit(f"app_sweep: target {args.target} has no phone Wi-Fi in the simulator yet")
     wanted = [w for w in args.only.split(",") if w]
+    others = tuple(w + "-" for w in args.without.split(",") if w)
+    checks = [c for c in args.checks.split(",") if c]
+    if set(checks) - set(CHECKS):
+        raise SystemExit(f"app_sweep: --checks knows {', '.join(CHECKS)}")
     packages = [] if args.no_apps else [os.path.abspath(p) for p in args.packages] or \
         catalog.packages(args.target, wanted, args.catalog)
     if wanted:
         packages = [p for p in packages if any(os.path.basename(p).startswith(w + "-") for w in wanted)]
+    if others:
+        packages = [p for p in packages if not os.path.basename(p).startswith(others)]
     release = os.path.abspath(args.release) if args.release else newest_release(args.target)
     if (not packages and not args.self_test) or not release:
         raise SystemExit("app_sweep: nothing to sweep (no packages) or no manager release")
@@ -563,8 +576,9 @@ def main() -> int:
         print(f"app_sweep: waiting for {path}", flush=True)
         fcntl.flock(lock, fcntl.LOCK_EX)
     kwargs = {"cache_root": args.cache_root} if args.cache_root else {}
-    sup = SimSupervisor(target, profile="sweep", fresh_overlay=True, headless_gpu=True,
-                        ssh_port=args.ssh_port or target.default_ssh_port, **kwargs)
+    sup = SimSupervisor(target, profile="sweep2" if args.beside else "sweep", fresh_overlay=True, headless_gpu=True,
+                        ssh_port=args.ssh_port or target.default_ssh_port + (BESIDE if args.beside else 0), **kwargs)
+    after = lambda name, check: one_line(name, check) if name in checks else ""  # noqa: E731
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
     filled = left = touched = keys = broken = language = stalled = ""
@@ -631,12 +645,12 @@ def main() -> int:
                 print(f"  {row}", flush=True)
                 rows.append(row)
             if rows:
-                left = one_line("left aside", lambda: left_aside(sup, rows, manager))
-                touched = one_line("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
-                keys = one_line("number keys", lambda: number_key(sup, phone, rows, entry))
-                broken = one_line("interruptions", lambda: interrupted(sup, phone, rows, out))
-                language = one_line("languages", lambda: spoken(sup, phone, rows, args.languages, out))
-                stalled = one_line("stall", lambda: stood_still(sup, manager))
+                left = after("left aside", lambda: left_aside(sup, rows, manager))
+                touched = after("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
+                keys = after("number keys", lambda: number_key(sup, phone, rows, entry))
+                broken = after("interruptions", lambda: interrupted(sup, phone, rows, out))
+                language = after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
+                stalled = after("stall", lambda: stood_still(sup, manager))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:

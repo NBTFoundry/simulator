@@ -52,6 +52,13 @@ from .manager import fetch_release, release_info
 
 ROOT = paths.ROOT
 NAMES = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
+# The two emulated units (ARM) are slow: their sweep goes to two units each. One has the applications
+# the checks after them need, with those checks; the other has the rest one by one, and on the
+# EntryNav2 the manager's pages in every language (which need Gauges).
+AFTER = {"evo": ["--only", "doom,gauges,drive-view"],
+         "entrynav2": ["--only", "doom,gauges", "--checks", "left aside,finger,number keys,interruptions,stall"]}
+APPS = {"evo": ["--without", "doom,gauges,drive-view", "--checks", ""],
+        "entrynav2": ["--without", "doom", "--checks", "languages", "--languages"]}
 LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
 
 
@@ -124,7 +131,7 @@ def earlier(out: str) -> dict:
 
 def again(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
     """A step that failed: it passes when it does so several times in a row."""
-    times, first = (2 if name.endswith("-sweep") else 3), 1
+    times, first = (2 if name.endswith(("-sweep", "-apps")) else 3), 1
     while os.path.exists(os.path.join(out, f"{name}-again{first}.log")):
         first += 1
     total = 0.0
@@ -270,9 +277,21 @@ def run(args: argparse.Namespace) -> int:
             sweep.append("--no-apps")
         else:
             sweep += ["--fill", "64"] + (["--only", args.only] if args.only else [])
-            if target == "entrynav2" and (not args.only or interrupt.GAUGES in args.only.split(",")):
+            if target == "entrynav2" and not split(target) and (not args.only or interrupt.GAUGES in args.only.split(",")):
                 sweep.append("--languages")
-        return results + [one(f"{target}-sweep", sweep, dict(os.environ))]
+        return results + [one(f"{target}-sweep", sweep + (AFTER[target] if split(target) else []), dict(os.environ))]
+
+    def split(target: str) -> bool:
+        return target in AFTER and not args.no_apps and not args.only
+
+    def check_apps(target: str) -> list[tuple[str, bool, float, str]]:
+        """The other part of the sweep, on a second unit of the kind."""
+        if not split(target):
+            return []
+        command = [py, "tools/app_sweep.py", "--target", target, "--release", found[target], "--beside", *APPS[target],
+                   "--out", os.path.join(out, f"{target}-apps"), "--seconds", str(args.seconds),
+                   *(["--cache-root", full] if target == "evo" else [])]
+        return [one(f"{target}-apps", command, dict(os.environ))]
 
     def check_update(target: str) -> list[tuple[str, bool, float, str]]:
         """Beside the unit's other steps, on a unit of its own (NBT: when the lock is free)."""
@@ -281,8 +300,8 @@ def run(args: argparse.Namespace) -> int:
         return [one(f"{target}-update", command,
                     dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")))]
 
-    with ThreadPoolExecutor(2 * len(targets)) as pool:
-        parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_update)]
+    with ThreadPoolExecutor(3 * len(targets)) as pool:
+        parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_apps, check_update)]
         results = [row for part in parts for row in part.result()]
 
     keep(out, args, found, sources, results)

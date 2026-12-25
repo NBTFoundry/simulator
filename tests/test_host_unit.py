@@ -1443,6 +1443,23 @@ class TestReleaseCheck(unittest.TestCase):
             with open(log, encoding="utf-8") as fh:
                 self.assertEqual(fh.read().strip(), os.path.join(folder, "cache", "tmp"))
 
+    def test_the_two_parts_of_a_sweep_leave_nothing_out(self) -> None:
+        from nbtsim import release_check
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import app_sweep
+
+        def asked(words: list[str], name: str, otherwise: str) -> set[str]:
+            said = words[words.index(name) + 1] if name in words else otherwise
+            return {w for w in said.split(",") if w}
+        self.assertEqual(set(release_check.AFTER), set(release_check.APPS))
+        for target, after in release_check.AFTER.items():
+            apps = release_check.APPS[target]
+            self.assertLessEqual(asked(apps, "--without", ""), asked(after, "--only", ""))
+            self.assertNotIn("--only", apps)
+            every = ",".join(app_sweep.CHECKS)
+            self.assertEqual(asked(apps, "--checks", every) | asked(after, "--checks", every), set(app_sweep.CHECKS))
+            self.assertIn("gauges", asked(after, "--only", ""))
+
     def test_what_failed_has_to_pass_several_times(self) -> None:
         """--again: one pass after a failure says little (a fault seen in one run of two, 25 Dec 2026)."""
         from nbtsim import release_check
