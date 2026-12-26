@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import tempfile
 import urllib.request
 from typing import Iterable
 
@@ -25,7 +27,6 @@ def packages(unit: str, only: Iterable[str] = (), url: str = CATALOG) -> list[st
     if unit != "nbt":
         own = {app["id"] for app in apps}
         apps = [*apps, *(app for app in listed["apps"] if app["id"] not in own)]
-    os.makedirs(APPS, exist_ok=True)
     found = []
     for app in apps:
         if app["id"] == "manager" or not app.get("releases") or (only and app["id"] not in only):
@@ -37,17 +38,26 @@ def packages(unit: str, only: Iterable[str] = (), url: str = CATALOG) -> list[st
 
 
 def _fetch(file: dict[str, str]) -> str:
-    path = os.path.join(APPS, os.path.basename(file["name"]))
+    sha256 = file["sha256"]
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError(f"{file['name']}: invalid SHA-256 in the catalog")
+    name = os.path.basename(file["name"])
+    folder = os.path.join(APPS, sha256)
+    path = os.path.join(folder, name)
     if os.path.exists(path):
         with open(path, "rb") as fh:
-            if hashlib.sha256(fh.read()).hexdigest() == file["sha256"]:
+            if hashlib.file_digest(fh, "sha256").hexdigest() == sha256:
                 return path
     print(f"downloading {file['name']}", flush=True)
     with urllib.request.urlopen(file["url"], timeout=300) as response:
         data = response.read()
-    if hashlib.sha256(data).hexdigest() != file["sha256"]:
+    if hashlib.sha256(data).hexdigest() != sha256:
         raise RuntimeError(f"{file['name']}: SHA-256 differs from the catalog's")
-    with open(path + ".part", "wb") as out:
-        out.write(data)
-    os.replace(path + ".part", path)
+    os.makedirs(folder, exist_ok=True)
+    # Parallel sweeps may download the same content, or different builds with the same name.
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        staged = os.path.join(temp, name)
+        with open(staged, "wb") as out:
+            out.write(data)
+        os.replace(staged, path)
     return path

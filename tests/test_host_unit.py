@@ -28,11 +28,37 @@ sys.path.insert(0, os.path.join(ROOT, "host"))
 from nbtsim import cli  # noqa: E402
 from nbtsim.cli import build_parser  # noqa: E402
 from nbtsim.gpu import DEFAULT_GPU_BIN, GpuDaemon, gpu_rpc  # noqa: E402
-from nbtsim import languages, multiboot, nbt_firmware, paths, setup_cmd, update, use  # noqa: E402
+from nbtsim import catalog, languages, multiboot, nbt_firmware, paths, setup_cmd, update, use  # noqa: E402
 from nbtsim.qcow2 import boot_args, build_opt_tar, machine_args  # noqa: E402
 from nbtsim.qemu import build_qemu_cmd  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
 from nbtsim.uboot import IH_MAGIC, build_boot_scr_uimg, build_uboot_env_sector  # noqa: E402
+
+
+class TestCatalog(unittest.TestCase):
+    def test_platform_packages_keep_their_contents_when_the_names_match(self) -> None:
+        name = "gauges-1.0.0.nbt"
+        arm, linux = b"evo package", b"entrynav2 package"
+        responses = [io.BytesIO(arm), io.BytesIO(linux)]
+        with (
+            tempfile.TemporaryDirectory() as cache,
+            mock.patch.object(catalog, "APPS", cache),
+            mock.patch.object(catalog.urllib.request, "urlopen", side_effect=responses) as fetch,
+        ):
+            arm_file = {"name": name, "url": "https://example.test/arm",
+                        "sha256": hashlib.sha256(arm).hexdigest()}
+            linux_file = {"name": name, "url": "https://example.test/linux",
+                          "sha256": hashlib.sha256(linux).hexdigest()}
+            arm_path = catalog._fetch(arm_file)
+            linux_path = catalog._fetch(linux_file)
+            with open(arm_path, "rb") as fh:
+                self.assertEqual(fh.read(), arm)
+            with open(linux_path, "rb") as fh:
+                self.assertEqual(fh.read(), linux)
+            self.assertEqual(os.path.basename(arm_path), name)
+            self.assertEqual(os.path.basename(linux_path), name)
+            self.assertEqual(catalog._fetch(arm_file), arm_path)
+            self.assertEqual(fetch.call_count, 2)
 
 
 class TestTargets(unittest.TestCase):
