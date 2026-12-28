@@ -162,7 +162,7 @@ def end_services(sup: SimSupervisor) -> None:
 def services(listing: str) -> list[str]:
     """The processes that run an application's background service, from the unit's list."""
     return [next(word for word in line.split() if word.isdigit()) for line in listing.splitlines()
-            if "/worker --service " in line]
+            if re.search(r"/worker --service(-auto)? ", line)]
 
 
 def cluster(sup: SimSupervisor, phone: SimPhone) -> list[str]:

@@ -30,6 +30,7 @@ CONTEXT = re.compile(r"StateID=(\d+), FocusIndex=(\d+), ListIndex=(\d+)")
 SCREEN = re.compile(r"gui\[\d+\] screen \S+ -> ([^\s:]+)")  # the manager's log on what it shows
 ENTRY = re.compile(r"Assigned new FID (\d+) for <app 'NbtManager', RemoteId: 1>")
 IDRIVE_NEEDS = {"evo": "/etc/someip/someip.conf", "nbt": "/opt/sys/lib/libsys_data_prj_nbt_systemsettings_srvconf.so"}
+HOST = re.compile(r"/worker --(host|service)(?:-auto)? (\S+)")  # what the manager runs an application under
 ENTRY_SEARCH = 180.0  # an application that still holds iDrive takes the knob: do not turn for long
 
 # NBT without its iDrive: the manager's own start (at the unit's priority, SSH's is above it), and
@@ -471,9 +472,18 @@ def open_app(sup: SimSupervisor, app: str) -> None:
 
 
 def running(sup: SimSupervisor, app: str) -> bool:
-    """Whether a process of the application is there."""
-    listing = ssh_rc(sup, "ps -ef" if sup.target.os == "linux" else "pidin -f a arg", timeout=60.0)[1]
-    return any(f"/apps/{app}/" in line for line in listing.splitlines())
+    """Whether the application is there: a process of it, its background service apart."""
+    return listed_running(ssh_rc(sup, "ps -ef" if sup.target.os == "linux" else "pidin -f a arg", timeout=60.0)[1], app)
+
+
+def listed_running(listing: str, app: str) -> bool:
+    """`running`, from the unit's list of processes. A background service is the same program, meant to
+    run unseen: with one there, the application runs when the manager's `worker --host` has it too."""
+    lines = listing.splitlines()
+    if not any(f"/apps/{app}/" in line for line in lines):
+        return False
+    hosts = [found[1] for found in (HOST.search(line) for line in lines) if found and found[2] == app]
+    return "service" not in hosts or "host" in hosts
 
 
 def leave_app(sup: SimSupervisor, gone: Callable[[], bool]) -> float:

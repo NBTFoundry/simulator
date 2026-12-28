@@ -1179,6 +1179,19 @@ class TestLanguages(unittest.TestCase):
 
 
 class TestServices(unittest.TestCase):
+    def test_a_background_service_is_not_the_application(self) -> None:
+        # Sweep of 28 Dec 2026: HA Bridge's service, there since its install, was taken for the application
+        # left running unseen, and for one that BACK does not end.
+        from nbtsim import drive, interrupt
+        slot, app = "/var/opt/nbt-manager/manager/slots/0/worker", "/var/opt/nbt-manager/apps/ha-bridge/bin/app"
+        service = f"  2158625 {slot} --service ha-bridge --started-fd 3\n  2162720 {app}\n"
+        after_boot = service.replace("--service", "--service-auto")
+        host = f"  2154525 {slot} --host ha-bridge --started-fd 3\n  2158623 {app}\n"
+        for listing, there in ((service, False), (after_boot, False), (host, True), (service + host, True), (f" 7 {app}\n", True),
+                               (service + host.replace("ha-bridge", "doom"), False), ("", False)):
+            self.assertEqual(drive.listed_running(listing, "ha-bridge"), there, listing)
+        self.assertEqual(interrupt.services(after_boot), ["2158625"])
+
     def test_the_services_are_found(self) -> None:
         from nbtsim import interrupt
         qnx = ("  1867800 /var/opt/nbt-manager/manager/slots/0/worker --door --ready-fd 3\n"

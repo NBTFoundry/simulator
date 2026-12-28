@@ -201,13 +201,20 @@ TO_LANGUAGE = {"evo": (3, 1, 1), "entrynav2": (3, 1, 1), "nbt": (LAST, 2, 0)}
 ROWS = {"en": 0, "de": 1}
 
 
-def _choose(sup: SimSupervisor, code: str) -> bool:
-    """iDrive's language changed in its own settings; whether its plugin told the manager. A turn
-    that was lost on a busy PC chose another one: again then, as the driver would."""
-    return any(_press_language(sup, code) for _ in range(3))
+def _choose(sup: SimSupervisor, code: str) -> str:
+    """iDrive's language changed in its own settings; "" when its plugin told the manager, else where
+    iDrive went. A turn that was lost on a busy PC chose another one: again then, as the driver would."""
+    went = []
+    for _ in range(3):
+        way: list[str] = []
+        if _press_language(sup, code, way):
+            return ""
+        went.append(" ".join(way))
+    return "; ".join(went)
 
 
-def _press_language(sup: SimSupervisor, code: str) -> bool:
+def _press_language(sup: SimSupervisor, code: str, way: list[str]) -> bool:
+    """`way`: where iDrive was at each press, (state, focus, row)."""
     drive.main_menu(sup)
     main = drive.MAIN_MENU.get(sup.target.id)
     for row in (*TO_LANGUAGE[sup.target.id], ROWS[code]):
@@ -221,11 +228,15 @@ def _press_language(sup: SimSupervisor, code: str) -> bool:
             now = drive.context(sup)
             if not now or row == LAST or now[0] == main or now[2] == row + 1:  # the EntryNav2's does not say
                 break
+        way.append("/".join(map(str, drive.context(sup) or ("?",))))
         ctl(sup, "push")
         time.sleep(2.0)
         if page and page[0] == drive.state(sup) == main:
             ctl(sup, "push")  # the first one only left the main menu's overview
             time.sleep(2.0)
+        if page and len(way) <= len(TO_LANGUAGE[sup.target.id]):
+            # The next page may take longer on a busy PC: turned before it is there, the knob moves this one.
+            wait_for(lambda: drive.state(sup) != page[0], 8.0, 0.5)
     return wait_for(lambda: _told(sup) == NUMBERS[code], 10.0, 0.5)
 
 
@@ -243,14 +254,16 @@ def follows(sup: SimSupervisor) -> str:
     if _told(sup) != NUMBERS["en"]:
         return f"iDrive should speak English, the manager was told {_told(sup) or 'nothing'}"
     said = drive.log_end(sup)
-    if not _choose(sup, "de"):
-        return f"iDrive's settings were changed to German, the manager was told {_told(sup) or 'nothing'}"
+    went = _choose(sup, "de")
+    if went:
+        return f"iDrive's settings were changed to German, the manager was told {_told(sup) or 'nothing'} (iDrive: {went})"
     drive.open_manager(sup)
     spoken = wait_for(lambda: SHOWN.findall(drive.log_since(sup, said))[-1:] == ["de"], 5.0)
     ctl(sup, "key menu")
     wait_for(lambda: not drive.gui_live(sup), 10.0)
-    if not _choose(sup, "en"):
-        return f"iDrive's settings were changed back to English, the manager was told {_told(sup) or 'nothing'}"
+    went = _choose(sup, "en")
+    if went:
+        return f"iDrive's settings were changed back to English, the manager was told {_told(sup) or 'nothing'} (iDrive: {went})"
     return "" if spoken else "the manager does not speak German, which it was told"
 
 
