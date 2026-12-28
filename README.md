@@ -176,6 +176,7 @@ python3 tests/verify_boot.py               # NBT EVO: boot, network, disk, snaps
 python3 tests/verify_screen.py             # NBT EVO: the picture, the manager's menu
 python3 tests/verify_idrive.py             # NBT EVO: iDrive and its sound, 5 min
 python3 tests/verify_manager.py            # NBT EVO: a release in iDrive, 2 min
+python3 tests/verify_start_guard.py        # NBT EVO: an iDrive that crashes at its start, 5 min
 python3 tests/verify_setup.py              # this README from a fresh clone, 10 min
 tests/verify_packages.sh                   # what setup.sh asks for, in clean Debian, Ubuntu, Fedora and Arch
 ```

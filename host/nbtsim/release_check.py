@@ -13,6 +13,8 @@ tools/manager_gate.py builds it), a published version (--version), or files
   apps        every catalog application installed, opened and left (the same sweep; --no-apps
               leaves them out, --only picks some), then 64 of them at once (--fill); on the
               EntryNav2, whose screen is the narrowest, the manager's pages in every language too
+  guard       NBT EVO: tests/verify_start_guard.py: iDrive crashed several times in a row soon
+              after its start does not restart the unit for ever
   update      tests/verify_update.py: the manager most owners have, with an application, settings
               and a paired phone, gets the release from that phone; nothing may be lost
 
@@ -347,8 +349,17 @@ def run(args: argparse.Namespace) -> int:
         return [one(f"{target}-update", command,
                     dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")))]
 
-    with ThreadPoolExecutor(3 * len(targets)) as pool:
-        parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_apps, check_update)]
+    def check_guard(target: str) -> list[tuple[str, bool, float, str]]:
+        """iDrive crashing at its start, on a unit of its own."""
+        if target != "evo":
+            return []
+        env = dict(os.environ, NBT_SIM_EVO_RELEASE=found[target], NBT_SIM_CACHE=full,
+                   NBT_SIM_SAVE_SHOTS=os.path.join(out, "evo-guard"))
+        return [one("evo-guard", [py, "tests/verify_start_guard.py"], env)]
+
+    with ThreadPoolExecutor(4 * len(targets)) as pool:
+        parts = [pool.submit(part, target) for target in targets
+                 for part in (check_unit, check_apps, check_update, check_guard)]
         results = [row for part in parts for row in part.result()]
 
     keep(out, args, found, sources, results, checker)

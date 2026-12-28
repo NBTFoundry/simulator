@@ -20,6 +20,7 @@ from .qemu import SimSupervisor
 ROOT = "/var/opt/nbt-manager"
 DEBUG_LOG = f"{ROOT}/manager/debug.log"  # the manager writes it when it is there
 PLUGIN = "/opt/hmi/data/ro/Plugins/NbtManager"  # the EntryNav2's
+IDRIVE_STARTS = f"{ROOT}/state/manager/idrive-start"  # iDrive's last starts, for the plugin's guard
 LIVE = "/dev/shmem/nbt-manager-gui-live"  # there while the manager's screen is
 SIGNAL = "/dev/shmem/nbt-manager-hmi"  # what the plugin tells it (NBT: we do)
 SHORTCUTS, SHORTCUT = f"{ROOT}/manager/shortcuts", "/dev/shmem/nbt-manager.shortcut"
@@ -86,7 +87,8 @@ def start_screen(sup: SimSupervisor, idrive: bool, manager: bool) -> None:
 def stop_screen(sup: SimSupervisor) -> None:
     ssh_rc(sup, f"slay -s TERM HmiMain3D nbt-manager-launcher nbt-manager-gui 2>/dev/null; rm -f {SIGNAL}; true")
     time.sleep(3.0)
-    ssh_rc(sup, "slay -s KILL HmiMain3D 2>/dev/null; true")
+    # Stopped on purpose: for the plugin's guard over iDrive's starts this one was no crash.
+    ssh_rc(sup, f"slay -s KILL HmiMain3D 2>/dev/null; rm -f {IDRIVE_STARTS}; true")
 
 
 def flush(sup: SimSupervisor) -> None:
