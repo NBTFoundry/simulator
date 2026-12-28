@@ -960,7 +960,8 @@ class TestKnownProblems(unittest.TestCase):
 
         self.assertTrue(known.load())
         self.assertTrue(known.of_manager(known.FOCUS, "0.53.2", "nbt"))
-        self.assertTrue(known.of_app("doom", known.INTERRUPTED, "1.5.0", "nbt"))
+        self.assertTrue(known.of_manager(known.INTERRUPTED, "0.57.4", "nbt"))
+        self.assertFalse(known.of_manager(known.INTERRUPTED, "0.58.0", "nbt"))
         self.assertFalse(known.of_manager(known.FOCUS, "0.53.2", "evo") or known.of_manager(known.FOCUS, "0.53.3", "nbt"))
 
 
@@ -990,7 +991,7 @@ class TestInterruptions(unittest.TestCase):
             stack.enter_context(mock.patch.object(interrupt, "ssh_rc", lambda sup, command, **more: (
                 0, next((text() for path, text in files.items() if path in command), ""), "")))
             heard = iter(range(1, 1000))
-            wrong = interrupt.check(mock.Mock(target=get_target(target)), "doom", unit.get("sound", lambda: next(heard)))  # type: ignore[arg-type]
+            wrong = getattr(interrupt, str(unit.get("what", "check")))(mock.Mock(target=get_target(target)), "doom", unit.get("sound", lambda: next(heard)))  # type: ignore[arg-type]
         return wrong, told
 
     def test_an_application_that_comes_back(self) -> None:
@@ -1013,6 +1014,14 @@ class TestInterruptions(unittest.TestCase):
         self.assertEqual(told[:2], ["reverse on", "reverse off"])  # not left in reverse
         self.assertIn(known.INTERRUPTED, known.PROBLEMS)
         self.assertNotIn(interrupt.ENDED, wrong[0])
+
+    def test_reverse_gear_again_and_again(self) -> None:
+        from nbtsim import interrupt
+        wrong, told = self.check("nbt", what="again")
+        self.assertEqual((wrong, told), ([], ["reverse on", "reverse off"] * 6))
+        fourth = lambda told: told.count("reverse off") != 4 or told[-1] != "reverse off"  # noqa: E731
+        wrong, _ = self.check("nbt", what="again", runs=fourth)
+        self.assertEqual(wrong, [f"after reverse gear: doom {interrupt.ENDED}: "])
 
     def test_a_setting_is_put_back(self) -> None:
         from nbtsim import interrupt

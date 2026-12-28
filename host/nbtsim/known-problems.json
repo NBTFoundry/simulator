@@ -105,10 +105,17 @@
     "why": "the launcher counts its own three seconds without a heartbeat, also while nothing of the unit ran"
   },
   {
-    "app": "doom",
-    "version": "1.5.0",
+    "app": "nbt-manager",
+    "version": "0.57.0",
     "targets": ["nbt"],
     "problem": "ends as the car gives the screen back",
-    "why": "the SDK counts the seconds an application was paused as time its picture took, on NBT, and ends it when it resumes"
+    "why": "the runner counts the seconds an application was paused as time its picture took, and ends it when it resumes"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.57.4",
+    "targets": ["nbt"],
+    "problem": "ends as the car gives the screen back",
+    "why": "the runner counts the seconds an application was paused as time its picture took, and ends it when it resumes"
   }
 ]

@@ -373,19 +373,21 @@ def left_aside(sup: SimSupervisor, rows: list[dict], manager: str) -> str:
     return f"left aside: FAILED, {wrong}" if wrong else f"left aside: OK, {app} comes back when asked, and only then"
 
 
-def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict], out: str) -> str:
+def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict], manager: str, out: str) -> str:
     """Reverse gear, telephone calls and spoken prompts over an application that is heard, then Gauges'
     text on the cluster through them (interrupt.py); one line."""
     target, ran = sup.target.id, [r for r in rows if leaves(r)]
     row = next((r for r in ran if r["sound"]), ran[0] if ran else None)
     if not row or not drive.has_idrive(sup):
         return ""
-    app, version = row["app"], known.version_of(row["package"])
+    app = row["app"]
     print(f"\n== reverse gear, calls and prompts over {app}", flush=True)
     text = target != "nbt" and any(r["app"] == interrupt.GAUGES for r in ran)
 
     def check() -> list[str]:
         found = interrupt.check(sup, app, lambda: loud_frames(sup))
+        if target == "nbt":
+            found += interrupt.again(sup, app, lambda: loud_frames(sup))
         return found + (interrupt.cluster(sup, phone) if text else [])
 
     since = drive.log_end(sup)
@@ -395,8 +397,8 @@ def interrupted(sup: SimSupervisor, phone: SimPhone, rows: list[dict], out: str)
         print(f"  the unit stood still again and again meanwhile: {'; '.join(wrong)}; once more", flush=True)
         update.restart(sup)
         wrong = check()
-    if wrong and all(interrupt.ENDED in w for w in wrong) and known.of_app(app, known.INTERRUPTED, version, target):
-        return f"interruptions: known problem of {app} {version}: {'; '.join(wrong)}"
+    if wrong and all(interrupt.ENDED in w for w in wrong) and known.of_manager(known.INTERRUPTED, manager, target):
+        return f"interruptions: known problem of NBT Manager {manager}: {'; '.join(wrong)}"
     if wrong:
         with open(os.path.join(out, "interruptions.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(wrong) + "\n\n" + what_runs(sup) + "\n== the manager's log\n" + drive.manager_log(sup))
@@ -648,7 +650,7 @@ def main() -> int:
                 left = after("left aside", lambda: left_aside(sup, rows, manager))
                 touched = after("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
                 keys = after("number keys", lambda: number_key(sup, phone, rows, entry))
-                broken = after("interruptions", lambda: interrupted(sup, phone, rows, out))
+                broken = after("interruptions", lambda: interrupted(sup, phone, rows, manager, out))
                 language = after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 stalled = after("stall", lambda: stood_still(sup, manager))
             if args.fill:

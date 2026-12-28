@@ -223,12 +223,23 @@ def cluster(sup: SimSupervisor, phone: SimPhone) -> list[str]:
     return []
 
 
+def again(sup: SimSupervisor, app: str, sound: Callable[[], int] = lambda: 0, times: int = 6) -> list[str]:
+    """Reverse gear over it again and again; what is wrong. NBT's display takes a frame in one long call,
+    and only a pause that falls into one ended the application (NBT Manager up to 0.57.4: 5 of 12)."""
+    return _each(sup, app, [lambda: reverse(sup, app, sound)] * times)
+
+
 def check(sup: SimSupervisor, app: str, sound: Callable[[], int] = lambda: 0) -> list[str]:
     """Each of them over the application; what is wrong. `sound`: loud frames heard so far."""
     steps: list[Callable[[], None]] = [lambda: reverse(sup, app, sound), lambda: call(sup, app, sound, False),
                                        lambda: call(sup, app, sound, True)]
     if sup.target.id == "evo":
         steps += [lambda: guidance(sup, app, sound), lambda: guidance_native(sup, app, sound)]
+    return _each(sup, app, steps)
+
+
+def _each(sup: SimSupervisor, app: str, steps: list[Callable[[], None]]) -> list[str]:
+    """The steps with the application on the panel, which is then left; what is wrong."""
     wrong = []
     for step in steps:
         try:
