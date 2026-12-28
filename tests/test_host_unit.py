@@ -1197,6 +1197,30 @@ class TestServices(unittest.TestCase):
         self.assertFalse(interrupt.stood_still("".join(line.format(s, 900) for s in range(970, 990))))
 
 
+class TestStall(unittest.TestCase):
+    """A unit that stood still (stall.py): the menu that left and came back is seen, by any of its ways."""
+
+    def held(self, said: str, live: bool = True) -> str:
+        from nbtsim import stall
+        with mock.patch.multiple(stall.drive, open_manager=mock.Mock(), log_end=lambda sup: 0,
+                                 log_since=lambda sup, before: said, gui_live=lambda sup: live), \
+                mock.patch.object(stall, "ssh_rc", return_value=(0, "held\n" * stall.PROCESSORS, "")), \
+                mock.patch.object(stall.time, "sleep"):
+            return stall.check(mock.Mock())
+
+    def test_the_menu_that_stays(self) -> None:
+        self.assertEqual(self.held("590.064 launcher[1] away 10366 ms; the GUI's time limits start again\n"), "")
+
+    def test_the_menu_that_left(self) -> None:
+        self.assertIn("ended and started again", self.held("manager GUI heartbeat or lease lost\n"))
+        self.assertIn("is gone", self.held("", live=False))
+        # NBT Manager 0.57.1: its process was there again, hidden, and the check passed.
+        for line in ("590.076 gui[1] worker channel lost; closing so the launcher restarts both",
+                     "590.241 launcher[1] manager GUI exited with status 1; restart in 500 ms",
+                     "590.213 launcher[1] crash report manager: 1 in slot 0 (manager GUI exited with status 1)"):
+            self.assertIn("gave up", self.held(line + "\n"), line)
+
+
 class TestUpdate(unittest.TestCase):
     """An owner's update (update.py): where it comes from, and that a loss is seen."""
 
