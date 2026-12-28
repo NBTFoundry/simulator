@@ -1341,6 +1341,27 @@ class TestUpdate(unittest.TestCase):
 
 
 class TestBuilds(unittest.TestCase):
+    def test_the_units_of_a_release_check_have_ports_of_their_own(self):
+        """They run side by side: evo-guard once had the port of the EntryNav2's gate."""
+        import ast
+
+        from nbtsim.targets import get_target
+
+        def number(script: str, name: str):
+            text = open(os.path.join(ROOT, script), encoding="utf-8").read()
+            return ast.literal_eval(re.search(rf"^{name} = (\{{.*?\}}|\d+)", text, re.M).group(1))
+
+        def after(script: str) -> int:
+            text = open(os.path.join(ROOT, "tests", script), encoding="utf-8").read()
+            return int(re.search(r"default_ssh_port \+ (\d+)", text).group(1))
+
+        beside, update = number("tools/app_sweep.py", "BESIDE"), after("verify_update.py")
+        offsets = {"evo": [0, after("verify_manager.py"), update, beside, *number("tests/verify_start_guard.py", "PARTS").values()],
+                   "nbt": [0, after("verify_nbt.py"), after("verify_nbt_idrive.py"), update, beside],
+                   "entrynav2": [0, after("verify_entrynav2_manager.py"), update, beside]}
+        ports = [get_target(unit).default_ssh_port + n for unit, all_of_it in offsets.items() for n in all_of_it]
+        self.assertEqual(len(ports), len(set(ports)), sorted(ports))
+
     def test_a_commits_build_keeps_what_is_used(self) -> None:
         from nbtsim import release_check
 

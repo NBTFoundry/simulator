@@ -40,7 +40,7 @@ from simtest import (  # noqa: E402
 STATE = "/var/opt/nbt-manager/state/manager"
 NORMAL, PASSIVE, TRYING, OFF = range(4)
 WATCHDOG = 10.0  # seconds from iDrive's last sign of life to the restart of the unit
-PARTS = {"crashes": 24, "pauses": 25}  # and their SSH ports
+PARTS = {"crashes": 36, "pauses": 37}  # and their SSH ports, after the unit's own
 
 
 def main() -> int:
