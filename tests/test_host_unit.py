@@ -1415,6 +1415,64 @@ class TestRecord(unittest.TestCase):
             self.ask()
 
 
+class TestRecordNamesTheSimulator(unittest.TestCase):
+    """The record says which simulator checked, and which steps passed only when done again."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.origin, self.root = os.path.join(folder.name, "origin"), os.path.join(folder.name, "simulator")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        subprocess.run(["git", "clone", "-q", self.origin, self.root], check=True, capture_output=True)
+        os.makedirs(os.path.join(self.root, "host", "nbtsim"))
+        self.write("{}")
+        self.git("push", "-q", "origin", "HEAD:main")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.org", "-c",
+                               "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, text, commit=True):
+        with open(os.path.join(self.root, "host", "nbtsim", "known-problems.json"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if commit:
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "change")
+
+    def test_its_commit_and_known_problems(self):
+        from nbtsim.release_check import simulator
+        self.assertEqual(simulator(self.root, True), (self.git("rev-parse", "HEAD"), hashlib.sha256(b"{}").hexdigest()))
+
+    def test_one_that_is_changed_or_not_pushed_records_nothing(self):
+        from nbtsim.release_check import simulator
+        self.write('{"doom": "anything"}', commit=False)
+        with self.assertRaisesRegex(SystemExit, "committed"):
+            simulator(self.root, True)
+        self.assertEqual(simulator(self.root, False)[1], hashlib.sha256(b'{"doom": "anything"}').hexdigest())
+        self.git("commit", "-qam", "more known problems")
+        with self.assertRaisesRegex(SystemExit, "origin/main"):
+            simulator(self.root, True)
+        self.git("push", "-q", "origin", "HEAD:main")
+        self.assertEqual(simulator(self.root, True)[0], self.git("rev-parse", "HEAD"))
+
+    def test_a_step_done_again_is_told_with_its_first_failure(self):
+        from nbtsim.release_check import first_failures
+        with tempfile.TemporaryDirectory() as out:
+            for name, text in (("evo-gate", "summary: fine\n"), ("evo-update", "noise\nFAIL: the phone | was gone\n"),
+                               ("evo-update-again1", "ok\n"), ("evo-update-again2", "ok\n"), ("evo-update-again3", "ok\n"),
+                               ("nbt-gate", "FAIL: no\n"), ("nbt-gate-again1", "FAIL: no\n")):
+                with open(os.path.join(out, name + ".log"), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+
+            def log(name):
+                return os.path.join(out, name + ".log")
+
+            found = first_failures(out, [("evo-gate", True, 1.0, log("evo-gate")),
+                                         ("evo-update", True, 3.0, log("evo-update-again3")),
+                                         ("nbt-gate", False, 1.0, log("nbt-gate-again1"))])
+        self.assertEqual(found, ["- Again: evo-update: 4 runs, at first: FAIL: the phone / was gone"])
+
+
 class TestReleaseCheck(unittest.TestCase):
     def test_parser(self) -> None:
         args = build_parser().parse_args(["release-check", "--version", "0.51.1", "--targets", "nbt", "--no-apps"])

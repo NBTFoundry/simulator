@@ -18,7 +18,9 @@ tools/manager_gate.py builds it), a published version (--version), or files
 
 --record writes the pass into the manager checkout (release/simulator-check.txt, its
 tools/simulator_check.py): its release workflow signs nothing without it, nor after a source
-changed. Only for a full check of the checkout's HEAD, committed, with ../sdk at its sdk.ref.
+changed. Only for a full check of the checkout's HEAD, committed, with ../sdk at its sdk.ref, by a
+simulator that is committed and pushed: the record names its commit and the digest of its known
+problems, and every step that passed only when done again, with how it failed at first.
 
 --targets leaves units out. A build for the EntryNav2 needs NBT_TOOLCHAIN.
 
@@ -107,10 +109,11 @@ SAME = ("targets", "only", "no_apps", "seconds", "evo_cache")  # what the earlie
 
 
 def keep(out: str, args: argparse.Namespace, found: dict[str, str], sources: str,
-         results: list[tuple[str, bool, float, str]]) -> None:
+         results: list[tuple[str, bool, float, str]], checker: tuple[str, str] = ("", "")) -> None:
     """What --again goes on from."""
     with open(os.path.join(out, "check.json"), "w", encoding="utf-8") as fh:
         json.dump({"asked": {name: getattr(args, name) for name in SAME}, "sources": sources, "steps": results,
+                   "simulator": list(checker),
                    "releases": {target: [path, sha256(path)] for target, path in found.items()}}, fh, indent=1)
 
 
@@ -172,6 +175,46 @@ def git(folder: str, *args: str) -> str:
     return subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+KNOWN = os.path.join("host", "nbtsim", "known-problems.json")  # what a sweep lets through
+
+
+def simulator(root: str, record: bool) -> tuple[str, str]:
+    """The simulator that checks: its commit and the digest of its known problems ("" outside a checkout).
+    To be recorded, an exit unless it is committed and on origin's main: a release names what checked it."""
+    known = sha256(os.path.join(root, KNOWN))
+    inside = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    if inside.returncode:
+        if record:
+            raise SystemExit(f"release-check: --record needs the simulator in its git checkout ({root})")
+        return "", known
+    if not record:
+        return inside.stdout.strip(), known
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit(f"release-check: --record needs the simulator ({root}) committed")
+    if subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+                      capture_output=True, check=False).returncode:
+        raise SystemExit(f"release-check: --record needs the simulator's commit on origin/main: push {root}")
+    return inside.stdout.strip(), known
+
+
+def first_failures(out: str, results: list[tuple[str, bool, float, str]]) -> list[str]:
+    """One line for each step that passed only when done again: all its runs, and how the first one ended."""
+    lines = []
+    for name, passed, _, log in results:
+        if passed and "-again" in os.path.basename(log):
+            runs = 1 + sum(1 for entry in os.listdir(out) if entry.startswith(f"{name}-again") and entry.endswith(".log"))
+            first = summary_of(os.path.join(out, f"{name}.log")) or "no summary"
+            lines.append(f"- Again: {name}: {runs} runs, at first: {first}")
+    return lines
+
+
+def summary_of(log: str) -> str:
+    """A step's own last word, on one line."""
+    found = last_line(log, "summary: ").removeprefix("summary: ") or last_line(
+        log, "ALL ", " passed in ", "self test:", "FAIL", "Error", "SystemExit")
+    return " ".join(found.replace("|", "/").split())
+
+
 def recordable(args: argparse.Namespace, targets: list[str]) -> str:
     """The digest of the sources to check, or an exit: what is recorded must be all that a release holds."""
     if args.version or args.evo_release or args.nbt_release or args.entrynav2_release:
@@ -211,6 +254,7 @@ def run(args: argparse.Namespace) -> int:
         if target not in NAMES:
             raise SystemExit(f"release-check: unknown target {target}")
     sources = recordable(args, targets) if args.record else ""
+    checker = simulator(ROOT, args.record)
     if before and args.record and sources != before["sources"]:
         raise SystemExit("release-check: the manager is not the one that was checked: a new check")
     full = os.path.abspath(os.path.expanduser(args.evo_cache))
@@ -233,7 +277,10 @@ def run(args: argparse.Namespace) -> int:
         fcntl.flock(turn, fcntl.LOCK_EX)
     if before:
         found = {target: path for target, (path, _) in before["releases"].items()}
+        # The checks that run are the earlier check's copy: its simulator is the one to name.
+        checker = tuple(before.get("simulator") or ("", ""))
     else:
+        checker = simulator(ROOT, args.record)  # as copied now: the wait for another check is over
         frozen(out)
         found = releases(args, targets)
     versions = {release_info(path)[1].get("version", "?") for path in found.values()}
@@ -304,15 +351,18 @@ def run(args: argparse.Namespace) -> int:
         parts = [pool.submit(part, target) for target in targets for part in (check_unit, check_apps, check_update)]
         results = [row for part in parts for row in part.result()]
 
-    keep(out, args, found, sources, results)
+    keep(out, args, found, sources, results, checker)
     lines = ["# Release check", ""]
     for target in targets:
         fields = release_info(found[target])[1]
         lines.append(f"- {NAMES[target]}: NBT Manager {fields.get('version', '?')} "
                      f"(`{found[target]}`)")
+    if checker[0]:
+        lines.append(f"- Simulator: {checker[0]}, known problems {checker[1]}")
+    lines += first_failures(out, results)
     lines += ["", "| Step | Result | Minutes | Summary |", "| --- | --- | --- | --- |"]
     for name, passed, minutes, log in results:
-        summary = last_line(log, "summary: ").removeprefix("summary: ") or last_line(log, "ALL ", " passed in ", "self test:", "FAIL", "Error", "SystemExit")
+        summary = summary_of(log)
         if "-again" in os.path.basename(log):
             summary = f"failed at first ({name}.log), then done again several times: {summary}"
         lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
