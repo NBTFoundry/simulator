@@ -285,13 +285,21 @@ def main_menu(sup: SimSupervisor) -> None:
 
 def _open_qnx(sup: SimSupervisor, entry: int, before_press: Callable[[], None]) -> None:
     menu = MEDIA[sup.target.id]
-    if state(sup) != menu:
-        main_menu(sup)
-    for _ in range(3):  # the main menu's first entry; a press in its overview only leaves that
+    # From the main menu again when the press led elsewhere: iDrive that builds its menus anew (its
+    # language was just changed) loses the turn to the first entry, and the knob then looked for the
+    # manager's entry in another menu for three minutes (release check, 28 Dec 2026).
+    for _ in range(3):
+        if state(sup) != menu:
+            main_menu(sup)
+        for _ in range(3):  # the main menu's first entry; a press in its overview only leaves that
+            if state(sup) == menu:
+                break
+            ctl(sup, "push")
+            wait_for(lambda: state(sup) == menu, 20.0)
         if state(sup) == menu:
             break
-        ctl(sup, "push")
-        wait_for(lambda: state(sup) == menu, 20.0)
+    else:
+        raise RuntimeError(f"iDrive's menu with the manager's entry was not reached (iDrive at {context(sup)})")
 
     def on_entry() -> bool:
         step, still, end = 1, 0, time.monotonic() + ENTRY_SEARCH

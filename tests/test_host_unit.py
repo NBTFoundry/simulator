@@ -1197,6 +1197,48 @@ class TestServices(unittest.TestCase):
         self.assertFalse(interrupt.stood_still("".join(line.format(s, 900) for s in range(970, 990))))
 
 
+class TestOpenFromIdrive(unittest.TestCase):
+    """The knob looks for the manager's entry only in the menu that has it."""
+
+    def opened(self, states: list) -> list:
+        from nbtsim import drive
+        menu, said = drive.MEDIA["evo"], []
+        sup = mock.Mock()
+        sup.target.id = "evo"
+        left = iter(states)
+
+        def ctl(_sup, command):
+            said.append(command)
+            if command == "push":
+                self.now = next(left)
+
+        def main_menu(_sup):
+            said.append("main menu")
+            self.now = 1
+
+        self.now = 1
+        with mock.patch.multiple(drive, state=lambda sup: self.now, ctl=ctl, main_menu=main_menu, time=mock.Mock(monotonic=lambda: 0.0),
+                                 wait_for=lambda done, *a: done(), context=lambda sup: (self.now, 7, 0) if self.now != menu else (menu, 7, 0),
+                                 gui_live=lambda sup: True):
+            try:
+                drive._open_qnx(sup, 7, lambda: None)
+            except RuntimeError as exc:
+                said.append(str(exc))
+        return said
+
+    def test_a_press_that_led_elsewhere_starts_from_the_main_menu_again(self) -> None:
+        from nbtsim import drive
+        menu = drive.MEDIA["evo"]
+        said = self.opened([634, 634, 634, menu, menu])
+        self.assertEqual(said.count("main menu"), 2)
+        self.assertEqual(said[-1], "push")  # on the entry, in its menu
+
+    def test_a_menu_never_reached_is_said_at_once(self) -> None:
+        said = self.opened([634] * 12)
+        self.assertEqual(said.count("main menu"), 3)
+        self.assertIn("was not reached (iDrive at (634", said[-1])
+
+
 class TestStall(unittest.TestCase):
     """A unit that stood still (stall.py): the menu that left and came back is seen, by any of its ways."""
 
