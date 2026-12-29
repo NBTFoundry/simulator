@@ -89,13 +89,14 @@ def settle_in(sup: SimSupervisor, phone: SimPhone, package: str) -> str:
     return app
 
 
-def send(sup: SimSupervisor, phone: SimPhone, release: str) -> None:
-    """The release sent from the phone and confirmed on the car; until the new manager is on the screen."""
+def send(sup: SimSupervisor, phone: SimPhone, release: str, patch: str = "") -> None:
+    """The release, or the patch that makes it, sent from the phone and confirmed on the car; until the
+    new manager is on the screen."""
     version = number_of(int(release_info(release)[1]["sequence"]))
     for left in (2, 1, 0):
         open_manager(sup)
         try:
-            result = install_package(phone, release, log=lambda text: None, shown=lambda: drive.shown_screen(sup) == "review")
+            result = install_package(phone, patch or release, log=lambda text: None, shown=lambda: drive.shown_screen(sup) == "review")
             break
         except (OSError, http.client.HTTPException) as exc:
             # The old manager's: its menu gives up when its worker checks the package for some seconds

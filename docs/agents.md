@@ -38,5 +38,5 @@ nbt-sim down
 - **Your own manager build**: `tools/manager_gate.py` builds and signs one (kept for a day after its last build). A release signed with another key
   needs its `manager-public.pem` beside it.
 - A whole check of an application (it stays up, is heard, gives the music back): `tools/app_sweep.py my-app.nbt`; `--ssh-port N` beside another one.
-- An update from the release before, by phone, with everything an owner has: `tests/verify_update.py --target nbt`.
+- An update from the release before, by phone, with everything an owner has, then the next ones as patches: `tests/verify_update.py --target nbt`.
 - The manager's pages in every language, with pictures: `tools/app_sweep.py --target entrynav2 --only doom,gauges --languages`.

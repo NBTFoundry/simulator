@@ -345,7 +345,8 @@ def run(args: argparse.Namespace) -> int:
     def check_update(target: str) -> list[tuple[str, bool, float, str]]:
         """Beside the unit's other steps, on a unit of its own (NBT: when the lock is free)."""
         command = [*(["flock", LOCK] if target == "nbt" else []), py, "tests/verify_update.py", "--target", target,
-                   "--release", found[target], *(["--cache-root", full] if target == "evo" else [])]
+                   "--release", found[target], "--manager", os.path.abspath(args.manager),
+                   *(["--cache-root", full] if target == "evo" else [])]
         return [one(f"{target}-update", command,
                     dict(os.environ, NBT_SIM_SAVE_SHOTS=os.path.join(out, f"{target}-update")))]
 

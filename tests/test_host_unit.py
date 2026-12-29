@@ -1304,6 +1304,24 @@ class TestUpdate(unittest.TestCase):
         self.assertEqual((number_of(56001), number_of(1798207193)), ("0.56.1", "1798.207.193"))
         self.assertEqual(update.pick(published, "evo", number_of(1798207193)), "0.43.0")
 
+    def test_the_version_after_is_the_same_file_signed_again(self) -> None:
+        from nbtsim import patch
+
+        manifest = b"version=1.0\nsequence=7\napp_version=1.0\n"
+        raw = b"NBTRLS3\n" + struct.pack(">II", len(manifest), 384) + manifest + b"s" * 384 + b"payload"
+        with tempfile.TemporaryDirectory() as folder:
+            old, new = os.path.join(folder, "old"), os.path.join(folder, "new")
+            with open(old, "wb") as fh:
+                fh.write(raw)
+            with mock.patch.object(patch, "signed", side_effect=lambda data, key: b"t" * 384) as signed:
+                patch.following(old, "key", new, sequence="10", version="1.1")
+                with self.assertRaises(RuntimeError):
+                    patch.following(old, "key", new, platform="other")
+            head = b"NBTRLS3\n" + struct.pack(">II", len(manifest) + 1, 384) + b"version=1.1\nsequence=10\napp_version=1.0\n"
+            self.assertEqual(signed.call_args.args, (head, "key"))
+            with open(new, "rb") as fh:
+                self.assertEqual(fh.read(), head + b"t" * 384 + b"payload")
+
     def test_the_owners_files(self) -> None:
         text = "@@ manager/theme\nmini\n\n@@ manager/debug.log\n1.0 x\n\n@@ data/doom/settings\nNBTVALUES1\nsound=on\n\n"
         with mock.patch.object(update, "ssh_rc", return_value=(0, text, "")):
