@@ -90,7 +90,9 @@ def verify(part: str) -> int:
         ssh_ok(sup, f"kill -{name} {record()[4]}")
 
     def crash() -> float:
-        """iDrive killed; the seconds until that is noted."""
+        """iDrive killed; the seconds until that is on the disk: the launcher beside iDrive ends when
+        it is. The file is there a moment before: with the unit restarted at that moment, one note
+        in six was lost."""
         # From the plugin's first poll on, as it would be in the car.
         if not wait_until(lambda: ssh_rc(sup, "test -s /dev/shmem/nbt-manager.plugin-beat")[0] == 0, 120.0, 1.0):
             raise RuntimeError("the plugin never polled")
@@ -98,6 +100,8 @@ def verify(part: str) -> int:
         since = time.monotonic()
         if not wait_until(noted, 30.0, 0.5):
             raise RuntimeError(f"no crash noted: record {record()}")
+        if not wait_until(lambda: "--watch-idrive" not in ssh_ok(sup, "pidin -f aA"), 30.0, 0.1):
+            raise RuntimeError("the launcher beside iDrive did not end after its note")
         return time.monotonic() - since
 
     def restart() -> None:
@@ -115,7 +119,7 @@ def verify(part: str) -> int:
     def crashes() -> None:
         check(idrive() == NORMAL, "the first start has the plugin")
         took = crash()
-        check(took < WATCHDOG, f"a crash is noted {took:.1f} s after it")
+        check(took < WATCHDOG, f"a crash is on the disk {took:.1f} s after it")
         restart()
         check(noted() and record()[0] == NORMAL, "the note survives the restart that follows")
 
