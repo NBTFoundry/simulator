@@ -144,7 +144,8 @@ def check(sup: SimSupervisor, app: str) -> str:
         _ask(sup, app, "release")
         ctl(sup, AWAKE)
     before = drive.context(sup)
-    ctl(sup, "turn 1")
-    if not wait_for(lambda: drive.context(sup) != before, 10.0):
-        return f"iDrive does not get the knob back once {app} is away"
-    return ""
+    for step in ("turn 1", "turn -1"):  # the cursor may be at one end of iDrive's list
+        ctl(sup, step)
+        if wait_for(lambda: drive.context(sup) != before, 5.0):
+            return ""
+    return f"iDrive does not get the knob back once {app} is away"
