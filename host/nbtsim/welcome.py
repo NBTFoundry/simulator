@@ -45,6 +45,11 @@ def _answer(sup: SimSupervisor, app: str) -> str:
     return ssh_rc(sup, f"cat /dev/shmem/nbt-bridge1-{app}.hmi 2>/dev/null")[1].strip()
 
 
+def _lost(sup: SimSupervisor, app: str, since: str) -> bool:
+    """The application was told to go aside since then, if only for a moment."""
+    return f"application hold {app}: aside" in drive.log_since(sup, since) or not _answer(sup, app).endswith(" held")
+
+
 def held_past_a_popup(sup: SimSupervisor, app: str) -> None:
     ctl(sup, "key option")
     if not wait_for(lambda: drive.state(sup) == OPTIONS, 10.0):
@@ -58,7 +63,7 @@ def held_past_a_popup(sup: SimSupervisor, app: str) -> None:
     if POPUP not in drive.log_since(sup, since):
         raise Wrong("iDrive took the hold over its options panel at once: nothing was tried")
     time.sleep(3.0)
-    if not _answer(sup, app).endswith(" held"):
+    if _lost(sup, app, since):
         raise Wrong(f"{app} lost the screen as iDrive handed it over: {_answer(sup, app)}")
     _ask(sup, app, "release")
     ctl(sup, "key menu")
@@ -86,7 +91,7 @@ def held_over_welcome(sup: SimSupervisor, app: str) -> None:
     if not wait_for(lambda: drive.state(sup) != WELCOME, 20.0):
         raise Wrong(f"iDrive stays on its welcome screen under {app}")
     time.sleep(3.0)
-    if _answer(sup, app) != answer:
+    if _lost(sup, app, since):  # iDrive may hand it over late: held once more
         raise Wrong(f"{app} lost the screen by itself: {_answer(sup, app)}")
     under = drive.context(sup)
     for step in ("turn 1", "turn 2", "push"):
