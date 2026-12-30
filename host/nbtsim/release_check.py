@@ -60,8 +60,8 @@ NAMES = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
 # the checks after them need, with those checks; the other has the rest one by one, and on the
 # EntryNav2 the manager's pages in every language (which need Gauges).
 AFTER = {"evo": ["--only", "doom,gauges,drive-view"],
-         "entrynav2": ["--only", "doom,gauges", "--checks", "left aside,finger,number keys,interruptions,stall"]}
-APPS = {"evo": ["--without", "doom,gauges,drive-view", "--checks", ""],
+         "entrynav2": ["--only", "doom,gauges", "--checks", "left aside,finger,number keys,interruptions,stall,welcome"]}
+APPS = {"evo": ["--without", "doom,gauges,drive-view", "--checks", "welcome"],
         "entrynav2": ["--without", "doom", "--checks", "languages", "--languages"]}
 LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"
 

@@ -1794,6 +1794,59 @@ class TestReleaseCheck(unittest.TestCase):
             sup.target.id = "nbt"
             self.assertEqual(app_sweep.number_key(sup, None, rows, 0), "")  # type: ignore[arg-type]
 
+    def test_android_auto_over_the_welcome_screen(self) -> None:
+        import types
+        import app_sweep
+        from nbtsim import welcome
+
+        class Unit:
+            """iDrive (its screen, its cursor) and the manager's answers, with one thing wrong."""
+
+            def __init__(self, wrong: str = "") -> None:
+                self.wrong, self.screen, self.at, self.said, self.log = wrong, 3, 0, "1 aside", ""
+
+            def ctl(self, _sup: object, step: str) -> None:
+                held = self.said.endswith("held")
+                if step in (welcome.SWITCHED_ON, welcome.AWAKE):
+                    self.screen = welcome.WELCOME if step == welcome.SWITCHED_ON else 3
+                    if held and self.wrong == "dropped" and step == welcome.AWAKE:
+                        self.said = "3 aside"
+                elif step == "key menu" and held and self.wrong != "menu":
+                    self.said = "3 aside"
+                elif step.startswith("turn") and (not held or self.wrong == "knob"):
+                    self.at += 1
+
+            def ssh_rc(self, _sup: object, command: str, stdin_data: bytes = b"") -> tuple[int, str, str]:
+                if command.startswith("cat >"):
+                    if stdin_data.endswith(b" hold\n") and self.wrong != "refused":
+                        self.said = "2 held"
+                        self.log = welcome.OVER + ("" if self.wrong == "touch" else welcome.TOUCH)
+                    return 0, "", ""
+                return 0, self.said + "\n", ""
+
+        for wrong, said in (("", ""), ("refused", "gets no answer"), ("touch", "without the touch"), ("dropped", "lost the screen"),
+                            ("knob", "moved iDrive"), ("menu", "MENU does not lead")):
+            unit = Unit(wrong)
+            with mock.patch.object(welcome, "ctl", unit.ctl), mock.patch.object(welcome, "ssh_rc", unit.ssh_rc), \
+                    mock.patch.object(welcome, "wait_for", lambda ready, *times: ready()), mock.patch.object(welcome.time, "sleep"), \
+                    mock.patch.multiple(welcome.drive, running=lambda *a: True, gui_live=lambda *a: False, log_end=lambda *a: "",
+                                        state=lambda sup: unit.screen, context=lambda sup: (unit.screen, unit.at, 1),
+                                        log_since=lambda sup, end: unit.log):
+                found = welcome.check(mock.Mock(), "android-auto")
+            self.assertTrue(said in found if said else not found, (wrong, found))
+
+        sup = types.SimpleNamespace(target=types.SimpleNamespace(id="evo"))
+        rows = [{"app": "doom", "running": True}, {"app": welcome.HOLDS, "running": True}]
+        with mock.patch.object(app_sweep, "end_app") as ended:
+            for wrong, said in (("", "welcome: OK"), ("no answer", "welcome: FAILED, no answer")):
+                with mock.patch.object(welcome, "check", return_value=wrong):
+                    self.assertTrue(app_sweep.back_in_the_car(sup, None, rows, 0).startswith(said))  # type: ignore[arg-type]
+            self.assertEqual(ended.call_count, 2)
+            self.assertIn("FAILED", app_sweep.back_in_the_car(sup, None, [{"app": welcome.HOLDS, "running": False}], 0))  # type: ignore[arg-type]
+            self.assertEqual(app_sweep.back_in_the_car(sup, None, rows[:1], 0), "")  # type: ignore[arg-type]
+            sup.target.id = "nbt"
+            self.assertEqual(app_sweep.back_in_the_car(sup, None, rows, 0), "")  # type: ignore[arg-type]
+
     def test_the_managers_log_read_across_a_new_one(self) -> None:
         from unittest import mock
         from nbtsim import drive

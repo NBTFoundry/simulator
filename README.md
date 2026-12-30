@@ -111,7 +111,8 @@ On every unit side by side, about 20 minutes:
    plays (NBT EVO: through an audio connection, as in a car) and give the driver's music back.
    One is left for iDrive with MENU and must come back when asked, and only then; on NBT EVO, a
    finger on one that does not take the touch screen must not move iDrive behind it, and a
-   number key reaches iDrive only over one that leaves them to it. Reverse gear,
+   number key reaches iDrive only over one that leaves them to it; Android Auto gets the screen,
+   the touch and the knob over iDrive's welcome screen. Reverse gear,
    telephone calls and spoken prompts come over one, which must come back from each with its sound,
    and with its text on the instrument cluster (NBT EVO, EntryNav2). iDrive's language is
    changed in its settings, which the manager must follow, and the EntryNav2 shows the manager's

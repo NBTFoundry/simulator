@@ -25,6 +25,8 @@ starts and later, and brought back by its App shortcut (host/nbtsim/aside.py). O
 does not take the touch screen is touched: iDrive behind it must not move (host/nbtsim/finger.py),
 and a number key pressed over it must not reach iDrive, but must over one that leaves them to it
 (host/nbtsim/number_keys.py).
+Android Auto there asks for the screen while iDrive shows its welcome screen, as when the driver
+gets back in the car, and must get it, with the touch screen and the controller (host/nbtsim/welcome.py).
 Reverse gear, telephone calls and spoken prompts then come over one that is heard, which must come
 back from each with its sound, and Gauges with its text on the cluster (host/nbtsim/interrupt.py).
 iDrive's language is then changed in its own settings, which the manager must follow; --languages
@@ -72,7 +74,7 @@ from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
 from nbtsim import (aside, catalog, drive, fill, finger, interrupt, known, languages, number_keys, selftest,  # noqa: E402
-                    stall, update)
+                    stall, update, welcome)
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -346,7 +348,7 @@ def leaves(row: dict) -> bool:
     return bool(row["running"] and row["stopped"] and not row.get("broke_off"))
 
 
-CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall")
+CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall", "welcome")
 BESIDE = 45  # its port, after the unit's own
 
 
@@ -468,6 +470,17 @@ def stood_still(sup: SimSupervisor, manager: str) -> str:
     return f"stall: FAILED, {wrong}" if wrong else "stall: OK, the menu outlives it"
 
 
+def back_in_the_car(sup: SimSupervisor, phone: SimPhone, rows: list[dict], entry: int) -> str:
+    """NBT EVO: Android Auto over iDrive's welcome screen (welcome.py); one line."""
+    row = next((r for r in rows if r["app"] == welcome.HOLDS), None)
+    if sup.target.id != "evo" or not row:
+        return ""
+    print(f"\n== {welcome.HOLDS} over iDrive's welcome screen", flush=True)
+    wrong = welcome.check(sup, welcome.HOLDS) if row["running"] else f"{welcome.HOLDS} does not run"
+    end_app(sup, phone, welcome.HOLDS, entry)
+    return f"welcome: FAILED, {wrong}" if wrong else f"welcome: OK, {welcome.HOLDS} has the screen, the touch and the knob"
+
+
 def fill_unit(sup: SimSupervisor, phone: SimPhone, count: int, entry: int, out: str) -> str:
     """--fill: the menu with the applications there are, then with `count`; one line on both."""
     open_manager(sup, entry)
@@ -583,7 +596,7 @@ def main() -> int:
     after = lambda name, check: one_line(name, check) if name in checks else ""  # noqa: E731
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = touched = keys = broken = language = stalled = ""
+    filled = left = touched = keys = broken = language = stalled = welcomed = ""
     start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -653,6 +666,7 @@ def main() -> int:
                 broken = after("interruptions", lambda: interrupted(sup, phone, rows, manager, out))
                 language = after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 stalled = after("stall", lambda: stood_still(sup, manager))
+                welcomed = after("welcome", lambda: back_in_the_car(sup, phone, rows, entry))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:
@@ -666,7 +680,7 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    for line in filter(None, (left, touched, keys, broken, language, stalled)):
+    for line in filter(None, (left, touched, keys, broken, language, stalled, welcomed)):
         summary.append(line)
         ok = ok and "FAILED" not in line
     if args.fill:
