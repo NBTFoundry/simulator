@@ -4,10 +4,13 @@
 # image.tail.in, and puts a multiboot header in front (host/nbtsim/multiboot.py):
 # QEMU's -kernel loads the image at 4 MiB and enters startup-apic.
 # Substitutions as in guest/evo/image.head.in.
+# procnto -mL: as on NBT EVO, a program is in memory whole when it starts. Read from the disk a page
+# at a time on first use, iDrive stopped at its start now and then, a manager installed: the pager
+# waited for the disk driver and the disk driver for a page.
 [image=0x400000]
 [virtual=x86,binary] .bootstrap = {
     startup-apic -D 8250.3f8.115200
-    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp
+    PATH=:/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin LD_LIBRARY_PATH=:/proc/boot:/lib:/usr/lib:/lib/dll procnto-smp -mL
 }
 [+script] .script = {
     procmgr_symlink ../../proc/boot/libc.so.3 /usr/lib/ldqnx.so.2

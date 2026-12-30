@@ -1423,6 +1423,13 @@ class TestBuilds(unittest.TestCase):
 
 
 class TestInit(unittest.TestCase):
+    def test_programs_are_loaded_whole(self) -> None:
+        """Paged in from the USB disk, iDrive and the disk driver wait for each other for good."""
+        for unit in ("evo", "nbt"):
+            with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guest", unit, "image.head.in"), encoding="utf-8") as fh:
+                kernel = [line for line in fh if " procnto-smp" in line]
+            self.assertEqual([line.split("procnto-smp")[1].split() for line in kernel], [["-mL"]], unit)
+
     def test_builds_take_turns(self):
         """Two units set up at once: their builds share the sources' folder."""
         import threading

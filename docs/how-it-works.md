@@ -195,9 +195,10 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   `values NAME` what a function can be.
 - When iDrive ends, the standby picture takes surface 256 back.
 - iDrive takes about 100 s to reach its first trace line under emulation.
-- NBT EVO's kernel runs with `-mL` (a program is in memory whole when it starts): paged in
-  from the USB disk on first use, a coded iDrive stopped the guest for good in most runs
-  (the pager waiting for the disk driver, the disk driver for a page).
+- The kernel of NBT EVO and NBT runs with `-mL` (a program is in memory whole when it starts):
+  paged in from the USB disk on first use, a coded iDrive stopped the guest for good in most runs,
+  NBT's about once in twenty starts with a manager installed (the pager waiting for the disk
+  driver, the disk driver for a page).
 
 ## NBT
 
