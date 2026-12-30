@@ -23,8 +23,9 @@ z values of the unit's windows are not known and are chosen to leave room betwee
   the same z the newer window. At boot: iDrive `0x100` z 5 shown, and hidden `0x400` z 1,
   `0x41d` z 2, `0x41c` z 3 (videos).
 - A KD window's caption is its WAL id in decimal; it starts hidden at z = the id's low 16 bits.
-- `WalControl info` writes the table to the system log as libwal does; every change writes
-  WalServer's notice (`visibility changed`, `zorder changed`, `NEW WINDOW DATA`, `destroyed`).
+- `WalControl info` prints the table as libwal does (to the system log too for NBT Manager
+  before 0.60.4, which reads it there); every change writes WalServer's notice
+  (`visibility changed`, `zorder changed`, `NEW WINDOW DATA`, `destroyed`).
 - A client that ends without destroying its window loses it.
 - EGL: configs 565 and 8888 with `EGL_KHR_lock_surface`; a locked surface cannot be current or
   swapped; the bitmap is top-down. GLES: `glClearColor`, `glClear`, `glFinish`.

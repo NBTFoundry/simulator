@@ -3,14 +3,16 @@
  * Clean-room stand-in for NBT's /opt/sys/bin/WalControl, on the
  * simulator's compositor (sim-screen in WAL mode). What NBT Manager runs:
  *
- *   WalControl info                 the window table, to the system log only
+ *   WalControl info                 the window table, printed
  *   WalControl zorder <id> <z>      a lower z is in front
  *   WalControl <id> visible 0|1
  *
- * `info` writes what the manager reads back from /dev/slog: a start line
- * carrying this process's pid, then three lines per window (ids in decimal).
- * The line formats are the manager's own reading of the firmware
- * (manager/src/display/wal_table.cpp), not a capture from a unit.
+ * `info` does what libwal 1004f does: a start line carrying this process's pid
+ * in the system log, and the table on stdout (printf), a block per window (ids
+ * in decimal) between a "version" and a "TOTAL" line. The formats are the
+ * library's own; the values a window has no use for here are made up.
+ * The system log has the windows too unless NBT Manager 0.60.4 or later is
+ * installed and was opened: the ones before read them there only.
  *
  * For tests, not on a unit:
  *   sim-wal sim list                         the table on stdout
@@ -78,18 +80,54 @@ static int list(SimDevWalList *out)
     return 0;
 }
 
+/* The manager's own record; an update not finished yet: the one before may still run. */
+static int older_manager(void)
+{
+    long sequence = 0;
+    int stable = 0;
+    char line[256];
+    FILE *in = fopen("/var/opt/nbt-manager/state/manager/activation", "r");
+    while (in && fgets(line, sizeof(line), in)) {
+        (void)sscanf(line, "sequence=%ld", &sequence);
+        stable |= !strncmp(line, "phase=stable", 12);
+    }
+    if (in) {
+        fclose(in);
+    }
+    return !stable || sequence < 60004;
+}
+
 static int info(void)
 {
     SimDevWalList table;
     if (list(&table)) {
         return 1;
     }
+    static const char rule[] = "------------------------------------------------------";
+    const int logged = older_manager();
     say("[wal::libwal] version = nbt-sim, pid = %d", (int)getpid());
+    printf("[wal] version = 1004f, build date = nbt-sim\n"
+           "[wal] current used WAL only heap: 0 bytes\n"
+           "[wal] ======================================================\n");
     for (uint32_t i = 0; i < table.count && i < SIM_GPU_WAL_MAX; ++i) {
-        say("[wal] Window id: %u", table.win[i].id);
-        say("[wal] Z-Order: %d", (int)table.win[i].z);
-        say("[wal] Is visible: %s", table.win[i].visible ? "yes" : "no");
+        const unsigned id = table.win[i].id;
+        const int z = (int)table.win[i].z;
+        const char *visible = table.win[i].visible ? "true" : "false";
+        if (logged) {
+            say("[wal] Window id: %u", id);
+            say("[wal] Z-Order: %d", z);
+            say("[wal] Is visible: %s", table.win[i].visible ? "yes" : "no");
+        }
+        printf("[wal] Window id: %u\n[wal] Window name: SIM\n[wal] %s\n"
+               "[wal] Destination Viewport:  [0/0] [0/0]\n"
+               "[wal] Source      Viewport:  [0/0] [0/0]\n"
+               "[wal] Buffer      Size:      [0/0]\n"
+               "[wal] Z-Order:    %d\n[wal] Alpha:      255\n[wal] Is visible: %s\n"
+               "[wal] Type:       0\n[wal] Watchdogs active  : false\n"
+               "[wal] Was never rendered: false\n[wal] fps:        0.000000\n[wal] %s\n",
+               id, rule, z, visible, rule);
     }
+    printf("[wal] TOTAL           size = %10llu = %7lluk = %4lluM\n", 0ULL, 0ULL, 0ULL);
     return 0;
 }
 
