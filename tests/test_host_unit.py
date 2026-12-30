@@ -1804,6 +1804,7 @@ class TestReleaseCheck(unittest.TestCase):
 
             def __init__(self, wrong: str = "") -> None:
                 self.wrong, self.screen, self.at, self.said, self.log = wrong, 3, 0, "1 aside", ""
+                self.looks = 0
 
             def ctl(self, _sup: object, step: str) -> None:
                 held = self.said.endswith("held")
@@ -1833,9 +1834,12 @@ class TestReleaseCheck(unittest.TestCase):
                         self.said = "2 held"
                         self.log = welcome.OVER + ("" if self.wrong == "touch" else welcome.TOUCH)
                     return 0, "", ""
+                if self.wrong == "panel lost" and self.screen == 50008:
+                    self.looks += 1
+                    return 0, "2 held\n" if self.looks < 3 else "3 aside\n", ""
                 return 0, self.said + "\n", ""
 
-        for wrong, said in (("", ""), ("no panel", "does not show its options"), ("panel refused", "options panel and is told"),
+        for wrong, said in (("", ""), ("panel lost", "handed it over"), ("no panel", "does not show its options"), ("panel refused", "options panel and is told"),
                             ("over it", "did not hand it"), ("at once", "nothing was tried"), ("popup left", "came up again"), ("refused", "gets no answer"), ("touch", "without the touch"), ("dropped", "lost the screen"),
                             ("knob", "moved iDrive"), ("menu", "MENU does not lead")):
             unit = Unit(wrong)

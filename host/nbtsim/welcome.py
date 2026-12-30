@@ -3,7 +3,8 @@
 application that holds iDrive itself (Android Auto, its phone reconnecting) wants the screen.
 
 iDrive answers none of the manager's focus events then. NBT Manager up to 0.60.0 gave up: the
-application's picture was on the panel, and its touch and controller never came ("frozen").
+application's picture was on the panel, and its touch and controller never came ("frozen"). From 0.60.3 on
+they come with the picture, whatever iDrive answers.
 
 The same over a screen of iDrive's that is a popup to it, its options panel: from 0.60.2 on the manager gets
 iDrive's own handover there, through a popup of its own."""
@@ -22,7 +23,8 @@ HOLDS = "android-auto"  # the application of the catalog that holds iDrive itsel
 SWITCHED_ON, AWAKE = "set d1 02 434 5a", "set d1 02 434 63"  # the car's power mode on MOST
 OVER, TOUCH = "shown over its screen", "touch taken for its held screen"
 POPUP = "popup focus 1"  # the manager's own popup
-ANSWER = 15.0  # seconds: iDrive is asked four times, a second apart, first
+INPUT = 3.0  # seconds from the request to the application's touch and controller: 0.5 in the manager, and SSH
+ANSWER = 15.0  # seconds: iDrive is asked four times, a second apart
 
 
 class Wrong(RuntimeError):
@@ -49,13 +51,15 @@ def held_past_a_popup(sup: SimSupervisor, app: str) -> None:
         raise Wrong(f"iDrive does not show its options panel, but {drive.state(sup)}")
     since, before = drive.log_end(sup), _answer(sup, app)
     _ask(sup, app, "hold")
-    if not wait_for(lambda: _answer(sup, app) != before, ANSWER) or not _answer(sup, app).endswith(" held"):
+    if not wait_for(lambda: _answer(sup, app) != before, INPUT, 0.2) or not _answer(sup, app).endswith(" held"):
         raise Wrong(f"{app} asks for the screen over iDrive's options panel and is told {_answer(sup, app)}")
-    log = drive.log_since(sup, since)
-    if OVER in log or drive.state(sup) == OPTIONS:
+    if not wait_for(lambda: drive.state(sup) != OPTIONS, ANSWER):
         raise Wrong(f"{app} is shown over iDrive's options panel: iDrive did not hand it the screen")
-    if POPUP not in log:
+    if POPUP not in drive.log_since(sup, since):
         raise Wrong("iDrive took the hold over its options panel at once: nothing was tried")
+    time.sleep(3.0)
+    if not _answer(sup, app).endswith(" held"):
+        raise Wrong(f"{app} lost the screen as iDrive handed it over: {_answer(sup, app)}")
     _ask(sup, app, "release")
     ctl(sup, "key menu")
     time.sleep(3.0)
@@ -69,8 +73,8 @@ def held_over_welcome(sup: SimSupervisor, app: str) -> None:
         raise Wrong(f"iDrive does not show its welcome screen, but {drive.state(sup)}")
     since, before = drive.log_end(sup), _answer(sup, app)
     _ask(sup, app, "hold")
-    if not wait_for(lambda: _answer(sup, app) != before, ANSWER):
-        raise Wrong(f"{app} asks for the screen over iDrive's welcome screen and gets no answer: no touch, no controller")
+    if not wait_for(lambda: _answer(sup, app) != before, INPUT, 0.2):
+        raise Wrong(f"{app} asks for the screen over iDrive's welcome screen and gets no answer in {INPUT:.0f} s: no touch, no controller")
     answer = _answer(sup, app)
     if not answer.endswith(" held"):
         raise Wrong(f"{app} asks for the screen over iDrive's welcome screen and is told {answer}")
