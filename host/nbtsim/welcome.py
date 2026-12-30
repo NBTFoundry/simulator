@@ -47,6 +47,12 @@ def _answer(sup: SimSupervisor, app: str) -> str:
     return ssh_rc(sup, f"cat /dev/shmem/nbt-bridge1-{app}.hmi 2>/dev/null")[1].strip()
 
 
+def _popups(sup: SimSupervisor, since: str) -> int:
+    """How often the manager's popup was tried: asked for, or shown (a line can be lost as a new log begins)."""
+    log = drive.log_since(sup, since)
+    return max(log.count(POPUP), log.count(RAISED))
+
+
 def _lost(sup: SimSupervisor, app: str, since: str) -> bool:
     """The application was told to go aside since then, if only for a moment."""
     return f"application hold {app}: aside" in drive.log_since(sup, since) or not _answer(sup, app).endswith(" held")
@@ -62,7 +68,7 @@ def held_past_a_popup(sup: SimSupervisor, app: str) -> None:
         raise Wrong(f"{app} asks for the screen over iDrive's options panel and is told {_answer(sup, app)}")
     if not wait_for(lambda: drive.state(sup) == HELD, ANSWER):
         raise Wrong(f"{app} is shown over iDrive's options panel: iDrive did not hand it the screen")
-    if POPUP not in drive.log_since(sup, since):
+    if not _popups(sup, since):
         raise Wrong("iDrive took the hold over its options panel at once: nothing was tried")
     time.sleep(3.0)
     if _lost(sup, app, since):
@@ -70,7 +76,7 @@ def held_past_a_popup(sup: SimSupervisor, app: str) -> None:
     _ask(sup, app, "release")
     ctl(sup, "key menu")
     time.sleep(3.0)
-    if drive.log_since(sup, since).count(POPUP) != 1:
+    if _popups(sup, since) > 1:
         raise Wrong("the manager's popup came up again")
 
 

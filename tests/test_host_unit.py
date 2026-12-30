@@ -1866,6 +1866,26 @@ class TestReleaseCheck(unittest.TestCase):
             sup.target.id = "nbt"
             self.assertEqual(app_sweep.back_in_the_car(sup, None, rows, 0), "")  # type: ignore[arg-type]
 
+    def test_the_shortcut_stays_until_the_application_runs(self) -> None:
+        """A press that the manager handles only as it opens (its door job had the lock) finds its application."""
+        from unittest import mock
+        from nbtsim import drive
+        unit = {"shortcuts": "gauges\n", "app": ""}
+
+        def ssh_rc(_sup, command: str, stdin_data: bytes = b"", **_kw):  # type: ignore[no-untyped-def]
+            if f"cat > {drive.SHORTCUTS}" in command:
+                unit["shortcuts"] = stdin_data.decode()
+            return 0, unit["shortcuts"] if command.startswith(f"cat {drive.SHORTCUTS}") else "", ""
+
+        def open_manager(_sup, before_press) -> None:  # type: ignore[no-untyped-def]
+            before_press()
+            unit["app"] = unit["shortcuts"].split()[0]
+
+        with mock.patch.multiple(drive, ssh_rc=ssh_rc, open_manager=open_manager, installed=lambda sup: ["doom"], gui_live=lambda sup: False,
+                                 running=lambda sup, app: unit["app"] == app, wait_for=lambda ready, *times: ready()):
+            drive.open_app(None, "doom")  # type: ignore[arg-type]
+        self.assertEqual(unit, {"shortcuts": "gauges\n", "app": "doom"})
+
     def test_the_managers_log_read_across_a_new_one(self) -> None:
         from unittest import mock
         from nbtsim import drive

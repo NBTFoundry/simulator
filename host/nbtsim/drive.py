@@ -444,19 +444,30 @@ def open_app(sup: SimSupervisor, app: str) -> None:
         time.sleep(1.0)
 
     def ask() -> None:
-        """App shortcut 1 pressed for this application; the shortcuts themselves stay."""
-        kept = ssh_rc(sup, f"cat {SHORTCUTS} 2>/dev/null")
-        ssh_rc(sup, f"umask 077; cat > {SHORTCUTS}", stdin_data=f"{app}\n\n\n".encode())
-        try:
-            rc, out, err = ssh_rc(sup, f"{LAUNCHER} --shortcut1", timeout=30.0)
-        finally:
-            if kept[0] == 0:
-                ssh_rc(sup, f"cat > {SHORTCUTS}", stdin_data=kept[1].encode())
-            else:
-                ssh_rc(sup, f"rm -f {SHORTCUTS}")
+        rc, out, err = ssh_rc(sup, f"{LAUNCHER} --shortcut1", timeout=30.0)
         if rc:
             raise RuntimeError(f"{app}: the manager's shortcut failed: {(out + err).strip()[:200]}")
 
+    with _shortcut1(sup, app):
+        _press(sup, app, runs, ask)
+
+
+@contextlib.contextmanager
+def _shortcut1(sup: SimSupervisor, app: str) -> Iterator[None]:
+    """App shortcut 1 is this application until it is there, then as it was: a press while the manager's door
+    job runs is handled, and its application looked up, only as the manager opens."""
+    kept = ssh_rc(sup, f"cat {SHORTCUTS} 2>/dev/null")
+    ssh_rc(sup, f"umask 077; cat > {SHORTCUTS}", stdin_data=f"{app}\n\n\n".encode())
+    try:
+        yield
+    finally:
+        if kept[0] == 0:
+            ssh_rc(sup, f"cat > {SHORTCUTS}", stdin_data=kept[1].encode())
+        else:
+            ssh_rc(sup, f"rm -f {SHORTCUTS}")
+
+
+def _press(sup: SimSupervisor, app: str, runs: bool, ask: Callable[[], None]) -> None:
     if runs:
         ask()
         # The plugin opens the manager for a record it finds after the entry's press, and the manager shows the application.
