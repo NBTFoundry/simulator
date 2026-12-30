@@ -26,7 +26,8 @@ does not take the touch screen is touched: iDrive behind it must not move (host/
 and a number key pressed over it must not reach iDrive, but must over one that leaves them to it
 (host/nbtsim/number_keys.py).
 Android Auto there asks for the screen while iDrive shows its welcome screen, as when the driver
-gets back in the car, and must get it, with the touch screen and the controller (host/nbtsim/welcome.py).
+gets back in the car, and must get it, with the touch screen and the controller; over iDrive's options panel,
+which refuses the same way, by iDrive's own handover (host/nbtsim/welcome.py).
 Reverse gear, telephone calls and spoken prompts then come over one that is heard, which must come
 back from each with its sound, and Gauges with its text on the cluster (host/nbtsim/interrupt.py).
 iDrive's language is then changed in its own settings, which the manager must follow; --languages

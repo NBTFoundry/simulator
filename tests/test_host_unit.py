@@ -1811,6 +1811,8 @@ class TestReleaseCheck(unittest.TestCase):
                     self.screen = welcome.WELCOME if step == welcome.SWITCHED_ON else 3
                     if held and self.wrong == "dropped" and step == welcome.AWAKE:
                         self.said = "3 aside"
+                elif step == "key option":
+                    self.screen = 3 if self.wrong == "no panel" else welcome.OPTIONS
                 elif step == "key menu" and held and self.wrong != "menu":
                     self.said = "3 aside"
                 elif step.startswith("turn") and (not held or self.wrong == "knob"):
@@ -1818,13 +1820,23 @@ class TestReleaseCheck(unittest.TestCase):
 
             def ssh_rc(self, _sup: object, command: str, stdin_data: bytes = b"") -> tuple[int, str, str]:
                 if command.startswith("cat >"):
-                    if stdin_data.endswith(b" hold\n") and self.wrong != "refused":
+                    if stdin_data.endswith(b" release\n"):
+                        self.log += welcome.POPUP if self.wrong == "popup left" else ""
+                        self.said = "4 aside"
+                    elif self.screen == welcome.OPTIONS and self.wrong != "panel refused":
+                        self.said, self.log = "2 held", "" if self.wrong == "at once" else welcome.POPUP
+                        if self.wrong == "over it":
+                            self.log += welcome.OVER
+                        else:
+                            self.screen = 50008
+                    elif self.screen != welcome.OPTIONS and self.wrong != "refused":
                         self.said = "2 held"
                         self.log = welcome.OVER + ("" if self.wrong == "touch" else welcome.TOUCH)
                     return 0, "", ""
                 return 0, self.said + "\n", ""
 
-        for wrong, said in (("", ""), ("refused", "gets no answer"), ("touch", "without the touch"), ("dropped", "lost the screen"),
+        for wrong, said in (("", ""), ("no panel", "does not show its options"), ("panel refused", "options panel and is told"),
+                            ("over it", "did not hand it"), ("at once", "nothing was tried"), ("popup left", "came up again"), ("refused", "gets no answer"), ("touch", "without the touch"), ("dropped", "lost the screen"),
                             ("knob", "moved iDrive"), ("menu", "MENU does not lead")):
             unit = Unit(wrong)
             with mock.patch.object(welcome, "ctl", unit.ctl), mock.patch.object(welcome, "ssh_rc", unit.ssh_rc), \
