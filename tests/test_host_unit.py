@@ -1804,7 +1804,7 @@ class TestReleaseCheck(unittest.TestCase):
 
             def __init__(self, wrong: str = "") -> None:
                 self.wrong, self.screen, self.at, self.said, self.log = wrong, 3, 0, "1 aside", ""
-                self.looks = 0
+                self.looks = self.releases = 0
 
             def ctl(self, _sup: object, step: str) -> None:
                 held = self.said.endswith("held")
@@ -1822,6 +1822,9 @@ class TestReleaseCheck(unittest.TestCase):
             def ssh_rc(self, _sup: object, command: str, stdin_data: bytes = b"") -> tuple[int, str, str]:
                 if command.startswith("cat >"):
                     if stdin_data.endswith(b" release\n"):
+                        self.releases += 1
+                        if self.releases == 2:
+                            self.screen = welcome.EMPTY if self.wrong == "left over" else 3
                         self.log += welcome.POPUP if self.wrong == "popup left" else ""
                         self.said = "4 aside"
                     elif self.screen == welcome.OPTIONS and self.wrong != "panel refused":
@@ -1839,7 +1842,7 @@ class TestReleaseCheck(unittest.TestCase):
                     return 0, "2 held\n" if self.looks < 3 else "3 aside\n", ""
                 return 0, self.said + "\n", ""
 
-        for wrong, said in (("", ""), ("panel lost", "handed it over"), ("no panel", "does not show its options"), ("panel refused", "options panel and is told"),
+        for wrong, said in (("", ""), ("panel lost", "handed it over"), ("left over", "stays on an empty screen"), ("no panel", "does not show its options"), ("panel refused", "options panel and is told"),
                             ("over it", "did not hand it"), ("at once", "nothing was tried"), ("popup left", "came up again"), ("refused", "gets no answer"), ("touch", "without the touch"), ("dropped", "lost the screen"),
                             ("knob", "moved iDrive"), ("menu", "MENU does not lead")):
             unit = Unit(wrong)
