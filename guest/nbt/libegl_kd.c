@@ -3,8 +3,7 @@
  * Clean-room libEGL.so for the simulator's NBT target: EGL 1.4 window
  * surfaces on KD windows (libkd.c), written by the CPU through
  * EGL_KHR_lock_surface and shown by eglSwapBuffers on the simulator's
- * compositor. No GL: the unit's GLES 2 compiles no shader, so the manager and
- * applications draw on the CPU; only glClear is served (libgles_cm.c).
+ * compositor. GLES 2 draws into the current surface (libgles_cm.c).
  * Which configs exist, and steps that refuse or hang for a test: sim_kd.h.
  */
 #include <devctl.h>
@@ -65,6 +64,7 @@ typedef struct Surface {
 #define CONTEXT_MAGIC 0x45474331u /* "EGC1" */
 typedef struct Context {
     uint32_t magic;
+    unsigned number;
 } Context;
 
 static int g_display_token;
@@ -281,7 +281,9 @@ EGLContext eglCreateContext(EGLDisplay display, EGLConfig config, EGLContext sha
         g_error = EGL_BAD_ALLOC;
         return NULL;
     }
+    static unsigned made;
     context->magic = CONTEXT_MAGIC;
+    context->number = ++made;
     g_error = EGL_SUCCESS;
     return context;
 }
@@ -522,27 +524,23 @@ EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface handle)
     return ok();
 }
 
-/* glClear of libGLESv2_CM.so: the colour over the current draw surface. */
-void sim_egl_clear(float red, float green, float blue)
+unsigned sim_egl_context(void)
+{
+    return g_current ? g_current->number : 0;
+}
+
+int sim_egl_target(SimEglTarget *target)
 {
     Surface *s = g_draw;
     if (!s || s->locked) {
-        return;
+        return 0;
     }
-    const unsigned r = (unsigned)(red * 255.0f + 0.5f) & 255u, g = (unsigned)(green * 255.0f + 0.5f) & 255u,
-                   b = (unsigned)(blue * 255.0f + 0.5f) & 255u;
-    const uint32_t wide = 0xff000000u | r << 16 | g << 8 | b;
-    const uint16_t narrow = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
-    for (int y = 0; y < s->window->height; ++y) {
-        uint8_t *row = s->bitmap + (size_t)y * (size_t)s->pitch;
-        for (int x = 0; x < s->window->width; ++x) {
-            if (s->config->buffer == 32) {
-                memcpy(row + x * 4, &wide, 4);
-            } else {
-                memcpy(row + x * 2, &narrow, 2);
-            }
-        }
-    }
+    target->pixels = s->bitmap;
+    target->width = s->window->width;
+    target->height = s->window->height;
+    target->pitch = s->pitch;
+    target->bytes = s->config->buffer / 8;
+    return 1;
 }
 
 void *eglGetProcAddress(const char *name)

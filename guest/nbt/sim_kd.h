@@ -30,12 +30,25 @@ typedef struct SimKdWindow {
 /* /dev/shmem/sim-kd.conf, one `key=value` per line:
  *   configs=565lg,8888l   the EGL configs offered: 565 or 8888 (alpha) or 8880,
  *                         then l (lockable) and g (GLES 2 renderable)
- *   fail=<step>           that step refuses: kdinit, eglinit, window, surface, lock, swap
+ *                         565l,8880g: a unit whose only window with GLES 2 cannot be
+ *                         locked (seen on an NBT with software L15184A)
+ *   fail=<step>           that step refuses: kdinit, eglinit, window, surface, lock, swap,
+ *                         shader, link, draw
  *   hang=<step>           that step never returns
  *   swap_needs_context=1  eglSwapBuffers refuses without a current context
  * False when the file or the key is absent. Implemented in libKD.so. */
 int sim_kd_conf(const char *key, char *value, unsigned size);
 /* 1 when `fail=step`; never returns when `hang=step`; else 0. */
 int sim_kd_fault(const char *step);
+
+/* The surface current to a context, for libGLESv2_CM.so: its pixels, top row
+ * first. 0 when there is none. Implemented in libEGL.so. */
+typedef struct SimEglTarget {
+    uint8_t *pixels;
+    int width, height, pitch, bytes; /* bytes: 2 (565) or 4 (B, G, R, X) */
+} SimEglTarget;
+int sim_egl_target(SimEglTarget *target);
+/* A number of its own for the current context, 0: none. */
+unsigned sim_egl_context(void);
 
 #endif

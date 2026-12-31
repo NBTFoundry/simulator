@@ -16,9 +16,10 @@ FOCUS = "loses iDrive's focus after ten uses"
 ASIDE = "an application left with MENU"  # aside.py
 FINGER = "a finger on an application without touch"  # finger.py
 STALL = "a unit that stands still for some seconds"  # stall.py
+NO_LOCK = "an application on an NBT whose display cannot be locked"  # tests/verify_nbt_idrive.py
 INTERRUPTED = "ends as the car gives the screen back"  # interrupt.py
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER, STALL, INTERRUPTED)
+            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER, STALL, INTERRUPTED, NO_LOCK)
 LITTLE = 4.0  # seconds for the sweep's work at iDrive's priority; 0.1 to 0.8 beside an application that leaves it room
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86|-entrynav2)?\.nbt$")
 # NBT EVO's applications are tried on the EntryNav2, which runs those made with a recent SDK. What

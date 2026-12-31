@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """NBT's own iDrive (HmiMain3D, x86) in the simulator, and an NBT Manager release in it: started,
 its menus and the controller, the car's values it takes, the manager opened from Multimedia, an
-application installed, opened and left, the manager opened a dozen times, a snapshot. About three
-minutes.
+application installed, opened and left, the manager opened a dozen times, both on a display that
+cannot be locked, a snapshot. About three minutes.
 
 Needs the image with iDrive (./setup.sh --qnx DIR --psdzdata DIR):
 
@@ -199,8 +199,52 @@ def focus_lasts(unit: Unit, version: str) -> None:
     unit.alive("after them")
 
 
+def no_lock(unit: Unit, version: str, app: str) -> None:
+    """An NBT whose window with GLES 2 cannot be locked (software L15184A, manager #21): the menu and an
+    application, upright and in the right colours, as where the display can be locked."""
+    print("\n=== Gate 6: a display that cannot be locked ===", flush=True)
+    sup = unit.sup
+    drive.open_manager(sup)
+    locked = unit.still("locked_manager")
+    drive.main_menu(sup)
+    check(wait_until(lambda: not drive.gui_live(sup), 15.0), "the manager closed, its display with it")
+    ssh_ok(sup, "echo configs=565l,8880g > /dev/shmem/sim-kd.conf")
+    try:
+        drive.open_manager(sup)
+        menu = unit.still("nolock_manager")
+        points = changed(locked, menu)
+        check(drive.gui_live(sup) and points < 3000, f"the manager opens with the same picture ({points} points differ)")
+        check(re.search(r"car screen: WAL id 0x1290 \(GLES config 2, 32-bit", unit.read(drive.DEBUG_LOG)) is not None,
+              "drawn with GLES, as its log says")
+        if not app:
+            print("NOT CHECKED: an application; there is none here", flush=True)
+            return
+        phone = SimPhone(sup)
+        phone.trust()
+        name = next(iter(phone.apps()))
+        try:
+            drive.open_app(sup, name)
+        except RuntimeError as exc:
+            if not known.of_manager(known.NO_LOCK, version, "nbt"):
+                raise
+            print(f"KNOWN PROBLEM of NBT Manager {version} ({known.NO_LOCK}): {str(exc).splitlines()[0]}", flush=True)
+            drive.main_menu(sup)
+            return
+        time.sleep(3.0)
+        picture = unit.shot(f"nolock_{name}")
+        drawn = drive.running(sup, name) and changed(menu, picture) > 50000
+        said = [line for line in phone.app_log(name).splitlines() if "display:" in line]
+        check(drawn and any("GLES config 2" in line for line in said), f"{name} runs, its picture is there: {said[-1:]}")
+        drive.leave_app(sup, lambda: not drive.running(sup, name))
+        check(wait_until(lambda: not drive.running(sup, name), 10.0), "and it is left as ever")
+        drive.main_menu(sup)
+        unit.alive("after it")
+    finally:
+        ssh_ok(sup, "rm -f /dev/shmem/sim-kd.conf")
+
+
 def snapshot(unit: Unit) -> None:
-    print("\n=== Gate 6: a snapshot with iDrive ===", flush=True)
+    print("\n=== Gate 7: a snapshot with iDrive ===", flush=True)
     sup = unit.sup
 
     def page(name: str) -> list[bytes]:
@@ -241,7 +285,9 @@ def main() -> int:
         starts(unit)
         menus(unit)
         the_manager(unit, release, app)
-        focus_lasts(unit, release_info(release)[1].get("version", "?"))
+        version = release_info(release)[1].get("version", "?")
+        focus_lasts(unit, version)
+        no_lock(unit, version, app)
         snapshot(unit)
         print(f"\nALL NBT IDRIVE GATES PASSED (NBT Manager {release_info(release)[1].get('version', '?')})", flush=True)
         return 0

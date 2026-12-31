@@ -28,7 +28,8 @@ z values of the unit's windows are not known and are chosen to leave room betwee
   (`visibility changed`, `zorder changed`, `NEW WINDOW DATA`, `destroyed`).
 - A client that ends without destroying its window loses it.
 - EGL: configs 565 and 8888 with `EGL_KHR_lock_surface`; a locked surface cannot be current or
-  swapped; the bitmap is top-down. GLES: `glClearColor`, `glClear`, `glFinish`.
+  swapped; the bitmap is top-down. GLES: `glClear`, and one
+  textured rectangle through the unit's own ContentShader binaries, no shader compiler.
 
 ## Test controls
 
@@ -43,8 +44,8 @@ sim-wal sim wake                      # WalServer's "wake up" notice
 
 | Key | Effect |
 | --- | --- |
-| `configs=565lg,8888l` | The EGL configs offered: `565`, `8888` or `8880`, then `l` (lockable), `g` (GLES 2) |
-| `fail=<step>` | That step refuses: `kdinit`, `eglinit`, `window`, `surface`, `lock`, `swap` |
+| `configs=565lg,8888l` | The EGL configs offered: `565`, `8888` or `8880`, then `l` (lockable), `g` (GLES 2). `565l,8880g`: a unit whose GLES window cannot be locked (L15184A) |
+| `fail=<step>` | That step refuses: `kdinit`, `eglinit`, `window`, `surface`, `lock`, `swap`, `shader`, `link`, `draw` |
 | `hang=<step>` | That step never returns |
 | `swap_needs_context=1` | `eglSwapBuffers` refuses without a current context |
 
