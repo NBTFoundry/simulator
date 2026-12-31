@@ -22,7 +22,8 @@ tools/manager_gate.py builds it), a published version (--version), or files
 tools/simulator_check.py): its release workflow signs nothing without it, nor after a source
 changed. Only for a full check of the checkout's HEAD, committed, with ../sdk at its sdk.ref, by a
 simulator that is committed and pushed: the record names its commit and the digest of its known
-problems, and every step that passed only when done again, with how it failed at first.
+problems, and every step that passed only when done again, with how it failed at first. A step
+that left something out ("SKIPPED", "NOT CHECKED" in its log) has then failed.
 
 --targets leaves units out. A build for the EntryNav2 needs NBT_TOOLCHAIN.
 
@@ -45,6 +46,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,7 +61,7 @@ NAMES = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
 # The two emulated units (ARM) are slow: their sweep goes to two units each. One has the applications
 # the checks after them need, with those checks; the other has the rest one by one, and on the
 # EntryNav2 the manager's pages in every language (which need Gauges).
-AFTER = {"evo": ["--only", "doom,gauges,drive-view"],
+AFTER = {"evo": ["--only", "doom,gauges,drive-view", "--checks", "left aside,finger,number keys,interruptions,languages,stall"],
          "entrynav2": ["--only", "doom,gauges", "--checks", "left aside,finger,number keys,interruptions,stall,welcome"]}
 APPS = {"evo": ["--without", "doom,gauges,drive-view", "--checks", "welcome"],
         "entrynav2": ["--without", "doom", "--checks", "languages", "--languages"]}
@@ -134,22 +136,35 @@ def earlier(out: str) -> dict:
     return found
 
 
-def again(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
+# How a check says that it did not look: a line of its own, or the end of its summary.
+LEFT_OUT = re.compile(r"^\s*(?:summary: )?(?:SKIP(?:PED)?\b|NOT CHECKED\b|not checked:)|; not checked:")
+
+
+def left_out(log: str) -> str:
+    """What the step did not check, "" when nothing: its log's first line that says so."""
+    with open(log, encoding="utf-8", errors="replace") as fh:
+        return next((" ".join(line.split())[:200] for line in fh if LEFT_OUT.search(line)), "")
+
+
+def again(name: str, command: list[str], env: dict[str, str], out: str,
+          strict: bool = False) -> tuple[str, bool, float, str]:
     """A step that failed: it passes when it does so several times in a row."""
     times, first = (2 if name.endswith(("-sweep", "-apps")) else 3), 1
     while os.path.exists(os.path.join(out, f"{name}-again{first}.log")):
         first += 1
     total = 0.0
     for n in range(first, first + times):
-        _, passed, minutes, log = step(f"{name}-again{n}", command, env, out)
+        _, passed, minutes, log = step(f"{name}-again{n}", command, env, out, strict)
         total += minutes
         if not passed:
             break
     return name, passed, total, log
 
 
-def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[str, bool, float, str]:
-    """One step, its output in <out>/<name>.log: (name, passed, minutes, log)."""
+def step(name: str, command: list[str], env: dict[str, str], out: str,
+         strict: bool = False) -> tuple[str, bool, float, str]:
+    """One step, its output in <out>/<name>.log: (name, passed, minutes, log). `strict`: one that left
+    something out has not passed."""
     log = os.path.join(out, f"{name}.log")
     # Its temporary files on the cache's disk: /tmp is often memory, small and shared with everything
     # else that runs, and was full in the middle of a check. A short path: sockets go there too.
@@ -160,8 +175,14 @@ def step(name: str, command: list[str], env: dict[str, str], out: str) -> tuple[
     with open(log, "w", encoding="utf-8") as fh:
         rc = subprocess.run(command, env=env, cwd=os.path.join(out, "simulator"), stdout=fh, stderr=subprocess.STDOUT).returncode
     minutes = (time.monotonic() - start) / 60.0
-    print(f"release-check: {name} {'passed' if rc == 0 else 'FAILED'} ({minutes:.1f} min)", flush=True)
-    return name, rc == 0, minutes, log
+    passed = rc == 0 and not (strict and left_out(log))
+    print(f"release-check: {name} {'passed' if passed else 'FAILED'} ({minutes:.1f} min)", flush=True)
+    return name, passed, minutes, log
+
+
+def passed_before(row: tuple[str, bool, float, str], strict: bool) -> bool:
+    """Whether a step of the check gone on with (--again) stands; it may have run without --record."""
+    return row[1] and not (strict and left_out(row[3]))
 
 
 def last_line(log: str, *marks: str) -> str:
@@ -265,6 +286,8 @@ def run(args: argparse.Namespace) -> int:
     given = {"evo": args.evo_release, "nbt": args.nbt_release, "entrynav2": args.entrynav2_release}
     if not args.version and not before:
         _manager_gate().check_settings([t for t in targets if not given[t]])
+    if args.record and not paths.has_idrive(os.path.join(paths.CACHE_ROOT, "nbt")):
+        raise SystemExit("release-check: --record needs iDrive in the image of NBT (README)")
     for target in targets:
         old_image(target, os.path.join(full if target == "evo" else paths.CACHE_ROOT, target))
     out = os.path.abspath(args.out or os.path.join(paths.CACHE_ROOT, "release-check", time.strftime("%Y%m%d-%H%M%S")))
@@ -294,8 +317,8 @@ def run(args: argparse.Namespace) -> int:
 
     def one(name: str, command: list[str], env: dict[str, str]) -> tuple[str, bool, float, str]:
         if name not in done:
-            return step(name, command, env, out)
-        return done[name] if done[name][1] else again(name, command, env, out)
+            return step(name, command, env, out, args.record)
+        return done[name] if passed_before(done[name], args.record) else again(name, command, env, out, args.record)
 
     def check_unit(target: str) -> list[tuple[str, bool, float, str]]:
         release = found[target]
@@ -377,6 +400,9 @@ def run(args: argparse.Namespace) -> int:
         summary = summary_of(log)
         if "-again" in os.path.basename(log):
             summary = f"failed at first ({name}.log), then done again several times: {summary}"
+        missing = "" if passed else left_out(log)
+        if missing:
+            summary = f"left something out: {missing.replace('|', '/')}; {summary}"
         lines.append(f"| {name} | {'pass' if passed else '**FAIL**'} | {minutes:.1f} | {summary} |")
     ok = all(passed for _, passed, _, _ in results)
     lines += ["", "PASSED" if ok else "FAILED", ""]

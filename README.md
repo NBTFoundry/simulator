@@ -129,7 +129,8 @@ when everything passed.
 
 `--record` needs the simulator committed and on `origin/main`: the report and the record name its
 commit, the digest of its known problems, and each step that passed only when done again with how
-it failed at first. The manager's release refuses such a step on NBT EVO unless it is explained.
+it failed at first. A step that left something out (`SKIPPED` or `NOT CHECKED` in its log) fails
+then. The manager's release refuses such a step on NBT EVO unless it is explained.
 
 **Known problems** of releases, applications' and the manager's, are in
 [host/nbtsim/known-problems.json](host/nbtsim/known-problems.json): shown in the report, they do not

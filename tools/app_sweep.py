@@ -353,6 +353,17 @@ CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "
 BESIDE = 45  # its port, after the unit's own
 
 
+# The units each check is for; on another there is nothing to look at.
+FOR = {"left aside": ("nbt", "entrynav2"), "finger": ("evo",), "number keys": ("evo",), "stall": ("evo", "nbt"),
+       "welcome": ("evo",)}
+
+
+def not_checked(said: dict[str, str], target: str) -> list[str]:
+    """The checks asked for that did not look, though this unit has what they look at: the application
+    they need is missing, or iDrive is. release-check --record does not let one pass."""
+    return [name for name, line in said.items() if not line and target in FOR.get(name, (target,))]
+
+
 def one_line(name: str, check: Callable[[], str]) -> str:
     """A check after the applications: what it says, also when it breaks off; the report is written all the same."""
     try:
@@ -594,10 +605,14 @@ def main() -> int:
     kwargs = {"cache_root": args.cache_root} if args.cache_root else {}
     sup = SimSupervisor(target, profile="sweep2" if args.beside else "sweep", fresh_overlay=True, headless_gpu=True,
                         ssh_port=args.ssh_port or target.default_ssh_port + (BESIDE if args.beside else 0), **kwargs)
-    after = lambda name, check: one_line(name, check) if name in checks else ""  # noqa: E731
+    def after(name: str, check: Callable[[], str]) -> None:
+        if name in checks:
+            said[name] = one_line(name, check)
+
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
-    filled = left = touched = keys = broken = language = stalled = welcomed = ""
+    said: dict[str, str] = {}
+    filled = ""
     start_alone(sup)
     try:
         if not wait_for_ssh(target.default_ssh_host, sup.ssh_port, target.default_ssh_user,
@@ -661,13 +676,13 @@ def main() -> int:
                 print(f"  {row}", flush=True)
                 rows.append(row)
             if rows:
-                left = after("left aside", lambda: left_aside(sup, rows, manager))
-                touched = after("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
-                keys = after("number keys", lambda: number_key(sup, phone, rows, entry))
-                broken = after("interruptions", lambda: interrupted(sup, phone, rows, manager, out))
-                language = after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
-                stalled = after("stall", lambda: stood_still(sup, manager))
-                welcomed = after("welcome", lambda: back_in_the_car(sup, phone, rows, entry))
+                after("left aside", lambda: left_aside(sup, rows, manager))
+                after("finger", lambda: finger_behind(sup, phone, rows, manager, entry))
+                after("number keys", lambda: number_key(sup, phone, rows, entry))
+                after("interruptions", lambda: interrupted(sup, phone, rows, manager, out))
+                after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
+                after("stall", lambda: stood_still(sup, manager))
+                after("welcome", lambda: back_in_the_car(sup, phone, rows, entry))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
         finally:
@@ -681,7 +696,9 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
-    for line in filter(None, (left, touched, keys, broken, language, stalled, welcomed)):
+    for name in not_checked(said, args.target):
+        print(f"NOT CHECKED: {name}: this unit or the applications tried have not what it needs", flush=True)
+    for line in filter(None, said.values()):
         summary.append(line)
         ok = ok and "FAILED" not in line
     if args.fill:

@@ -1661,6 +1661,36 @@ class TestReleaseCheck(unittest.TestCase):
             with open(log, encoding="utf-8") as fh:
                 self.assertEqual(fh.read().strip(), os.path.join(folder, "cache", "tmp"))
 
+    def test_what_a_step_left_out_is_no_pass_to_record(self) -> None:
+        """With --record a skipped check has failed (1 Jan 2027: one could be recorded as passed)."""
+        from nbtsim import paths, release_check
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(paths, "CACHE_ROOT", os.path.join(folder, "cache")):
+            os.mkdir(os.path.join(folder, "simulator"))
+            for text, out in (("ok 1\nsummary: SKIPPED, a release from before the guard", True),
+                              ("SKIPPED: this image has no iDrive", True), ("SKIP: no Evo release at x", True),
+                              ("  not checked: 0.59.0 takes no patches", True), ("NOT CHECKED: welcome: x", True),
+                              ("ALL PASSED; not checked: its picture", True),
+                              ("self test: 42 passed, 1 failed, 5 skipped", False), ("ok: the skipped line is there", False)):
+                said = [sys.executable, "-c", f"print({text!r})"]
+                for strict in (False, True):
+                    row = release_check.step("left-out", said, dict(os.environ), folder, strict)
+                    self.assertEqual(row[1], not (strict and out), text)
+                    self.assertEqual(release_check.passed_before(row, strict), row[1])
+                self.assertEqual(release_check.passed_before((*row[:1], True, *row[2:]), True), not out, text)
+                self.assertEqual(release_check.again("left-out", said, dict(os.environ), folder, True)[1], not out, text)
+
+    def test_a_sweep_says_which_check_did_not_look(self) -> None:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import app_sweep
+        said = dict.fromkeys(app_sweep.CHECKS, "")
+        for target, missing in (("evo", ["finger", "number keys", "interruptions", "languages", "stall", "welcome"]),
+                                ("nbt", ["left aside", "interruptions", "languages", "stall"]),
+                                ("entrynav2", ["left aside", "interruptions", "languages"])):
+            self.assertEqual(app_sweep.not_checked(said, target), missing)
+        self.assertEqual(app_sweep.not_checked({"welcome": "welcome: OK", "finger": ""}, "evo"), ["finger"])
+        self.assertEqual(app_sweep.not_checked({}, "evo"), [])
+
     def test_the_two_parts_of_a_sweep_leave_nothing_out(self) -> None:
         from nbtsim import release_check
         sys.path.insert(0, os.path.join(ROOT, "tools"))
