@@ -3,7 +3,8 @@
 """NBT's own iDrive (HmiMain3D, x86) in the simulator, and an NBT Manager release in it: started,
 its menus and the controller, the car's values it takes, the manager opened from Multimedia, an
 application installed, opened and left, the manager opened a dozen times, both on a display that
-cannot be locked, a snapshot. About three minutes.
+cannot be locked, the menu on a unit that keeps a hidden video window behind iDrive, a snapshot.
+About three minutes.
 
 Needs the image with iDrive (./setup.sh --qnx DIR --psdzdata DIR):
 
@@ -243,8 +244,47 @@ def no_lock(unit: Unit, version: str, app: str) -> None:
         ssh_ok(sup, "rm -f /dev/shmem/sim-kd.conf")
 
 
+def video_behind(unit: Unit, version: str) -> None:
+    """An NBT that keeps its early video's window, hidden, behind iDrive (software M15392A, installer #4):
+    the menu has its place in front of iDrive, and leaves it to a camera shown in that window."""
+    print("\n=== Gate 7: a hidden video window behind iDrive ===", flush=True)
+    sup = unit.sup
+
+    def ours() -> str:
+        found = [line for line in ssh_ok(sup, "sim-wal sim list").splitlines() if "WAL 0x1290 " in line]
+        return found[0] if found else ""
+
+    def windows(*those: str) -> None:
+        for one in those:
+            ssh_ok(sup, f"sim-wal sim {one}")
+
+    windows("window 0x100 256 1", "window 0x400 300 0", "destroy 0x41c", "destroy 0x41d")
+    try:
+        try:
+            drive.open_manager(sup)
+            shown = wait_until(lambda: "z=255 visible=1" in ours(), 15.0)
+        except RuntimeError:
+            shown = False
+        if not shown and known.of_manager(known.BEHIND, version, "nbt"):
+            print(f"KNOWN PROBLEM of NBT Manager {version} ({known.BEHIND}): {ours()}", flush=True)
+            return
+        check(shown, f"the manager's window just in front of iDrive: {ours()}")
+        menu = unit.still("behind_manager")
+        ssh_ok(sup, "sim-wal sim window 0x400 300 1")
+        check(wait_until(lambda: "visible=0" in ours(), 5.0), "a camera in that window: the manager makes way")
+        ssh_ok(sup, "sim-wal sim window 0x400 300 0")
+        check(wait_until(lambda: "z=255 visible=1" in ours(), 20.0), "the camera gone: the manager is back")
+        points = changed(menu, unit.still("behind_manager_again"))
+        check(points < 3000, f"with the same picture ({points} points differ)")
+    finally:
+        windows("window 0x100 5 1", "window 0x400 1 0", "window 0x41d 2 0", "window 0x41c 3 0")
+        drive.main_menu(sup)
+        wait_until(lambda: not drive.gui_live(sup), 15.0)
+    unit.alive("after it")
+
+
 def snapshot(unit: Unit) -> None:
-    print("\n=== Gate 7: a snapshot with iDrive ===", flush=True)
+    print("\n=== Gate 8: a snapshot with iDrive ===", flush=True)
     sup = unit.sup
 
     def page(name: str) -> list[bytes]:
@@ -288,6 +328,7 @@ def main() -> int:
         version = release_info(release)[1].get("version", "?")
         focus_lasts(unit, version)
         no_lock(unit, version, app)
+        video_behind(unit, version)
         snapshot(unit)
         print(f"\nALL NBT IDRIVE GATES PASSED (NBT Manager {release_info(release)[1].get('version', '?')})", flush=True)
         return 0

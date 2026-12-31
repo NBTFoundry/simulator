@@ -131,5 +131,26 @@
     "targets": ["nbt"],
     "problem": "an application on an NBT whose display cannot be locked",
     "why": "its display is opened by locking only; the application says there is no window and ends"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.59.1",
+    "targets": ["nbt"],
+    "problem": "the menu on an NBT with a hidden video window behind iDrive",
+    "why": "it looks for a place behind every video window, and finds none"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.60.4",
+    "targets": ["nbt"],
+    "problem": "the menu on an NBT with a hidden video window behind iDrive",
+    "why": "it looks for a place behind every video window, and finds none"
+  },
+  {
+    "app": "nbt-manager",
+    "version": "0.60.5",
+    "targets": ["nbt"],
+    "problem": "the menu on an NBT with a hidden video window behind iDrive",
+    "why": "it looks for a place behind every video window, and finds none"
   }
 ]
