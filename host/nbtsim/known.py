@@ -20,8 +20,13 @@ SLOW_DISK = "a disk that takes its time"  # slow_disk.py
 NO_LOCK = "an application on an NBT whose display cannot be locked"  # tests/verify_nbt_idrive.py
 BEHIND = "the menu on an NBT with a hidden video window behind iDrive"  # tests/verify_nbt_idrive.py
 INTERRUPTED = "ends as the car gives the screen back"  # interrupt.py
+BLACK = "no picture"
+CRASHED = "crash reports"
+STAYS = "cannot be left with BACK"
+# The phone's own pages take BACK, and the simulator has no phone to take them to an end.
+KEEPS_BACK = ("android-auto",)
 PROBLEMS = ("not installed", "not started", "ended by itself", "starves the unit", "not heard",
-            "driver's source not back", "check broke off", FOCUS, ASIDE, FINGER, STALL, INTERRUPTED, NO_LOCK,
+            "driver's source not back", "check broke off", BLACK, CRASHED, STAYS, FOCUS, ASIDE, FINGER, STALL, INTERRUPTED, NO_LOCK,
             BEHIND, SLOW_DISK)
 LITTLE = 4.0  # seconds for the sweep's work at iDrive's priority; 0.1 to 0.8 beside an application that leaves it room
 VERSION = re.compile(r"-(\d+(?:\.\d+)+)(?:-x86|-entrynav2)?\.nbt$")
@@ -69,6 +74,12 @@ def problems(row: dict) -> list[str]:
     if not row["started"]:
         return ["not started"]
     found = [] if row["running"] else ["ended by itself"]
+    if row["running"] and not row.get("picture", True):
+        found.append(BLACK)
+    if row.get("crashes"):
+        found.append(CRASHED)
+    if row["running"] and not row.get("stopped", "-") and not row.get("broke_off") and row["app"] not in KEEPS_BACK:
+        found.append(STAYS)
     if row["low"] is None or row["low"] > LITTLE:
         found.append("starves the unit")
     if row["unheard"] > row["sound"]:

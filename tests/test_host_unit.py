@@ -1868,6 +1868,50 @@ class TestReleaseCheck(unittest.TestCase):
 
         self.assertIn("finger: FAILED, the check broke off: ValueError", app_sweep.one_line("finger", breaks))
 
+    def test_a_manager_that_ended_by_itself_fails_the_sweep(self) -> None:
+        # The log of a check of 24 Dec 2026 that passed (0.56.0, NBT EVO).
+        from nbtsim.manager_end import Watch, ends
+        log = ["700.100 launcher[28528664] GUI ready after 100 ms\n780.000 gui[28626972] screen apps -> settings\n",
+               "785.121 gui[28626972] worker channel lost; closing so the launcher restarts both\n"
+               "785.158 gui[28626972] exit (worker channel lost), status 1\n"
+               "785.211 launcher[28528664] worker exited with status 1\n"
+               "785.257 launcher[28528664] crash report manager: 1 in slot 0 (manager GUI exited with status 1)\n"
+               "785.281 launcher[28528664] manager GUI exited with status 1; restart in 500 ms\n",
+               "790.000 launcher[28528664] GUI ready after 101 ms\n799.0 worker[9] worker terminated by signal 15\n"]
+        self.assertEqual(ends(log[0] + log[2]), [])
+        self.assertIn("launcher crash report manager: 1 in slot 0 (manager GUI exited with status 1)", ends(log[1]))
+        for line in ("1.0 launcher[2] manager GUI heartbeat or lease lost; restart in 500 ms",
+                     "1.0 launcher[2] manager GUI not ready within 5 s; restart in 500 ms",
+                     "1.0 gui[3] car screen: swap did not return within 2000 ms; the GUI ends"):
+            self.assertEqual(len(ends(line)), 1, line)
+        steps = iter(log)
+        watch = Watch(lambda: "", lambda end: next(steps))
+        watch.start()
+        watch.after("gauges")
+        self.assertIn("manager: OK", watch.verdict())
+        watch.after("doom")
+        watch.after("stall")
+        self.assertIn("manager: FAILED, it ended by itself (doom: gui worker channel lost", watch.verdict())
+        self.assertNotIn("stall", watch.verdict())
+        listed = Watch(lambda: "", lambda end: log[1])
+        listed.after("slow disk", known=True)
+        self.assertEqual(listed.found, [])
+
+    def test_an_application_in_black_or_with_crashes_or_that_stays_fails_the_sweep(self) -> None:
+        from nbtsim import known
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import app_sweep
+        good = {"package": "doom-1.6.0.nbt", "app": "doom", "installed": True, "started": True, "running": True,
+                "picture": True, "crashes": 0, "sound": 0, "unheard": 0, "source_back": None, "low": 0.3,
+                "stopped": "BACK", "broke_off": False, "other_unit": False}
+        self.assertEqual(known.problems(good), [])
+        for other, problem in (({"picture": False}, known.BLACK), ({"crashes": 3}, known.CRASHED),
+                               ({"stopped": ""}, known.STAYS)):
+            self.assertEqual(known.problems({**good, **other}), [problem])
+            self.assertFalse(app_sweep.apps_summary([{**good, **other}], "evo")[0])
+        self.assertEqual(known.problems({**good, "app": "android-auto", "stopped": ""}), [])
+        self.assertEqual(known.problems({**good, "running": False, "picture": False, "stopped": ""}), ["ended by itself"])
+
     def test_which_application_takes_the_touch_screen(self) -> None:
         import struct
         from nbtsim.finger import takes_touch

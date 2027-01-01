@@ -51,7 +51,8 @@ an application is heard only through a connection of its own, as in a car ("not 
 report: what it played without one), and the music's must be there again after it.
 
 Exit status 0 when every application installed, started, still ran at the end, was heard if it
-played, gave the driver's source back and starved nothing, the one left with MENU came back when
+played, had a picture, left no crash report, went with BACK, gave the driver's source back and
+starved nothing, the manager never ended by itself (host/nbtsim/manager_end.py), the one left with MENU came back when
 asked and only then, no finger or number key reached iDrive behind one, the manager spoke iDrive's language, the menu outlived a unit that stood still,
 and the self test (when run) passed all but what the simulator cannot give. A problem listed in
 host/nbtsim/known-problems.json is shown and does not count.
@@ -72,6 +73,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
+from nbtsim.manager_end import Watch  # noqa: E402
 from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_info, ssh_rc  # noqa: E402
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
@@ -351,6 +353,7 @@ def leaves(row: dict) -> bool:
 
 
 CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall", "slow disk", "welcome")
+ENDS_KNOWN = {"stall": known.STALL, "slow disk": known.SLOW_DISK}  # steps whose listed problem ends the manager
 BESIDE = 45  # its port, after the unit's own
 
 
@@ -621,7 +624,9 @@ def main() -> int:
     def after(name: str, check: Callable[[], str]) -> None:
         if name in checks:
             said[name] = one_line(name, check)
+            watch.after(name, name in ENDS_KNOWN and known.of_manager(ENDS_KNOWN[name], manager, args.target))
 
+    watch = Watch(lambda: drive.log_end(sup), lambda end: drive.log_since(sup, end))
     rows: list[dict] = []
     tested: tuple[list[str], str] = (["not run"], "self test: not run")
     said: dict[str, str] = {}
@@ -660,8 +665,10 @@ def main() -> int:
         phone = SimPhone(sup)
         try:
             phone.trust()
+            watch.start()
             if args.self_test:
                 tested = self_test(sup, phone, out, entry)
+                watch.after("self test")
                 if packages and not back_to_apps(sup):
                     print("app_sweep: the manager did not come back to its Apps list", flush=True)
             for package in packages:
@@ -687,6 +694,7 @@ def main() -> int:
                             ended = False
                         row["note"] += "; ended by the sweep" if ended else "; could not be ended"
                 print(f"  {row}", flush=True)
+                watch.after(row["app"] if row["app"] != "?" else row["package"])
                 rows.append(row)
             if rows:
                 after("left aside", lambda: left_aside(sup, rows, manager))
@@ -699,6 +707,7 @@ def main() -> int:
                 after("welcome", lambda: back_in_the_car(sup, phone, rows, entry))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))
+                watch.after("fill")
         finally:
             phone.close()
         log = drive.manager_log(sup)
@@ -710,6 +719,8 @@ def main() -> int:
     print(f"app_sweep: {out}", flush=True)
     ok, line = apps_summary(rows, args.target)
     summary = [line] if packages else []
+    summary.append(watch.verdict())
+    ok = ok and not watch.found
     for name in not_checked(said, args.target):
         print(f"NOT CHECKED: {name}: this unit or the applications tried have not what it needs", flush=True)
     for line in filter(None, said.values()):
