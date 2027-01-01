@@ -244,11 +244,18 @@ def no_lock(unit: Unit, version: str, app: str) -> None:
         ssh_ok(sup, "rm -f /dev/shmem/sim-kd.conf")
 
 
-def video_behind(unit: Unit, version: str) -> None:
-    """An NBT that keeps its early video's window, hidden, behind iDrive (software M15392A, installer #4):
-    the menu has its place in front of iDrive, and leaves it to a camera shown in that window."""
-    print("\n=== Gate 7: a hidden video window behind iDrive ===", flush=True)
+# What NBTs were seen to keep hidden behind iDrive (256): M15392A its early video's window (installer #4),
+# L15184A the cameras' and videos' after a USB video (manager #21).
+BEHIND = {"0x400": ("window 0x400 300 0", "destroy 0x41c", "destroy 0x41d"),
+          "0x41c": ("window 0x41c 1052 0", "window 0x41d 1053 0", "destroy 0x400")}
+
+
+def video_behind(unit: Unit, version: str, video: str) -> None:
+    """The menu has its place in front of iDrive although `video` is hidden behind it, and leaves it to a
+    camera shown in that window."""
+    print(f"\n=== Gate 7: the hidden video window {video} behind iDrive ===", flush=True)
     sup = unit.sup
+    level = BEHIND[video][0].split()[2]
 
     def ours() -> str:
         found = [line for line in ssh_ok(sup, "sim-wal sim list").splitlines() if "WAL 0x1290 " in line]
@@ -258,7 +265,7 @@ def video_behind(unit: Unit, version: str) -> None:
         for one in those:
             ssh_ok(sup, f"sim-wal sim {one}")
 
-    windows("window 0x100 256 1", "window 0x400 300 0", "destroy 0x41c", "destroy 0x41d")
+    windows("window 0x100 256 1", *BEHIND[video])
     try:
         try:
             drive.open_manager(sup)
@@ -269,12 +276,12 @@ def video_behind(unit: Unit, version: str) -> None:
             print(f"KNOWN PROBLEM of NBT Manager {version} ({known.BEHIND}): {ours()}", flush=True)
             return
         check(shown, f"the manager's window just in front of iDrive: {ours()}")
-        menu = unit.still("behind_manager")
-        ssh_ok(sup, "sim-wal sim window 0x400 300 1")
+        menu = unit.still(f"behind_{video}")
+        ssh_ok(sup, f"sim-wal sim window {video} {level} 1")
         check(wait_until(lambda: "visible=0" in ours(), 5.0), "a camera in that window: the manager makes way")
-        ssh_ok(sup, "sim-wal sim window 0x400 300 0")
+        ssh_ok(sup, f"sim-wal sim window {video} {level} 0")
         check(wait_until(lambda: "z=255 visible=1" in ours(), 20.0), "the camera gone: the manager is back")
-        points = changed(menu, unit.still("behind_manager_again"))
+        points = changed(menu, unit.still(f"behind_{video}_again"))
         check(points < 3000, f"with the same picture ({points} points differ)")
     finally:
         windows("window 0x100 5 1", "window 0x400 1 0", "window 0x41d 2 0", "window 0x41c 3 0")
@@ -328,7 +335,8 @@ def main() -> int:
         version = release_info(release)[1].get("version", "?")
         focus_lasts(unit, version)
         no_lock(unit, version, app)
-        video_behind(unit, version)
+        for video in BEHIND:
+            video_behind(unit, version, video)
         snapshot(unit)
         print(f"\nALL NBT IDRIVE GATES PASSED (NBT Manager {release_info(release)[1].get('version', '?')})", flush=True)
         return 0
