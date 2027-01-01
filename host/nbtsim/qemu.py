@@ -339,6 +339,10 @@ class SimSupervisor:
         tail = b""
         while not self._stop_evt.is_set():
             rlist, _, _ = select.select([fd], [], [], 0.25)
+            if self.graphics_lost():
+                self._note(self.graphics_lost())
+                self.proc.kill()  # every command still waiting for the unit ends now
+                break
             if not rlist:
                 if self.proc.poll() is not None:
                     break
@@ -367,6 +371,16 @@ class SimSupervisor:
                 tail = tail.split(APPRESET_SENTINEL)[-1]
                 self._trigger_qmp_reset()
 
+    def graphics_lost(self) -> str:
+        """Why the unit has no picture any more, or "". Without a window nobody can close its
+        graphics process: it ends only by a fault (this computer's graphics card was reset), and
+        whatever draws in the unit then waits for ever."""
+        gpu = self.gpu
+        if self.stopping or not self.headless_gpu or gpu is None or gpu.proc is None or gpu.proc.poll() is None:
+            return ""
+        return (f"the simulator's graphics process ended ({gpu.proc.returncode}): {gpu.last_words()}; "
+                "not the unit's fault: see `journalctl -k` for a graphics card reset")
+
     def _note(self, text: str) -> None:
         if self._log_fp is not None:
             self._log_fp.write(f"\n[nbt-sim] {text}\n".encode("utf-8"))
@@ -390,6 +404,8 @@ class SimSupervisor:
         while time.monotonic() < deadline:
             if self.boot_count() >= min_count:
                 return
+            if self.graphics_lost():
+                raise RuntimeError(self.graphics_lost())
             if self.proc and self.proc.poll() is not None:
                 raise RuntimeError(f"QEMU stopped while the unit booted ({self.proc.returncode}): {self._last_words()}")
             time.sleep(0.2)

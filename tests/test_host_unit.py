@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -1259,6 +1260,54 @@ class TestOpenFromIdrive(unittest.TestCase):
         said = self.opened([634] * 12)
         self.assertEqual(said.count("main menu"), 3)
         self.assertIn("was not reached (iDrive at (634", said[-1])
+
+
+class TestGraphicsLost(unittest.TestCase):
+    """1 January 2027: this computer's graphics card was reset in a release check, nbt-sim-gpu died, and
+    the sweep stood for minutes on commands the unit could no longer answer."""
+
+    def setUp(self) -> None:
+        from nbtsim import qemu
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.sup = qemu.SimSupervisor(get_target("evo"), cache_root=self.folder.name, ssh_port=9)
+        gpu = GpuDaemon(shm_path="", ctrl_sock=os.path.join(self.folder.name, "gpu.sock"),
+                        log_path=os.path.join(self.folder.name, "gpu.log"))
+        with open(gpu.log_path, "w", encoding="utf-8") as log:
+            log.write("nbt-sim-gpu: amdgpu: The CS has been cancelled because the context is lost.\n")
+        gpu.proc = subprocess.Popen(["sleep", "60"])
+        self.sup.gpu = gpu
+        self.sup.proc = subprocess.Popen(["sleep", "60"], stdout=subprocess.PIPE)
+        for proc in (gpu.proc, self.sup.proc):
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+        self.addCleanup(self.sup.proc.stdout.close)
+
+    def test_the_unit_ends_with_its_graphics(self) -> None:
+        from nbtsim.manager import ssh_rc
+        reader = threading.Thread(target=self.sup._serial_loop, daemon=True)
+        reader.start()
+        time.sleep(0.4)
+        self.assertEqual(self.sup.graphics_lost(), "")
+        self.assertIsNone(self.sup.proc.poll())
+        self.sup.gpu.proc.kill()
+        self.sup.gpu.proc.wait()
+        self.assertEqual(self.sup.proc.wait(3), -9)  # a command that waits for the unit ends with it
+        reader.join(3)
+        with self.assertRaisesRegex(RuntimeError, r"graphics process ended \(-9\): .*context is lost.*journalctl"):
+            ssh_rc(self.sup, "true", timeout=10)
+        with self.assertRaisesRegex(RuntimeError, "graphics process ended"):
+            self.sup.wait_for_boot(timeout=10)
+
+    def test_not_when_it_was_meant(self) -> None:
+        self.sup.gpu.proc.kill()
+        self.sup.gpu.proc.wait()
+        self.assertNotEqual(self.sup.graphics_lost(), "")
+        self.sup.stopping = True
+        self.assertEqual(self.sup.graphics_lost(), "")
+        self.sup.stopping = False
+        self.sup.headless_gpu = False  # a window is closed by its user
+        self.assertEqual(self.sup.graphics_lost(), "")
 
 
 class TestStall(unittest.TestCase):

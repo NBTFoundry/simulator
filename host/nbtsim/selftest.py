@@ -157,6 +157,8 @@ def run(phone: SimPhone, log: Callable[[str], None] = print, timeout: float = 90
                         answered.add(app)
                     break
         except (OSError, RuntimeError) as exc:  # the manager busy: asked again in a moment
+            if phone.sup.graphics_lost():
+                raise RuntimeError(phone.sup.graphics_lost()) from exc
             errors += 1
             log(f"self test: the phone's request failed ({exc}; {phone.refused} refused so far)")
             if errors > 20:

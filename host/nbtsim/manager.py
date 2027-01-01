@@ -39,6 +39,8 @@ def ssh_rc(
         login_shell=True,
         timeout=timeout,
     )
+    if res.returncode and sup.graphics_lost():
+        raise RuntimeError(sup.graphics_lost())
     return (
         res.returncode,
         res.stdout.decode("utf-8", errors="replace").replace("\r", ""),
