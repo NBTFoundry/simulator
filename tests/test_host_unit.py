@@ -1910,6 +1910,8 @@ class TestReleaseCheck(unittest.TestCase):
             self.assertEqual(known.problems({**good, **other}), [problem])
             self.assertFalse(app_sweep.apps_summary([{**good, **other}], "evo")[0])
         self.assertEqual(known.problems({**good, "app": "android-auto", "stopped": ""}), [])
+        # A starved unit gives BACK on too late to tell, and fails for that.
+        self.assertEqual(known.problems({**good, "low": None, "stopped": ""}), ["starves the unit"])
         self.assertEqual(known.problems({**good, "running": False, "picture": False, "stopped": ""}), ["ended by itself"])
 
     def test_which_application_takes_the_touch_screen(self) -> None:

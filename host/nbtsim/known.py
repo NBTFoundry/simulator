@@ -78,7 +78,10 @@ def problems(row: dict) -> list[str]:
         found.append(BLACK)
     if row.get("crashes"):
         found.append(CRASHED)
-    if row["running"] and not row.get("stopped", "-") and not row.get("broke_off") and row["app"] not in KEEPS_BACK:
+    # An application that starves the unit keeps sim-most (priority 10) from giving BACK on: it came 22 s
+    # late, and the application went a second after it (mdeck-gauges, 1 Jan 2027). Told as starving below.
+    if (row["running"] and not row.get("stopped", "-") and not row.get("broke_off") and row["app"] not in KEEPS_BACK
+            and row["low"] is not None):
         found.append(STAYS)
     if row["low"] is None or row["low"] > LITTLE:
         found.append("starves the unit")
