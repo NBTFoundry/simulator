@@ -117,7 +117,7 @@ def menus(unit: Unit) -> None:
         ctl(sup, f"turn {step}")
         time.sleep(0.7)
     check(drive.context(sup) == before, f"two steps down and two up end where they began: {before}")
-    most = unit.read("/tmp/sim-most.log")
+    most = unit.read("/dev/shmem/sim-most.log")
     for function, what in (("515", "the time"), ("509", "the trip computer's averages")):
         check(re.search(rf"E0\.00 fn {function} op C .* -> 1 client\(s\)", most) is not None, f"it asked the car for {what}")
     unit.alive("on")

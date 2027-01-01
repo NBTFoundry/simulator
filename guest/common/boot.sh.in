@@ -234,7 +234,8 @@ fi
 
 # 4. Start display/GPU server (/dev/sim-screen + LayerManagerControl shadow)
 if test -n "$KOMBI_IP"; then sim-kombi $KOMBI_IP >/tmp/sim-kombi.log 2>&1 & fi
-sim-screen >/tmp/sim-screen.log 2>&1 &
+# The stand-ins' logs are in memory: on the disk (/tmp) a slow one stopped their services too.
+sim-screen >/dev/shmem/sim-screen.log 2>&1 &
 waitfor /dev/sim-screen 5
 if test -e /dev/sim-screen; then
     echo "[boot] sim-screen ready (/dev/sim-screen)"
@@ -256,10 +257,10 @@ fi
 # The MOST service iDrive and NBT Manager are clients of (it speaks through the unit's own
 # DSI library, so only where /opt holds it: NBT EVO's gpp library, NBT's C one).
 if test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.gpp.so.4; then
-    sim-most >/tmp/sim-most.log 2>&1 &
+    sim-most >/dev/shmem/sim-most.log 2>&1 &
     echo "[boot] started sim-most (DSYSMOSTServer)"
 elif test -x /proc/boot/sim-most -a -r /opt/sys/lib/libsys_dsi_base.so.2; then
-    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-most >/tmp/sim-most.log 2>&1 &
+    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-most >/dev/shmem/sim-most.log 2>&1 &
     echo "[boot] started sim-most (DSYSMOSTServer)"
 fi
 # Sound on NBT: io-audio on the PC's AC97 card (libasound programs).
@@ -271,7 +272,7 @@ fi
 # The audio router's stand-in (NBT EVO: A2I inputs under /dev/io-amp, played to the host)
 # and the unit's own dev-libasound on it, as the car starts it (libasound programs).
 if test -x /proc/boot/sim-ioamp; then
-    sim-ioamp >/tmp/sim-ioamp.log 2>&1 &
+    sim-ioamp >/dev/shmem/sim-ioamp.log 2>&1 &
     waitfor /dev/io-amp 5
     echo "[boot] started sim-ioamp (/dev/io-amp)"
     if test -x /opt/mm/bin/dev-libasound -a -r /opt/mm/lib/liba2i_client.so; then
@@ -286,7 +287,7 @@ SETTINGS=/opt/sys/lib/libsys_data_prj_nbt_systemsettings_srvconf.so
 if test -x /proc/boot/sim-syset -a -r $SETTINGS -a -x /opt/hmi/bin/HmiMain3D; then
     LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-coding make >/tmp/sim-coding.log 2>&1
     echo "[boot] coding: $(cat /tmp/sim-coding.log)"
-    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-syset >/tmp/sim-syset.log 2>&1 &
+    LD_LIBRARY_PATH=/opt/sys/lib:$LD_LIBRARY_PATH sim-syset >/dev/shmem/sim-syset.log 2>&1 &
     echo "[boot] started sim-syset (SysetService)"
 elif test -x /proc/boot/sim-coding -a -r /opt/hmi/lib/libhmicoding.so; then
     sim-coding make >/tmp/sim-coding.log 2>&1

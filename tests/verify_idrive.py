@@ -140,7 +140,7 @@ def main() -> int:
         gl_stats = ssh_rc(sup, "cat /tmp/sim-gl.*.log", timeout=120.0)[1]
         most = ssh_ok(sup, "sim-most ctl status", timeout=120.0)
         most_values = most
-        most_log = ssh_ok(sup, "cat /tmp/sim-most.log", timeout=120.0)
+        most_log = ssh_ok(sup, "cat /dev/shmem/sim-most.log", timeout=120.0)
         trace = ssh_ok(sup, "cat /tmp/hmi-trace.log", timeout=300.0)
         slog = ssh_ok(sup, "sloginfo", timeout=120.0)
         with open(os.path.join(shot_dir, "idrive_hmi_trace.log"), "w", encoding="utf-8") as fh:
@@ -273,7 +273,7 @@ def main() -> int:
         def smoke(connection: str) -> tuple[str, dict, dict]:
             before = sup.gpu.audio()
             out = ssh_ok(sup, f"{connection}LD_LIBRARY_PATH=/opt/mm/lib:$LD_LIBRARY_PATH audio-smoke 1 1000; "
-                              "sim-most ctl conn list; sim-ioamp status; cat /tmp/sim-ioamp.log", timeout=120.0)
+                              "sim-most ctl conn list; sim-ioamp status; cat /dev/shmem/sim-ioamp.log", timeout=120.0)
             time.sleep(1.0)
             return out, before, sup.gpu.audio()
 

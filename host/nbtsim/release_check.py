@@ -61,8 +61,10 @@ NAMES = {"evo": "NBT EVO", "nbt": "NBT", "entrynav2": "EntryNav2"}
 # The two emulated units (ARM) are slow: their sweep goes to two units each. One has the applications
 # the checks after them need, with those checks; the other has the rest one by one, and on the
 # EntryNav2 the manager's pages in every language (which need Gauges).
-AFTER = {"evo": ["--only", "doom,gauges,drive-view", "--checks", "left aside,finger,number keys,interruptions,languages,stall"],
-         "entrynav2": ["--only", "doom,gauges", "--checks", "left aside,finger,number keys,interruptions,stall,welcome"]}
+AFTER = {"evo": ["--only", "doom,gauges,drive-view", "--checks",
+                 "left aside,finger,number keys,interruptions,languages,stall,slow disk"],
+         "entrynav2": ["--only", "doom,gauges", "--checks",
+                       "left aside,finger,number keys,interruptions,stall,slow disk,welcome"]}
 APPS = {"evo": ["--without", "doom,gauges,drive-view", "--checks", "welcome"],
         "entrynav2": ["--without", "doom", "--checks", "languages", "--languages"]}
 LOCK = f"/tmp/user/{os.getuid()}/nbt-qnx-vm.lock"

@@ -34,7 +34,8 @@ iDrive's language is then changed in its own settings, which the manager must fo
 also opens the manager's pages in all thirteen languages and finds the texts that have no room, the
 pictures in languages/index.html (host/nbtsim/languages.py).
 On NBT EVO and NBT the unit then stands still for some seconds, which the menu must outlive
-(host/nbtsim/stall.py).
+(host/nbtsim/stall.py), and its disk answers only now and then while the knob is turned
+(host/nbtsim/slow_disk.py).
 
 Without packages: the newest release of every application in the public catalog
 (--catalog) for the target's platform, downloaded and checked (SHA-256) into
@@ -75,7 +76,7 @@ from nbtsim.manager import LAUNCHER, bootstrap_manager, newest_release, release_
 from nbtsim.phone import SimPhone, ctl, install_package, wait_for  # noqa: E402
 from nbtsim.qemu import AlreadyRunning, SimSupervisor  # noqa: E402
 from nbtsim import (aside, catalog, drive, fill, finger, interrupt, known, languages, number_keys, selftest,  # noqa: E402
-                    stall, update, welcome)
+                    slow_disk, stall, update, welcome)
 from nbtsim.drive import DEBUG_LOG, back_to_apps, gui_live, open_manager, shown_screen  # noqa: E402
 from nbtsim.ssh_util import wait_for_ssh  # noqa: E402
 from nbtsim.targets import get_target  # noqa: E402
@@ -349,12 +350,13 @@ def leaves(row: dict) -> bool:
     return bool(row["running"] and row["stopped"] and not row.get("broke_off"))
 
 
-CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall", "welcome")
+CHECKS = ("left aside", "finger", "number keys", "interruptions", "languages", "stall", "slow disk", "welcome")
 BESIDE = 45  # its port, after the unit's own
 
 
 # The units each check is for; on another there is nothing to look at.
 FOR = {"left aside": ("nbt", "entrynav2"), "finger": ("evo",), "number keys": ("evo",), "stall": ("evo", "nbt"),
+       "slow disk": ("evo", "nbt"),
        "welcome": ("evo",)}
 
 
@@ -480,6 +482,17 @@ def stood_still(sup: SimSupervisor, manager: str) -> str:
     if wrong and known.of_manager(known.STALL, manager, sup.target.id):
         return f"stall: known problem of NBT Manager {manager}: {wrong}"
     return f"stall: FAILED, {wrong}" if wrong else "stall: OK, the menu outlives it"
+
+
+def disk_slow(sup: SimSupervisor, manager: str) -> str:
+    """NBT EVO and NBT: the manager on a unit whose disk takes its time (slow_disk.py); one line."""
+    if sup.target.os == "linux":
+        return ""
+    print("\n== the unit's disk takes its time", flush=True)
+    wrong = slow_disk.check(sup)
+    if wrong and known.of_manager(known.SLOW_DISK, manager, sup.target.id):
+        return f"slow disk: known problem of NBT Manager {manager}: {wrong}"
+    return f"slow disk: FAILED, {wrong}" if wrong else "slow disk: OK, the menu stays and takes the knob"
 
 
 def back_in_the_car(sup: SimSupervisor, phone: SimPhone, rows: list[dict], entry: int) -> str:
@@ -682,6 +695,7 @@ def main() -> int:
                 after("interruptions", lambda: interrupted(sup, phone, rows, manager, out))
                 after("languages", lambda: spoken(sup, phone, rows, args.languages, out))
                 after("stall", lambda: stood_still(sup, manager))
+                after("slow disk", lambda: disk_slow(sup, manager))
                 after("welcome", lambda: back_in_the_car(sup, phone, rows, entry))
             if args.fill:
                 filled = one_line("fill", lambda: fill_unit(sup, phone, args.fill, entry, out))

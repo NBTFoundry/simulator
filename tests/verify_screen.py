@@ -251,7 +251,7 @@ def main() -> int:
                     break
                 time.sleep(0.5)
             if not mgr_shown:
-                mgr_log = ssh_rc(sup, "cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log; echo ---SIM---; cat /tmp/sim-screen.log /tmp/sim-most.log; echo ---SHMEM---; ls -la /dev/shmem; cat /dev/shmem/nbt-manager-hmi 2>/dev/null")[1]
+                mgr_log = ssh_rc(sup, "cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log; echo ---SIM---; cat /dev/shmem/sim-screen.log /dev/shmem/sim-most.log; echo ---SHMEM---; ls -la /dev/shmem; cat /dev/shmem/nbt-manager-hmi 2>/dev/null")[1]
                 print(f"DEBUG mgr diagnostics:\n{mgr_log}", flush=True)
             check(mgr_shown, f"Real Manager surface 1290(0x50a) on HMI layer -> {mgr_lay.strip()!r}")
 
@@ -273,7 +273,7 @@ def main() -> int:
             # The controller, through the MOST service's stand-in: the manager is its client.
             most = ssh_ok(sup, "sim-most ctl status")
             if '"NBTMGR_INPUT"' not in most:
-                diag = ssh_rc(sup, "cat /tmp/sim-most.log; echo ---MGR---; cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log")[1]
+                diag = ssh_rc(sup, "cat /dev/shmem/sim-most.log; echo ---MGR---; cat /tmp/mgr.log /var/opt/nbt-manager/manager/debug.log")[1]
                 print(f"DEBUG most diagnostics:\n{diag}", flush=True)
             check('"NBTMGR_INPUT"' in most and "E503" in most,
                   f"Manager is a client of sim-most and controls the controller's FBlock: {most.strip().splitlines()[1:4]}")
@@ -291,7 +291,7 @@ def main() -> int:
                 return now
 
             def knob_diag() -> None:
-                diag = ssh_rc(sup, "sim-most ctl status; cat /tmp/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1]
+                diag = ssh_rc(sup, "sim-most ctl status; cat /dev/shmem/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1]
                 print(f"DEBUG knob diagnostics:\n{diag}", flush=True)
 
             def gui_inputs(kind: str) -> int:

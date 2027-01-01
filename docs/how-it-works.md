@@ -72,7 +72,7 @@ names in `starter.cfg`: its plugin and capture shim. It takes about 100 s to sta
   run time, and registers at the unit's servicebroker. No ring exists, so it is the ring: client
   ids, the registry of the FBlocks the clients announce, and each message passed to the clients
   registered for its FBlock (a command to those that hold it, a report to those that control
-  it). Log: `/tmp/sim-most.log`. By hand: `sim-most ctl status`,
+  it). Log: `/dev/shmem/sim-most.log`. By hand: `sim-most ctl status`,
   `sim-most ctl send <src> <dst> <fblock> <inst> <function> <op> [<bytes>...]` (hex; a message
   from the ring), `ctl node <address> <fblock> <inst>` (a ring node's FBlock in the registry),
   `ctl comm <state>`, `ctl quiet 1`. The car is ring node 0101 holding values (an FBlock's

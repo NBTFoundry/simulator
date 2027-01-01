@@ -252,7 +252,7 @@ def gate_main(target_id: str, cache_root: str, shots: str) -> None:
                 break
             time.sleep(0.5)
         if '"NBTMGR_INPUT"' not in most:
-            print(ssh_rc(sup, "cat /tmp/servicebroker.log /tmp/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1][-6000:], flush=True)
+            print(ssh_rc(sup, "cat /tmp/servicebroker.log /dev/shmem/sim-most.log; echo ---MGR---; cat /var/opt/nbt-manager/manager/debug.log")[1][-6000:], flush=True)
         check("MOSTSubSystemIntel.DSYSMOSTServer 4.4" in most, "sim-most serves MOSTSubSystemIntel.DSYSMOSTServer 4.4 (the unit's DSI library)")
         check('"NBTMGR_INPUT"' in most and "E501" in most,
               f"the manager is its client and controls the older controller (E5.01): {most.strip().splitlines()[1:3]}")

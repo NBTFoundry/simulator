@@ -118,7 +118,8 @@ On every unit side by side, about 20 minutes:
    and with its text on the instrument cluster (NBT EVO, EntryNav2). iDrive's language is
    changed in its settings, which the manager must follow, and the EntryNav2 shows the manager's
    pages in all thirteen languages: a text without room fails (`languages/index.html` has every
-   picture). On NBT EVO and NBT the menu must outlive a unit that stands still for some seconds.
+   picture). On NBT EVO and NBT the menu must outlive a unit that stands still for some seconds,
+   and take the knob on a slow disk.
 4. **64 applications** installed at once.
 5. **Update**: the last stable manager (else the newest beta) with an application, settings, a theme,
    a language, a shortcut and a paired phone gets the new release from that phone. Everything must be

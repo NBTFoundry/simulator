@@ -1285,6 +1285,47 @@ class TestStall(unittest.TestCase):
             self.assertIn("gave up", self.held(line + "\n"), line)
 
 
+class TestSlowDisk(unittest.TestCase):
+    """A disk that takes its time (slow_disk.py): what it did to the menu is seen, and the disk is let go."""
+
+    def slowed(self, said: str = "", live: bool = True, knob: str = "turned\n") -> tuple[str, list[int]]:
+        from nbtsim import slow_disk
+        limits: list[int] = []
+        with mock.patch.multiple(slow_disk.drive, main_menu=mock.Mock(), open_manager=mock.Mock(),
+                                 log_end=lambda sup: "", log_since=lambda sup, before: said,
+                                 gui_live=lambda sup: live), \
+                mock.patch.multiple(slow_disk, drives=lambda sup: ["sda0"],
+                                    ssh_rc=mock.Mock(return_value=(0, knob, "")),
+                                    limit=lambda sup, names, operations: limits.append(operations)), \
+                mock.patch.object(slow_disk.time, "sleep"):
+            return slow_disk.check(mock.Mock()), limits
+
+    def test_the_menu_that_stays(self) -> None:
+        from nbtsim import slow_disk
+        self.assertEqual(self.slowed(), ("", [slow_disk.OPERATIONS, 0] * slow_disk.TIMES))
+
+    def test_the_menu_that_left_or_stood_still(self) -> None:
+        for line in ("590.076 gui[1] worker channel lost; closing so the launcher restarts both",
+                     "590.213 launcher[1] manager GUI heartbeat or lease lost"):
+            wrong, limits = self.slowed(line + "\n")
+            self.assertIn("ended or started again", wrong)
+            self.assertEqual(limits[-1], 0)
+        self.assertIn("is gone", self.slowed(live=False)[0])
+        self.assertIn("did not take the knob", self.slowed(knob="unread\nturned\n")[0])
+        with self.assertRaisesRegex(RuntimeError, "not turned"):
+            self.slowed(knob="")
+
+    def test_every_drive_of_the_unit(self) -> None:
+        from nbtsim import slow_disk
+        sup = mock.MagicMock()
+        q = sup.qmp.return_value.__enter__.return_value
+        q.execute.return_value = [{"device": "sda0", "inserted": {}}, {"device": "sda1", "inserted": {"ro": False}},
+                                  {"device": "", "inserted": {"ro": False}}]
+        self.assertEqual(slow_disk.drives(sup), ["sda1"])
+        slow_disk.limit(sup, ["sda1"], 2)
+        self.assertEqual(q.execute.call_args.args[1]["iops"], 2)
+
+
 class TestUpdate(unittest.TestCase):
     """An owner's update (update.py): where it comes from, and that a loss is seen."""
 
@@ -1684,8 +1725,9 @@ class TestReleaseCheck(unittest.TestCase):
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import app_sweep
         said = dict.fromkeys(app_sweep.CHECKS, "")
-        for target, missing in (("evo", ["finger", "number keys", "interruptions", "languages", "stall", "welcome"]),
-                                ("nbt", ["left aside", "interruptions", "languages", "stall"]),
+        for target, missing in (("evo", ["finger", "number keys", "interruptions", "languages", "stall", "slow disk",
+                                          "welcome"]),
+                                ("nbt", ["left aside", "interruptions", "languages", "stall", "slow disk"]),
                                 ("entrynav2", ["left aside", "interruptions", "languages"])):
             self.assertEqual(app_sweep.not_checked(said, target), missing)
         self.assertEqual(app_sweep.not_checked({"welcome": "welcome: OK", "finger": ""}, "evo"), ["finger"])
